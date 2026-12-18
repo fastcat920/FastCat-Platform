@@ -69,3 +69,12 @@ CREATE TABLE IF NOT EXISTS epay_orders (
  order_id text PRIMARY KEY REFERENCES orders, merchant_number text UNIQUE NOT NULL,
  revision bigint NOT NULL REFERENCES epay_settings
 );
+
+CREATE TABLE IF NOT EXISTS registration_settings (
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), revision bigint NOT NULL,
+ enabled boolean NOT NULL, invite boolean NOT NULL, verify boolean NOT NULL,
+ plan text REFERENCES plans, days integer NOT NULL CHECK(days BETWEEN 0 AND 3650)
+);
+CREATE TABLE IF NOT EXISTS registration_codes (
+ email text PRIMARY KEY, nonce text NOT NULL, expires bigint NOT NULL, attempts integer NOT NULL DEFAULT 0
+);

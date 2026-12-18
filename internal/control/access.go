@@ -14,6 +14,9 @@ import (
 )
 
 func (s *Server) accessRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /v1/admin/registration", s.wrap(s.registration, "admin"))
+	m.HandleFunc("POST /v1/admin/registration", s.wrap(s.registration, "admin"))
+	m.HandleFunc("POST /v1/auth/register/code", s.wrap(s.signupCode, "login"))
 	m.HandleFunc("POST /v1/auth/register", s.wrap(s.signup, "login"))
 	m.HandleFunc("POST /v1/auth/web", s.wrap(s.login, "login"))
 	m.HandleFunc("POST /v1/auth/password", s.wrap(s.password, "user"))
@@ -21,26 +24,6 @@ func (s *Server) accessRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/auth/qr/approve", s.wrap(s.approveQR, "device"))
 	m.HandleFunc("POST /v1/auth/qr/claim", s.wrap(s.claimQR, "claim"))
 	m.HandleFunc("GET /v1/auth/qr/{id}", s.wrap(s.describeQR, "device"))
-}
-func (s *Server) signup(q *request) (any, error) {
-	var v api.Signup
-	if s.SignupPlan == "" {
-		return nil, forbidden
-	}
-	if q.decode(&v) != nil || email(v.Email) == "" || len(v.Password) < 10 || len(v.Password) > 72 || len(v.Invite) > 48 {
-		return nil, bad
-	}
-	h, e := bcrypt.GenerateFromPassword([]byte(v.Password), bcrypt.DefaultCost)
-	if e != nil {
-		return nil, e
-	}
-	tag, e := s.DB.Exec(q, `INSERT INTO accounts(id,email,secret,plan_id,expires,inviter,invite_code)
- SELECT $1,$2,$3,$4,0,(SELECT id FROM accounts WHERE invite_code=$5 AND NOT suspended),$6
- WHERE $5='' OR EXISTS(SELECT 1 FROM accounts WHERE invite_code=$5 AND NOT suspended)`, id(), email(v.Email), h, s.SignupPlan, strings.ToLower(v.Invite), id()[:12])
-	if e == nil && tag.RowsAffected() != 1 {
-		return nil, bad
-	}
-	return api.Result{OK: true}, e
 }
 func (s *Server) webSession(q *request, uid string, hash, pub []byte) (api.Session, error) {
 	// The management website is deliberately outside the VPN device table.

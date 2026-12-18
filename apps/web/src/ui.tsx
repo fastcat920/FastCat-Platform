@@ -30,9 +30,8 @@ export const at = (seconds: number) =>
   seconds ? new Date(seconds * 1000).toLocaleDateString('zh-CN') : '未开通'
 export const now = () => Math.floor(Date.now() / 1000)
 export const cycle = (m: number) =>
-  (({ 0: '重置流量', 1: '月付', 3: '季付', 6: '半年付', 12: '年付' }) as Record<number, string>)[
-    m
-  ] ?? m + ' 个月'
+  (({ 0: '重置流量', 1: '月付', 3: '季付', 6: '半年付', 12: '年付' }) as Record<number, string>)[m] ??
+  m + ' 个月'
 export const label = (s: string) =>
   (
     ({
@@ -306,11 +305,7 @@ export function Shell({
         <p className="caption">{api.staff?.name || '用户中心'}</p>
         <nav ref={navigation}>
           {menu.map(([name, Icon], i) => (
-            <button
-              aria-current={i === index ? 'page' : undefined}
-              key={name}
-              onClick={() => select(i)}
-            >
+            <button aria-current={i === index ? 'page' : undefined} key={name} onClick={() => select(i)}>
               <Icon />
               {name}
             </button>
@@ -352,6 +347,13 @@ export function LoginForm({
 }) {
   const { notify } = useApp()
   const [register, show] = useState(false)
+  const [wait, tick] = useState(0)
+  useEffect(() => {
+    if (wait > 0) {
+      const id = setTimeout(() => tick(wait - 1), 1000)
+      return () => clearTimeout(id)
+    }
+  }, [wait])
   const [recover, reset] = useState(false)
   const [visible, see] = useState(false)
   const [error, fail] = useState('')
@@ -365,15 +367,16 @@ export function LoginForm({
     send(true)
     fail('')
     try {
-      const linked = await api.login(email, password, register ? field(data, 'invite') : undefined)
+      const linked = await api.login(
+        email,
+        password,
+        register ? field(data, 'invite') : undefined,
+        register && features.verify_email ? field(data, 'code') : undefined,
+      )
       if (!linked) notify('已登录，访客记录合并未确认，请查看客服会话', true)
       enter()
     } catch (e) {
-      fail(
-        e instanceof Fault && e.code === 'unauthorized'
-          ? '登录信息有误，请检查后重试'
-          : describe(e),
-      )
+      fail(e instanceof Fault && e.code === 'unauthorized' ? '登录信息有误，请检查后重试' : describe(e))
     } finally {
       send(false)
     }
@@ -398,9 +401,7 @@ export function LoginForm({
         <div>
           <p>{admin ? 'FASTCAT  /  OPERATIONS' : 'FASTCAT  /  ACCOUNT'}</p>
           <h1>{admin ? '运营工作台' : '我的 FastCat'}</h1>
-          <span>
-            {admin ? '管理套餐、账务和线路运行状态。' : '管理设备、查看用量，为套餐续费。'}
-          </span>
+          <span>{admin ? '管理套餐、账务和线路运行状态。' : '管理设备、查看用量，为套餐续费。'}</span>
         </div>
       </section>
       <section className="signin">
@@ -441,10 +442,45 @@ export function LoginForm({
               </button>
             </span>
           </label>
+          {register && features.verify_email && (
+            <>
+              <label>
+                邮箱验证码
+                <input
+                  name="code"
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  required
+                />
+              </label>
+              <button
+                type="button"
+                disabled={busy || wait > 0}
+                onClick={async (e) => {
+                  const input = e.currentTarget.form?.elements.namedItem('email') as HTMLInputElement
+                  if (!input.reportValidity()) return
+                  send(true)
+                  fail('')
+                  try {
+                    await api.request('/v1/auth/register/code', { email: input.value.trim() })
+                    tick(60)
+                    notify('验证码已发送，10 分钟内有效')
+                  } catch (e) {
+                    fail(describe(e))
+                  } finally {
+                    send(false)
+                  }
+                }}
+              >
+                {wait ? wait + ' 秒后重发' : '发送验证码'}
+              </button>
+            </>
+          )}
           {register && (
             <label>
-              邀请码（选填）
-              <input name="invite" autoComplete="off" />
+              {features.invite_required ? '邀请码（必填）' : '邀请码（选填）'}
+              <input name="invite" required={features.invite_required} autoComplete="off" />
             </label>
           )}
           {error && (
@@ -500,13 +536,7 @@ export function useGo() {
   return { index, select }
 }
 
-export function VerifyIdentity({
-  purpose,
-  close,
-}: {
-  purpose: 'email' | 'reset'
-  close: () => void
-}) {
+export function VerifyIdentity({ purpose, close }: { purpose: 'email' | 'reset'; close: () => void }) {
   const { api, notify, signOut } = useApp()
   const { busy, submit, run } = useTask()
   const reset = purpose === 'reset'
@@ -614,11 +644,7 @@ export function VerifyIdentity({
         <button
           className="primary"
           disabled={
-            busy ||
-            code.length !== 6 ||
-            !email.trim() ||
-            !password ||
-            (reset && password.length < 10)
+            busy || code.length !== 6 || !email.trim() || !password || (reset && password.length < 10)
           }
         >
           {reset ? '重置密码' : '确认修改邮箱'}

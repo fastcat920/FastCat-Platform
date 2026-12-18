@@ -131,6 +131,7 @@ func (s *Server) Register(m *http.ServeMux) {
 	s.storeRoutes(m)
 	s.financeRoutes(m)
 	s.accessRoutes(m)
+	m.HandleFunc("POST /v1/admin/quick-exits", s.wrap(s.quickExit, "admin"))
 	m.HandleFunc("POST /v1/admin/enrollments", s.wrap(s.inviteHost, "admin"))
 	m.HandleFunc("POST /v1/enroll", s.wrap(s.redeemHost, "login"))
 	m.HandleFunc("POST /v1/agent/renew", s.wrap(s.renewHost, "agent"))

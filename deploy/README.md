@@ -1,3 +1,26 @@
+## 直连节点快速安装
+
+在「套餐与定价」创建套餐。打开「线路状态 → 一键创建落地」，填写名称、唯一编号、落地公网 IP 或域名、UDP 高位端口、流量倍率，勾选授权套餐。默认直连，可展开分流规则。确认安全组和防火墙放行所选 UDP 端口。主机需要能通过 HTTPS 访问面板。
+
+只在全新 Linux systemd 主机的可信 root Bash 终端执行面板生成的命令。凭证十分钟内有效且限一次，切勿转发或存入工单。关闭终端历史记录，使用后清空剪贴板。安装器检查架构、管理程序摘要、Agent 签名和程序自检。私钥仅在落地生成。注册成功后，控制端一次性写入线路、首个策略版本、授权套餐和直连路径。点击「完成并刷新线路」，待心跳正常后使用客户端实测。若凭证过期，可重新生成。若已注册，先运行 fcp-node logs 检查错误，避免重复安装。
+
+每台主机运行一个托管实例。可用 fcp-node 进入管理菜单，或执行 fcp-node status、logs、check、restart、update、rollback。卸载将归档身份及程序，仍需在面板停用线路。高级的前置、中继、独立出口继续通过注册实例和配置路径管理。
+
+### 发布安装包
+
+从仓库根目录运行。首次在隔离签名机生成独立密钥，后续沿用，不能使用面板或 OSS 密钥。构建号必须递增。以下脚本适用于已安装 fcp-panel 的 systemd 面板，Docker 部署则将发行目录只读挂载到 API 容器并设置 FCP_NODE_DIR 指向挂载点，确保容器用户可读。
+
+```bash
+umask 077
+mkdir -p .local
+export FCP_NODE_SEED="$PWD/.local/node-release.hex"
+test -e "$FCP_NODE_SEED" || openssl rand -hex 32 > "$FCP_NODE_SEED"
+bash tools/package-node.sh 0.1.0 1 build/nodes-1
+bash tools/publish-node.sh root@panel.example.com build/nodes-1
+```
+
+GitHub Actions 的 agent.yml 在 main 相关文件变更时构建两种架构。只有设置仓库变量 FCP_AGENT_RELEASE=enabled 并配置受保护环境 agent-release 的专用 FCP_AGENT_SIGNING_SEED 时才发布签名版本。保护签名环境，禁止不可信分支获取密钥。GitHub 发布与线上分发独立，签名公钥不一致的包不能替换现有节点。默认使用本地离线密钥。
+
 # 自有主机纳管与回退
 
 以下命令面向自有隔离环境。配置示例使用保留域名和地址，按环境替换。安装器明确面向全新 Linux systemd 主机。部署失败时保留现场，不自动删除已有凭据或主机。

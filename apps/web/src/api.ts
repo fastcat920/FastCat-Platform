@@ -1,8 +1,7 @@
 import type { Login, Session, Staff, StaffAuth } from './contracts'
 
 const encoder = new TextEncoder()
-const hex = (bytes: Uint8Array) =>
-  Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
 const base64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
 const hash = async (value: string) =>
   hex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value))))
@@ -27,6 +26,7 @@ export const errors: Record<string, string> = {
   unauthorized: '登录信息已失效，请重新登录',
   invalid_input: '请检查填写内容',
   wrong_password: '当前密码不正确',
+  invalid_invite: '请填写有效的邀请码',
   invalid_code: '验证码无效或已过期，请重新获取',
   mail_disabled: '邮件验证暂未开放，请联系客服',
   unsettled: '请先结清余额、佣金和待处理的订单或提现。',
@@ -56,6 +56,8 @@ export const describe = (e: unknown) =>
   e instanceof Fault ? e.message : '暂时无法连接服务，请检查网络后重试'
 export interface Features {
   signup: boolean
+  invite_required?: boolean
+  verify_email?: boolean
   simulation: boolean
   payments: boolean
 }
@@ -81,16 +83,10 @@ export class API {
     const token = this.token
     if (token) headers.set('Authorization', 'Bearer ' + token)
     if (this.identity) {
-      const nonce =
-        Math.floor(Date.now() / 1000) + '.' + hex(crypto.getRandomValues(new Uint8Array(16)))
-      const proof = [
-        'fcp-request-1',
-        method,
-        path,
-        await hash(token),
-        nonce,
-        await hash(body),
-      ].join('\n')
+      const nonce = Math.floor(Date.now() / 1000) + '.' + hex(crypto.getRandomValues(new Uint8Array(16)))
+      const proof = ['fcp-request-1', method, path, await hash(token), nonce, await hash(body)].join(
+        '\n',
+      )
       const raw = await crypto.subtle.sign(
         { name: 'ECDSA', hash: 'SHA-256' },
         this.identity.privateKey,
@@ -111,12 +107,7 @@ export class API {
     })
     const raw = await response.text()
     if (!response.ok) {
-      if (
-        response.status === 401 &&
-        token &&
-        this.token === token &&
-        path !== '/v1/auth/password'
-      ) {
+      if (response.status === 401 && token && this.token === token && path !== '/v1/auth/password') {
         this.clear()
         this.expired()
       }
@@ -128,11 +119,10 @@ export class API {
   private guest = false
   private async publicKey() {
     if (!window.isSecureContext || !crypto.subtle) throw new Error('HTTPS required')
-    this.identity ??= await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      false,
-      ['sign', 'verify'],
-    )
+    this.identity ??= await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
+      'sign',
+      'verify',
+    ])
     return base64(new Uint8Array(await crypto.subtle.exportKey('spki', this.identity.publicKey)))
   }
   async visitor() {
@@ -144,12 +134,12 @@ export class API {
     this.token = session.token
     this.guest = true
   }
-  async login(email: string, password: string, invite?: string) {
+  async login(email: string, password: string, invite?: string, code?: string) {
     const visitor = this.guest ? this.token : ''
     this.token = ''
     try {
       if (invite !== undefined && !this.consoleMode)
-        await this.request('/v1/auth/register', { email, password, invite })
+        await this.request('/v1/auth/register', { email, password, invite, code })
       const body: Login = {
         email,
         password,

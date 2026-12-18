@@ -93,9 +93,7 @@ function AssetForm({
         value: field(f, 'value'),
         external: manual ? field(f, 'external') : '',
         monthly: manual ? cents(field(f, 'monthly')) : 0,
-        expires: field(f, 'expires')
-          ? Math.floor(new Date(field(f, 'expires')).getTime() / 1000)
-          : 0,
+        expires: field(f, 'expires') ? Math.floor(new Date(field(f, 'expires')).getTime() / 1000) : 0,
       }
       const req: ResourceRequest = { key: op, spec }
       const j = await api.request<ResourceJob>('/v1/admin/cloud/preview', req)
@@ -122,9 +120,7 @@ function AssetForm({
         })
         reload()
         close()
-        notify(
-          manual ? '已登记现有资源' : managed ? '已提交到资源服务，请核对回执' : '模拟任务已提交',
-        )
+        notify(manual ? '已登记现有资源' : managed ? '已提交到资源服务，请核对回执' : '模拟任务已提交')
       } catch (e) {
         fail(describe(e))
       }
@@ -217,9 +213,7 @@ function AssetForm({
             到期时间{kind !== 'certificate' ? '（选填）' : ''}
             <input type="datetime-local" name="expires" required={kind === 'certificate'} />
           </label>
-          <p className="caption whole">
-            名称和地区用小写字母、数字、短横线或下划线。请勿填写账号密钥。
-          </p>
+          <p className="caption whole">名称和地区用小写字母、数字、短横线或下划线。请勿填写账号密钥。</p>
           <button className="primary whole">预览费用</button>
         </fieldset>
       </form>
@@ -491,8 +485,8 @@ function Review({ data: p }: { data: Publication }) {
       <Line label="业务 API">{p.api}</Line>
       <Line label="有效至">{date(p.expires)}</Line>
       <Line label="功能开关">
-        {p.registration ? '开放注册' : '关闭注册'} · {p.support ? '客服开启' : '客服关闭'} ·{' '}
-        {p.latency === 'icon' ? '延迟图标' : '延迟数值'}
+        旧版客户端注册默认值：{p.registration ? '开放' : '关闭'} · {p.support ? '客服开启' : '客服关闭'}{' '}
+        · {p.latency === 'icon' ? '延迟图标' : '延迟数值'}
       </Line>
       {p.releases.map((r) => (
         <article className="entry" key={r.platform}>
@@ -527,9 +521,7 @@ function Issue({ registry, close }: { registry: Registry; close: () => void }) {
               const file = f.get('signed')
               if (!(file instanceof File) || !file.size || file.size > 262144)
                 throw new Fault('invalid_input')
-              const document = new TextDecoder('utf-8', { fatal: true }).decode(
-                await file.arrayBuffer(),
-              )
+              const document = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
               const previous = registry.current
               const p = await api.request<Publication>('/v1/admin/releases/preview', {
                 document,

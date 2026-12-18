@@ -73,6 +73,9 @@ func main() {
 	}
 	mux := http.NewServeMux()
 	webui.Register(mux)
+	if dir := os.Getenv("FCP_NODE_DIR"); dir != "" {
+		nodeDistribution(mux, dir)
+	}
 	mux.HandleFunc("GET /v1/health", health)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

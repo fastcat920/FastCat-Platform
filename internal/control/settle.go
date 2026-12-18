@@ -152,6 +152,9 @@ func (s *Server) advance(q *request) (any, error) {
 // Maintain is safe with multiple workers. Account-first locking serializes
 // callback, cancellation and timeout for each pending order.
 func (s *Server) Maintain(ctx context.Context, now int64) error {
+	if _, e := s.DB.Exec(ctx, "DELETE FROM registration_codes WHERE expires<=$1", now); e != nil {
+		return e
+	}
 	if _, e := s.DB.Exec(ctx, "DELETE FROM identity_challenges WHERE expires<=$1", now); e != nil {
 		return e
 	}

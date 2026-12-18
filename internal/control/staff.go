@@ -41,7 +41,7 @@ func permitted(role, pattern string) bool {
 		return role == "finance"
 	case "GET /v1/admin/operational-counts", "GET /v1/admin/network", "POST /v1/admin/lines/{id}/settings", "GET /v1/admin/deployments/{id}",
 		"POST /v1/admin/deployments/preview", "POST /v1/admin/deployments/apply", "POST /v1/admin/enrollments/{id}/cancel",
-		"POST /v1/admin/enrollments", "POST /v1/admin/deployments", "GET /v1/admin/paths", "POST /v1/admin/paths", "GET /v1/admin/fleet", "POST /v1/admin/lines",
+		"POST /v1/admin/quick-exits", "POST /v1/admin/enrollments", "POST /v1/admin/deployments", "GET /v1/admin/paths", "POST /v1/admin/paths", "GET /v1/admin/fleet", "POST /v1/admin/lines",
 		"POST /v1/admin/cloud/preview", "POST /v1/admin/cloud/confirm", "POST /v1/admin/cloud/link", "GET /v1/admin/cloud", "POST /v1/admin/alerts/{id}/ack", "POST /v1/admin/cloud/{id}/reconcile", "POST /v1/admin/notices/{id}/retry":
 		return role == "ops"
 	case "POST /v1/admin/releases/preview", "GET /v1/admin/releases", "POST /v1/admin/releases", "GET /v1/admin/content", "POST /v1/admin/content":

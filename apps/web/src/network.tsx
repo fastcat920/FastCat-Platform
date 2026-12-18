@@ -41,7 +41,7 @@ const states: Record<string, string> = {
 const roleLabel = (r: string) => roles[r] || r || '独立实例'
 type Close = { close: () => void }
 type Editor =
-  | { kind: 'new' | 'ticket' }
+  | { kind: 'quick' | 'new' | 'ticket' }
   | { kind: 'line' | 'path'; line: ManagedLine }
   | { kind: 'host'; host: FleetMember }
 function State({ ok, caption }: { ok: boolean; caption: string }) {
@@ -69,6 +69,27 @@ export function Fleet() {
     ) ?? []
   return (
     <div className="stack">
+      {data?.enrollment && (
+        <Card
+          title="直连节点"
+          extra={
+            <button
+              className="primary"
+              disabled={!data.plans.length}
+              onClick={() => open({ kind: 'quick' })}
+            >
+              <Plus />
+              一键创建落地
+            </button>
+          }
+        >
+          <p className="caption">
+            {data.plans.length
+              ? '适用于全新 Linux 服务器。安装后自动绑定线路和套餐，健康检查通过后对用户开放。'
+              : '请先在「套餐与定价」创建套餐，再创建落地节点。'}
+          </p>
+        </Card>
+      )}
       <Card
         title="转发路径"
         extra={
@@ -207,9 +228,7 @@ export function Fleet() {
                     <strong>{x.id}</strong>
                     <span className="caption">{roleLabel(x.role)}</span>
                   </div>
-                  <div className="caption">
-                    {x.seen ? '最近上报 ' + at(x.seen) : '尚未收到状态'}
-                  </div>
+                  <div className="caption">{x.seen ? '最近上报 ' + at(x.seen) : '尚未收到状态'}</div>
                 </div>
                 <div>
                   <State
@@ -233,6 +252,7 @@ export function Fleet() {
             ))
           ))}
       </Card>
+      {data && edit?.kind === 'quick' && <QuickExit data={data} close={close} />}
       {edit?.kind === 'ticket' && <Enroll close={close} />}
       {data && edit?.kind === 'new' && <NewLine close={close} data={data} hosts={hosts} />}
       {data && edit?.kind === 'line' && <LineEditor close={close} data={data} line={edit.line} />}
@@ -244,10 +264,165 @@ export function Fleet() {
           line={edit.line}
         />
       )}
-      {data && edit?.kind === 'host' && (
-        <HostEditor close={close} host={edit.host} lines={data.lines} />
-      )}
+      {data && edit?.kind === 'host' && <HostEditor close={close} host={edit.host} lines={data.lines} />}
     </div>
+  )
+}
+function QuickExit({ data, close }: Close & { data: NetworkInventory }) {
+  const { api, notify, reload } = useApp()
+  const { busy, submit, run } = useTask()
+  const [issued, set] = useState<Invitation & { id: string; port: number; hash: string }>()
+  const [draft, change] = useState('{"policies":{"直连":{"default":"direct","rules":[]}}}')
+  const [chosen, pick] = useState<string[]>([])
+  function done() {
+    reload()
+    close()
+  }
+  const command = issued
+    ? ` (set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl --proto '=https' -fsS -o "$f" '${location.origin}/agent-dist/install.sh'; echo "${issued.hash}  $f" | sha256sum -c -; printf '%s' '${issued.token}' | bash "$f" '${location.origin}')`
+    : ''
+  return (
+    <Modal title="一键创建落地" close={issued ? done : close} locked={busy}>
+      {issued ? (
+        <div className="stack">
+          <p>
+            在 {issued.id} 的 Linux 服务器上以 root 执行。请放行 UDP {issued.port}，并允许访问本面板的
+            HTTPS 服务。
+          </p>
+          <p className="caption">
+            命令含一次性凭证，10 分钟内有效。仅在可信终端粘贴，注意终端历史记录。
+          </p>
+          <textarea className="spec" rows={6} readOnly value={command} aria-label="安装命令" />
+          <button
+            className="primary"
+            onClick={() =>
+              run(async () => {
+                await navigator.clipboard.writeText(command)
+                notify('已复制安装命令')
+              })
+            }
+          >
+            复制安装命令
+          </button>
+          <button disabled={busy} onClick={done}>
+            完成并刷新线路
+          </button>
+          <button
+            disabled={busy}
+            className="danger"
+            onClick={() =>
+              run(async () => {
+                await api.request('/v1/admin/enrollments/' + issued.id + '/cancel', {
+                  code: issued.token,
+                })
+                notify('凭证已撤销')
+                done()
+              })
+            }
+          >
+            撤销凭证
+          </button>
+        </div>
+      ) : (
+        <div className="stack">
+          <form
+            id="quick-exit"
+            className="stack"
+            onSubmit={submit(async (f) => {
+              const id = field(f, 'id'),
+                port = Number(field(f, 'port'))
+              if (!chosen.length) {
+                notify('请选择授权套餐', true)
+                return
+              }
+              if (data.lines.some((l) => l.id === id)) {
+                notify('编号已使用', true)
+                return
+              }
+              if (location.protocol !== 'https:') {
+                notify('请通过 HTTPS 访问面板', true)
+                return
+              }
+              const hash = await (await fetch('/agent-dist/sha256', { cache: 'no-store' })).text()
+              if (!/^[a-f0-9]{64}$/.test(hash)) {
+                notify('节点安装包尚未配置', true)
+                return
+              }
+              const ticket = await api.request<Invitation>('/v1/admin/quick-exits', {
+                id,
+                name: field(f, 'name'),
+                host: field(f, 'host'),
+                port,
+                plans: chosen,
+                rate_bp: Math.round(Number(field(f, 'rate')) * 10000),
+                policy: JSON.parse(draft).policies['直连'],
+              })
+              set({ ...ticket, id, port, hash })
+            })}
+          >
+            <div className="two">
+              <label>
+                节点名称
+                <input name="name" required placeholder="香港 01" />
+              </label>
+              <label>
+                实例与线路编号
+                <input
+                  name="id"
+                  pattern="[a-z0-9]([a-z0-9\-]{0,46}[a-z0-9])?"
+                  required
+                  placeholder="hk-01"
+                />
+              </label>
+            </div>
+            <label>
+              连接域名或公网 IP
+              <input name="host" required placeholder="hk.example.com" />
+            </label>
+            <div className="two">
+              <label>
+                UDP 端口
+                <input name="port" required type="number" min="1024" max="65535" defaultValue="30501" />
+              </label>
+              <label>
+                流量倍率
+                <input
+                  name="rate"
+                  type="number"
+                  required
+                  min="0.01"
+                  max="10"
+                  step="0.0001"
+                  defaultValue="1"
+                />
+              </label>
+            </div>
+            <fieldset>
+              <legend>授权套餐</legend>
+              {data.plans.map((p) => (
+                <label className="check" key={p.id}>
+                  <input
+                    type="checkbox"
+                    checked={chosen.includes(p.id)}
+                    onChange={(e) =>
+                      pick(e.target.checked ? [...chosen, p.id] : chosen.filter((id) => id !== p.id))
+                    }
+                  />
+                  {p.name}
+                </label>
+              ))}
+            </fieldset>
+          </form>
+          <Rules source={draft} change={change} busy={busy} />
+          <p className="caption">
+            默认直连。可在上方添加分流规则。安装命令仅显示一次，过期后可重新生成。
+          </p>
+          <button type="submit" form="quick-exit" className="primary" disabled={busy || !chosen.length}>
+            生成安装命令
+          </button>
+        </div>
+      )}
+    </Modal>
   )
 }
 function Enroll({ close }: Close) {
@@ -406,11 +581,7 @@ function NewLine({ data, hosts, close }: Close & { data: NetworkInventory; hosts
     </Modal>
   )
 }
-function LineEditor({
-  line: l,
-  data,
-  close,
-}: Close & { line: ManagedLine; data: NetworkInventory }) {
+function LineEditor({ line: l, data, close }: Close & { line: ManagedLine; data: NetworkInventory }) {
   const { api, notify, reload } = useApp(),
     { busy, submit } = useTask()
   return (
@@ -456,12 +627,7 @@ function LineEditor({
           <legend>授权套餐</legend>
           {data.plans.map((p) => (
             <label className="check" key={p.id}>
-              <input
-                type="checkbox"
-                name="plans"
-                value={p.id}
-                defaultChecked={l.plans.includes(p.id)}
-              />
+              <input type="checkbox" name="plans" value={p.id} defaultChecked={l.plans.includes(p.id)} />
               {p.name}
             </label>
           ))}
@@ -647,10 +813,7 @@ function HostEditor({ host, lines, close }: Close & { host: FleetMember; lines: 
                     throw new Fault('invalid_input')
                   }
                   const body: Deployment = { agent: host.id, revision, spec }
-                  const result = await api.request<ReleasePreview>(
-                    '/v1/admin/deployments/preview',
-                    body,
-                  )
+                  const result = await api.request<ReleasePreview>('/v1/admin/deployments/preview', body)
                   review({ body, result })
                 })
               }
@@ -715,8 +878,7 @@ function Rules({
   const [selected, pick] = useState('')
   const [problem, show] = useState('')
   const parsed = rulesFrom(source)
-  if (!parsed)
-    return <small className="caption">在配置中填写有效的线路策略后可编辑分流规则。</small>
+  if (!parsed) return <small className="caption">在配置中填写有效的线路策略后可编辑分流规则。</small>
   const { keys, spec } = parsed
   const key = keys.includes(selected) ? selected : keys[0]!
   const policy = spec.policies[key]
@@ -821,9 +983,7 @@ function Rules({
             />
           </label>
         </div>
-        <p className="caption">
-          数字小的优先。多项条件需同时符合。更改仅写入草稿，需预览并确认下发。
-        </p>
+        <p className="caption">数字小的优先。多项条件需同时符合。更改仅写入草稿，需预览并确认下发。</p>
         {rules.map((r, i) => (
           <div className="ruleRow" key={i}>
             <span>

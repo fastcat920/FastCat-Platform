@@ -1,0 +1,86 @@
+name: FastCat Linux Agent
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'cmd/agent/**'
+      - 'cmd/fastcat/**'
+      - 'network/**'
+      - 'api/**'
+      - 'sdk/client/**'
+      - 'internal/install/**'
+      - 'internal/release/**'
+      - 'go.*'
+      - 'deploy/node-*'
+      - 'deploy/agent.sh'
+      - 'deploy/fastcat-agent.service'
+      - 'tools/package-node.sh'
+      - '.github/workflows/agent.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: agent-release
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check and build
+        run: |
+          set -euo pipefail
+          go test ./internal/install ./internal/release ./network/...
+          for arch in amd64 arm64; do
+            mkdir -p build/linux-$arch
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags="-s -w" -o build/linux-$arch/ ./cmd/agent ./cmd/fastcat
+          done
+          build/linux-amd64/agent -self-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-agent-candidates
+          path: build/linux-*/
+          if-no-files-found: error
+  release:
+    needs: build
+    if: vars.FCP_AGENT_RELEASE == 'enabled'
+    environment: agent-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Sign dedicated distribution
+        env:
+          NODE_KEY: ${{ secrets.FCP_AGENT_SIGNING_SEED }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export FCP_NODE_SEED=$(mktemp)
+          trap 'rm -f "$FCP_NODE_SEED"' EXIT
+          test -n "$NODE_KEY"
+          printf '%s' "$NODE_KEY" > "$FCP_NODE_SEED"
+          unset NODE_KEY
+          bash tools/package-node.sh "0.1.$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ID"
+          cd build/agent-dist
+          for arch in amd64 arm64; do
+            tar czf "../fastcat-agent-linux-$arch.tar.gz" "$arch" release.pub
+          done
+          cd ..
+          sha256sum fastcat-agent-*.tar.gz agent-dist/install.sh > SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "agent-v0.1.$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA" --title "FastCat Agent 0.1.$GITHUB_RUN_NUMBER" --generate-notes build/fastcat-agent-*.tar.gz build/agent-dist/install.sh build/SHA256SUMS

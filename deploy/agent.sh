@@ -18,6 +18,10 @@ install -m 0644 "$2" /opt/fastcat/release.pub
 /opt/fastcat/fastcat install -stage -public-key /opt/fastcat/release.pub -file "$3" -manifest "$4"
 install -m 0700 -d -o fastcat -g fastcat /var/lib/fastcat
 install -m 0644 "$(dirname "$0")/fastcat-agent.service" /etc/systemd/system/fastcat-agent.service
+if [ -n "${FCP_NODE_BASE:-}" ]; then
+  printf '%s\n' "$FCP_NODE_BASE" > /opt/fastcat/download
+  install -D -m 0755 ./node-menu /usr/local/sbin/fcp-node
+fi
 systemctl daemon-reload
 runuser -u fastcat -- env FCP_API="$FCP_API" /opt/fastcat/fastcat enroll
 systemctl enable --now fastcat-agent.service

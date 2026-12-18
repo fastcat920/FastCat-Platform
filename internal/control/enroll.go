@@ -23,7 +23,7 @@ func (s *Server) inviteHost(q *request) (any, error) {
 	inv := api.Invitation{Token: id(), Expires: time.Now().Add(10 * time.Minute).Unix()}
 	tag, e := s.DB.Exec(q, `INSERT INTO host_enrollments(id,scope,digest,expires)
  SELECT $1,$2,$3,$4 WHERE NOT EXISTS(SELECT 1 FROM agents WHERE id=$1)
- ON CONFLICT(id) DO UPDATE SET digest=excluded.digest,scope=excluded.scope,expires=excluded.expires`, r.ID, r.Role, api.Hash([]byte(inv.Token)), inv.Expires)
+ ON CONFLICT(id) DO UPDATE SET digest=excluded.digest,scope=excluded.scope,expires=excluded.expires,quick=NULL`, r.ID, r.Role, api.Hash([]byte(inv.Token)), inv.Expires)
 	if e == nil && tag.RowsAffected() != 1 {
 		return nil, conflict
 	}
@@ -36,7 +36,8 @@ func (s *Server) redeemHost(q *request) (any, error) {
 	}
 	var result api.Identity
 	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
-		e := tx.QueryRow(q, "DELETE FROM host_enrollments WHERE digest=$1 AND expires>$2 RETURNING id,scope", api.Hash([]byte(r.Token)), time.Now().Unix()).Scan(&result.ID, &result.Role)
+		var quick []byte
+		e := tx.QueryRow(q, "DELETE FROM host_enrollments WHERE digest=$1 AND expires>$2 RETURNING id,scope,quick", api.Hash([]byte(r.Token)), time.Now().Unix()).Scan(&result.ID, &result.Role, &quick)
 		if e != nil {
 			return e
 		}
@@ -48,6 +49,9 @@ func (s *Server) redeemHost(q *request) (any, error) {
 		result.GrantKey = s.Key.Public().(ed25519.PublicKey)
 		result.Root = s.CA.Root.Raw
 		_, e = tx.Exec(q, "INSERT INTO agents(id,scope,secret_hash) VALUES($1,$2,$3)", result.ID, result.Role, api.Hash([]byte(result.Secret)))
+		if e == nil && quick != nil {
+			return provisionExit(q, tx, result.ID, quick)
+		}
 		return e
 	})
 	return result, e

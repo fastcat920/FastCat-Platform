@@ -153,6 +153,7 @@ type PeriodChange struct {
 	Key    string `json:"key"`
 }
 type Signup struct {
+	Code     string `json:"code,omitempty"`
 	Email    string `json:"email"`
 	Password string `json:"password"`
 	Invite   string `json:"invite,omitempty"`

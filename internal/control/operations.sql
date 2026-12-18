@@ -35,3 +35,4 @@ CREATE OR REPLACE VIEW available_lines AS
 CREATE TABLE IF NOT EXISTS host_enrollments (
  id text PRIMARY KEY, scope text NOT NULL, digest text NOT NULL UNIQUE, expires bigint NOT NULL
 );
+ALTER TABLE host_enrollments ADD COLUMN IF NOT EXISTS quick jsonb;

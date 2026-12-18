@@ -20,7 +20,12 @@ func (s *Server) webRoutes(m *http.ServeMux) {
 			sendError(w, err)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]bool{"signup": s.SignupPlan != "", "payments": enabled || s.BeginPayment != nil || s.Gateway != nil, "simulation": s.Simulation})
+		cfg, err := s.readSignup(r.Context(), s.DB)
+		if err != nil {
+			sendError(w, err)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]bool{"signup": cfg.Enabled, "invite_required": cfg.Invite, "verify_email": cfg.Verify, "payments": enabled || s.BeginPayment != nil || s.Gateway != nil, "simulation": s.Simulation})
 	})
 	m.HandleFunc("GET /v1/web/overview", s.wrap(s.overview, "user"))
 	m.HandleFunc("GET /v1/admin/summary", s.wrap(s.summary, "admin"))
@@ -52,7 +57,7 @@ func (s *Server) summary(q *request) (any, error) {
 }
 func (s *Server) inventory(q *request) (any, error) {
 	rows, e := s.DB.Query(q, `SELECT coalesce(p.config,jsonb_build_object('plan',l.id,'prices','[]'::jsonb)),l.name,l.device_limit,l.quota
- FROM plans l LEFT JOIN products p ON p.plan_id=l.id ORDER BY l.quota,l.id`)
+ FROM plans l LEFT JOIN products p ON p.plan_id=l.id WHERE l.id<>'未开通' ORDER BY l.quota,l.id`)
 	if e != nil {
 		return nil, e
 	}

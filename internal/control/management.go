@@ -34,7 +34,7 @@ func (s *Server) cancelEnrollment(q *request) (any, error) {
 	return api.Result{OK: true}, err
 }
 func (s *Server) networkInventory(q *request) (any, error) {
-	plans, e := s.DB.Query(q, "SELECT id,name FROM plans ORDER BY name,id")
+	plans, e := s.DB.Query(q, "SELECT id,name FROM plans WHERE id<>'未开通' ORDER BY name,id")
 	if e != nil {
 		return nil, e
 	}
