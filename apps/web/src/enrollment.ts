@@ -1,3 +1,10 @@
+export const roles: Record<string, string> = {
+  front: '前置',
+  tunnel: '中继',
+  exit: '落地',
+  outlet: '出口',
+}
+
 // Quote a single POSIX argument. Never rely on the shell to parse an address,
 // a URL or a nested command received from the UI.
 function quote(value: string) {

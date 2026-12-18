@@ -25,6 +25,10 @@ func provisionFront(q *request, tx pgx.Tx, agent string, raw []byte) error {
 	var exit, address, identity string
 	var rev int64
 	var spec []byte
+	// A pending front installation must not attach to a retiring source line.
+	if err := lockPlan(q, tx); err != nil {
+		return err
+	}
 	// Serialize with manual deployments. Re-read the approved revision after locking.
 	if err := tx.QueryRow(q, "SELECT id FROM agents WHERE id=(SELECT agent_id FROM lines WHERE id=$1) AND enabled FOR UPDATE", v.Source).Scan(&exit); err != nil {
 		return err

@@ -16,7 +16,7 @@ import type {
   RouteNode,
   ManagedLine,
 } from './contracts'
-import { roles } from './machines'
+import { roles } from './enrollment'
 
 const labels: Record<string, string> = {
   tunnel: '加密隧道',

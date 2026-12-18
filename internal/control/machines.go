@@ -165,11 +165,11 @@ func (s *Server) machines(q *request) (any, error) {
 	rows, e = s.DB.Query(q, `SELECT coalesce(ms.host_id,''),a.id,a.scope,coalesce(ms.port,0),coalesce(ms.transport,''),a.enabled AND coalesce(ms.enabled,true),
  coalesce(s.healthy AND s.applied=s.desired AND s.seen>=now()-interval '30 seconds',false),
  coalesce(s.reason,'pending'),coalesce(s.desired,0),coalesce(s.applied,0),s.runtime,
- ARRAY(SELECT l.name FROM path_hops h JOIN lines l ON h.line_id=l.id WHERE h.agent_id=a.id ORDER BY l.name),
+ ARRAY(SELECT l.name FROM line_assignments h JOIN lines l ON h.line_id=l.id WHERE h.agent_id=a.id ORDER BY l.name,l.id),
  coalesce(r.spec->>'listen',''),coalesce(extract(epoch from s.seen)::bigint,0),
- coalesce((SELECT l.address FROM path_hops h JOIN lines l ON l.id=h.line_id WHERE h.agent_id=a.id AND h.pos=0 LIMIT 1),'')
+ coalesce((SELECT l.address FROM line_assignments h JOIN lines l ON l.id=h.line_id WHERE h.agent_id=a.id AND (h.pos=0 OR h.pos IS NULL) ORDER BY h.pos,l.id LIMIT 1),'')
  FROM agents a LEFT JOIN machine_services ms ON ms.agent_id=a.id LEFT JOIN agent_status s ON a.id=s.agent_id
- LEFT JOIN revisions r ON r.agent_id=a.id AND r.rev=s.desired WHERE a.scope<>'host' AND coalesce(ms.enabled,true) ORDER BY a.id`)
+ LEFT JOIN revisions r ON r.agent_id=a.id AND r.rev=s.desired WHERE a.scope<>'host' AND a.retired_at IS NULL AND coalesce(ms.enabled,true) ORDER BY a.id`)
 	if e != nil {
 		return nil, e
 	}

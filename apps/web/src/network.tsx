@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { roles } from './enrollment'
 import { ArrowRight, Plus, Server, CheckCircle2, TriangleAlert } from 'lucide-react'
 import { bytes, at, Card, Empty, field, Line, Modal, useApp, useLoad, useTask } from './ui'
 import { Fault } from './api'
@@ -16,14 +17,9 @@ import type {
   Provision,
   Path,
 } from './contracts'
+import { RemoveLegacy, type LegacyTarget } from './legacy-removal'
 import './management.css'
 
-const roles: Record<string, string> = {
-  front: '前置',
-  tunnel: '中继',
-  exit: '落地',
-  outlet: '出站',
-}
 const states: Record<string, string> = {
   offline: '离线',
   pending: '待应用',
@@ -44,6 +40,7 @@ type Editor =
   | { kind: 'front' | 'quick' | 'new' | 'ticket' }
   | { kind: 'line' | 'path'; line: ManagedLine }
   | { kind: 'host'; host: FleetMember }
+  | { kind: 'remove'; target: LegacyTarget }
 function State({ ok, caption }: { ok: boolean; caption: string }) {
   return (
     <span className={'routeState ' + (ok ? '' : 'warn')}>
@@ -74,7 +71,7 @@ export function Fleet() {
     <div className="stack">
       {data?.enrollment && (
         <Card
-          title="快速部署"
+          title="原单实例部署"
           extra={
             <div className="actions">
               <button
@@ -94,7 +91,7 @@ export function Fleet() {
         >
           <p className="caption">
             {data.plans.length
-              ? '适用于全新 Linux 服务器。安装后自动绑定线路和套餐，健康检查通过后对用户开放。'
+              ? '新线路建议在「服务器管理」中创建。这里的命令只用于旧版单实例部署。'
               : '请先在「套餐与定价」创建套餐，再创建落地节点。'}
           </p>
         </Card>
@@ -155,9 +152,12 @@ export function Fleet() {
                 onChange={(e) => find(e.target.value)}
               />
             )}
-            {!lines.length && <Empty>{filter ? '没有匹配的线路' : '注册落地实例后添加线路'}</Empty>}
+            {!lines.length && (
+              <Empty>{filter ? '没有匹配的线路' : '还没有线路，请在「服务器管理」中创建'}</Empty>
+            )}
             {lines.map((l) => {
               const path = paths.data?.find((p) => p.line === l.id)
+              const legacy = hosts.some((h) => h.id === l.agent)
               return (
                 <article className="operatorRow" key={l.id} aria-label={l.name}>
                   <div className="routeHead">
@@ -193,12 +193,20 @@ export function Fleet() {
                   </div>
                   <div className="operatorActions">
                     {path && <small>分组 {path.group}</small>}
-                    {hosts.some((h) => h.id === l.agent) ? (
+                    {legacy ? (
                       <button onClick={() => open({ kind: 'path', line: l })}>配置路径</button>
                     ) : (
                       <small>托管路径请在服务器管理中调整</small>
                     )}
                     <button onClick={() => open({ kind: 'line', line: l })}>线路设置</button>
+                    {legacy && (
+                      <button
+                        className="danger"
+                        onClick={() => open({ kind: 'remove', target: { kind: 'line', id: l.id } })}
+                      >
+                        删除线路
+                      </button>
+                    )}
                   </div>
                   {path && (
                     <details className="hopInfo">
@@ -217,7 +225,7 @@ export function Fleet() {
         )}
       </Card>
       <Card
-        title="运行实例"
+        title="原单实例"
         extra={
           data?.enrollment ? (
             <button onClick={() => open({ kind: 'ticket' })}>
@@ -234,7 +242,7 @@ export function Fleet() {
             <Empty>暂无实例</Empty>
           ) : (
             hosts.map((x) => (
-              <article key={x.id} className="operatorRow hostRow">
+              <article key={x.id} className="operatorRow hostRow" aria-label={x.id}>
                 <div>
                   <div className="routeHead">
                     <Server />
@@ -260,7 +268,15 @@ export function Fleet() {
                     已应用 {x.applied} · 目标 {x.desired}
                   </div>
                 </div>
-                <button onClick={() => open({ kind: 'host', host: x })}>配置与回退</button>
+                <div className="operatorActions">
+                  <button onClick={() => open({ kind: 'host', host: x })}>配置与回退</button>
+                  <button
+                    className="danger"
+                    onClick={() => open({ kind: 'remove', target: { kind: 'agent', id: x.id } })}
+                  >
+                    删除实例
+                  </button>
+                </div>
               </article>
             ))
           ))}
@@ -269,6 +285,7 @@ export function Fleet() {
         <QuickExit data={data} sources={edit.kind === 'front' ? sources : undefined} close={close} />
       )}
       {edit?.kind === 'ticket' && <Enroll close={close} />}
+      {edit?.kind === 'remove' && <RemoveLegacy target={edit.target} close={close} />}
       {data && edit?.kind === 'new' && <NewLine close={close} data={data} hosts={hosts} />}
       {data && edit?.kind === 'line' && <LineEditor close={close} data={data} line={edit.line} />}
       {edit?.kind === 'path' && (

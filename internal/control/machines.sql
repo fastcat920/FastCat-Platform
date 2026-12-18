@@ -17,6 +17,16 @@ CREATE TABLE IF NOT EXISTS machine_services (
 CREATE INDEX IF NOT EXISTS path_hops_agent ON path_hops(agent_id);
 CREATE INDEX IF NOT EXISTS lines_exit ON lines(agent_id);
 
+-- A direct legacy line may have no path_hops row for its exit. Include it
+-- once in both the inventory and the dependencies checked before retirement.
+CREATE OR REPLACE VIEW line_assignments AS
+ SELECT agent_id,line_id,pos FROM path_hops
+ UNION ALL
+ SELECT l.agent_id,l.id,NULL::integer FROM lines l
+ WHERE l.retired_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM machine_services ms WHERE ms.agent_id=l.agent_id)
+ AND NOT EXISTS (SELECT 1 FROM path_hops h WHERE h.line_id=l.id AND h.agent_id=l.agent_id);
+
 -- Route builds are staged without exposing a grantable line. Retired service
 -- records retain their identity so late usage remains attributable.
 CREATE TABLE IF NOT EXISTS route_jobs(

@@ -24,6 +24,36 @@ type ManagedLine struct {
 	Available  bool   `json:"available"`
 }
 
+// LegacyRemoval is the current impact of retiring one single-role resource.
+// Line and Agent IDs can be identical, so the preview is bound to the kind.
+type LegacyRemoval struct {
+	Kind     string           `json:"kind"`
+	ID       string           `json:"id"`
+	Name     string           `json:"name"`
+	Revision int64            `json:"revision"`
+	Enabled  bool             `json:"enabled"`
+	Plans    int              `json:"plans"`
+	Agents   []LegacyAgentRef `json:"agents"`
+	Lines    []LegacyLineRef  `json:"lines"`
+	Peers    []string         `json:"peers"`
+	Cloud    bool             `json:"cloud"`
+	Digest   string           `json:"digest"`
+}
+type LegacyAgentRef struct {
+	ID     string `json:"id"`
+	Role   string `json:"role"`
+	Shared bool   `json:"shared"`
+}
+type LegacyLineRef struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+}
+type LegacyConfirmation struct {
+	ID     string `json:"id"`
+	Digest string `json:"digest"`
+}
+
 type NetworkInventory struct {
 	Plans      []PlanName    `json:"plans"`
 	Lines      []ManagedLine `json:"lines"`

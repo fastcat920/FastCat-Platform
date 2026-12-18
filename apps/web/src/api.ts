@@ -42,6 +42,7 @@ export const errors: Record<string, string> = {
   port_taken: '端口已占用，请更换端口或留空自动分配。',
   invalid_policy: '请检查匹配规则、DNS、优先级和出口设置。',
   route_cycle: '前置、中继、落地和独立出口不能重复使用同一台服务器，请调整路径。',
+  legacy_in_use: '该实例仍被线路或其他实例使用，请先解除关联。',
   machine_in_use: '请先迁移或归档关联线路，等待运维任务完成。',
   machine_in_pool: '请先从前置组移除此服务器。',
   machine_in_policy: '请先从分流策略中移除此出口。',

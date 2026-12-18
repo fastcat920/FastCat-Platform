@@ -11,7 +11,7 @@ import type {
   RouteReport,
 } from './contracts'
 import { Diagram } from './routes'
-import { roles } from './machines'
+import { roles } from './enrollment'
 
 const states: Record<string, string> = {
   ok: '正常',

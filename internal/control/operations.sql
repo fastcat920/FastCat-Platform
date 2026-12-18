@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS usage_carry (
  account_id text NOT NULL REFERENCES accounts, period bigint NOT NULL, fraction integer NOT NULL DEFAULT 0 CHECK(fraction>=0 AND fraction<10000),
  PRIMARY KEY(account_id,period)
 );
+CREATE INDEX IF NOT EXISTS grants_line_expiry ON grants(line_id,expires);
+-- Keep foreign keys intact for historical usage while closing the old identity.
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS retired_at timestamptz CHECK (retired_at IS NULL OR NOT enabled);
+ALTER TABLE lines ADD COLUMN IF NOT EXISTS retired_at timestamptz CHECK (retired_at IS NULL OR NOT enabled);
 CREATE OR REPLACE VIEW legacy_available_lines AS
  SELECT l.* FROM lines l JOIN agents ag ON l.agent_id=ag.id WHERE l.enabled AND ag.enabled
  AND (ag.scope='' OR EXISTS (SELECT 1 FROM path_hops h WHERE h.line_id=l.id AND h.agent_id=ag.id))

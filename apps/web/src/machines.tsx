@@ -1,4 +1,5 @@
-import { installCommand } from './enrollment'
+import { RemoveLegacy } from './legacy-removal'
+import { installCommand, roles } from './enrollment'
 import { Maintenance } from './maintenance'
 import { Monitoring, ServiceDetails, stateLabel, stamp } from './monitor'
 import { Policies } from './egress'
@@ -11,12 +12,6 @@ import type { Machine, MachineTicket, MachineInput, MachineOnboarding } from './
 import { Fault } from './api'
 import './machines.css'
 
-export const roles: Record<string, string> = {
-  front: '前置',
-  tunnel: '中继',
-  exit: '落地',
-  outlet: '出口',
-}
 export const machineLabel = (m: Machine) =>
   m.pending_until ? '待接入' : !m.enabled ? '已停用' : m.online ? '在线' : m.seen ? '离线' : '等待心跳'
 const identity = (m: Machine): MachineInput => ({
@@ -471,8 +466,10 @@ function AddMachine({
 function ManageMachine({ item: m, close, create }: { item: Machine; close: () => void } & CreateRoute) {
   const { api, notify } = useApp()
   const { busy, submit, run } = useTask()
-  const [mode, set] = useState<'view' | 'edit' | 'toggle' | 'archive'>('view')
+  const [mode, set] = useState<'view' | 'edit' | 'toggle' | 'archive' | 'remove'>('view')
   const [confirmation, confirmAddress] = useState('')
+  if (m.legacy && mode === 'remove')
+    return <RemoveLegacy target={{ kind: 'agent', id: m.id }} close={close} />
   async function save(data: MachineInput, enabled: boolean) {
     await api.request('/v1/admin/machines/' + m.id + '/change', { ...data, version: m.version, enabled })
     notify('服务器设置已保存')
@@ -585,7 +582,12 @@ function ManageMachine({ item: m, close, create }: { item: Machine; close: () =>
             </div>
           ))}
           {m.legacy ? (
-            <small>原单实例保留在「线路状态」管理。不要在同一台机器上重复安装。</small>
+            <>
+              <small>在「线路状态」管理原单实例的路径和配置。请勿在同一台服务器上重复安装。</small>
+              <button className="danger" onClick={() => set('remove')}>
+                删除实例
+              </button>
+            </>
           ) : (
             <div className="actions">
               {m.online && m.enabled && (

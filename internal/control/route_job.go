@@ -347,20 +347,11 @@ func (s *Server) archiveRoute(q *request) (any, error) {
 		if err := retireRoute(q, tx, key, "retired", "archived"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(q, `UPDATE grants SET expires=$2 WHERE line_id=$1 AND expires>$2`, ref.ID, time.Now().Unix()); err != nil {
+		if err := releaseLineBindings(q, tx, ref.ID); err != nil {
 			return err
 		}
-		for _, sql := range []string{
-			"DELETE FROM plan_lines WHERE line_id=$1",
-			"DELETE FROM path_hops WHERE line_id=$1",
-			"DELETE FROM line_paths WHERE line_id=$1",
-			"UPDATE lines SET revision=revision+1 WHERE id=$1",
-		} {
-			if _, err := tx.Exec(q, sql, ref.ID); err != nil {
-				return err
-			}
-		}
-		return nil
+		_, err = tx.Exec(q, "UPDATE lines SET revision=revision+1 WHERE id=$1", ref.ID)
+		return err
 	})
 	return api.Result{OK: e == nil}, e
 }

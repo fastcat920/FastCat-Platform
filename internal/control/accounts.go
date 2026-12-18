@@ -70,7 +70,7 @@ func (s *Server) line(q *request) (any, error) {
 			return bad
 		}
 		tag, err := tx.Exec(q, `INSERT INTO lines(id,name,address,server_name,agent_id) VALUES($1,$2,$3,$4,$5)
-    ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name WHERE lines.agent_id=EXCLUDED.agent_id
+    ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name WHERE lines.retired_at IS NULL AND lines.agent_id=EXCLUDED.agent_id
     AND lines.address=EXCLUDED.address AND lines.server_name=EXCLUDED.server_name AND lines.name=EXCLUDED.name`, l.ID, l.Name, l.Address, l.ServerName, v.Agent)
 		if err != nil {
 			return err

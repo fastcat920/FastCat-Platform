@@ -94,7 +94,7 @@ func (s *Server) fleet(q *request) (any, error) {
 	rows, e := s.DB.Query(q, `SELECT a.id,a.scope,COALESCE(s.desired,0),COALESCE(s.applied,0),
  COALESCE(s.healthy,false) AND a.enabled,COALESCE(s.reason,'pending'),
  COALESCE(s.seen>=now()-interval '30 seconds',false),COALESCE(extract(epoch from s.seen)::bigint,0)
- FROM agents a LEFT JOIN agent_status s ON a.id=s.agent_id WHERE a.scope<>'host' AND NOT EXISTS(SELECT 1 FROM machine_services WHERE agent_id=a.id) ORDER BY a.id`)
+ FROM agents a LEFT JOIN agent_status s ON a.id=s.agent_id WHERE a.scope<>'host' AND a.retired_at IS NULL AND NOT EXISTS(SELECT 1 FROM machine_services WHERE agent_id=a.id) ORDER BY a.id`)
 	if e != nil {
 		return nil, e
 	}
@@ -118,7 +118,7 @@ func (s *Server) path(q *request) (any, error) {
 	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		var exit, address, identity string
 		var version int64
-		if err := tx.QueryRow(q, "SELECT agent_id,address,server_name,revision FROM lines WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM route_jobs WHERE line_id=$1 AND (state='active' OR reason='archived')) FOR UPDATE", p.Line).Scan(&exit, &address, &identity, &version); err != nil {
+		if err := tx.QueryRow(q, "SELECT agent_id,address,server_name,revision FROM lines WHERE id=$1 AND retired_at IS NULL AND NOT EXISTS(SELECT 1 FROM route_jobs WHERE line_id=$1 AND (state='active' OR reason='archived')) FOR UPDATE", p.Line).Scan(&exit, &address, &identity, &version); err != nil {
 			return err
 		}
 		if p.Revision == 0 && q.staff.ID != "bootstrap" || p.Revision > 0 && version != p.Revision {

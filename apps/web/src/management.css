@@ -143,7 +143,13 @@
   align-self: center;
   object-fit: cover;
 }
-@media (min-width: 960px) {
+@media (max-width: 520px) {
+  .operatorRow:has(.routeTrack) > .operatorActions button {
+    flex: 1 1 auto;
+    padding-inline: 8px;
+  }
+}
+@media (min-width: 1080px) {
   .operatorRow:has(.routeTrack) {
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
@@ -154,7 +160,7 @@
   .operatorRow:has(.routeTrack) > .operatorActions {
     grid-column: 2;
     grid-row: 1/4;
-    max-width: 240px;
+    max-width: 320px;
   }
   .operatorRow:has(.routeTrack) > .operatorActions small {
     flex-basis: 100%;
@@ -214,4 +220,35 @@
 }
 .ruleRow button {
   flex-shrink: 0;
+}
+
+.legacyRemoval {
+  overflow-wrap: anywhere;
+}
+.legacyRemoval p {
+  line-height: 1.65;
+}
+.legacyRemoval [role='alert'] {
+  color: var(--error);
+}
+.legacyLink {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.legacyLink small {
+  display: block;
+  margin-top: 4px;
+}
+.legacyActions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.legacyActions button {
+  flex: 1 1 auto;
 }

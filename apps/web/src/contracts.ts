@@ -334,6 +334,33 @@ export interface NetworkInventory {
   lines: ManagedLine[]
   enrollment: boolean
 }
+export interface LegacyAgentRef {
+  id: string
+  role: string
+  shared: boolean
+}
+export interface LegacyLineRef {
+  id: string
+  name: string
+  enabled: boolean
+}
+export interface LegacyRemoval {
+  kind: string
+  id: string
+  name: string
+  revision: number
+  enabled: boolean
+  plans: number
+  agents: LegacyAgentRef[]
+  lines: LegacyLineRef[]
+  peers: string[]
+  cloud: boolean
+  digest: string
+}
+export interface LegacyConfirmation {
+  id: string
+  digest: string
+}
 export interface DeploymentRevision {
   revision: number
   role: string
