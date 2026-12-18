@@ -140,7 +140,7 @@ func Dial(ctx context.Context, addr, serverName string, roots *x509.CertPool, gr
 	if err != nil {
 		return nil, fmt.Errorf("device key: %w", err)
 	}
-	c, err := quic.DialAddr(ctx, addr, &tls.Config{ServerName: serverName, RootCAs: roots, MinVersion: tls.VersionTLS13, NextProtos: []string{ALPN}}, config())
+	c, err := DialPeer(ctx, addr, serverName, roots, nil)
 	if err != nil {
 		return nil, fmt.Errorf("secure dial: %w", err)
 	}

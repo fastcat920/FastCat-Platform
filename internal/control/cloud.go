@@ -110,10 +110,13 @@ func (s *Server) linkResource(q *request) (any, error) {
 	}
 	var j api.ResourceJob
 	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		if e := lockPlan(q, tx); e != nil {
+			return e
+		}
 		var e error
 		j, e = operations.Job(tx.QueryRow(q, `UPDATE resource_jobs SET agent_id=nullif($2,''),updated=$4,revision=revision+1
     WHERE id=$1 AND revision=$3 AND state='active' AND spec->>'kind'='host'
-    AND ($2='' OR EXISTS(SELECT 1 FROM agents a WHERE a.id=$2 AND a.enabled))
+    AND ($2='' OR EXISTS(SELECT 1 FROM agents a WHERE a.id=$2 AND a.enabled AND NOT EXISTS(SELECT 1 FROM machine_services WHERE agent_id=a.id)))
     RETURNING `+operations.Fields, in.ID, in.Agent, in.Revision, time.Now().Unix()))
 		if errors.Is(e, pgx.ErrNoRows) {
 			return conflict

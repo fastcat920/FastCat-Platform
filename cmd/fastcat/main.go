@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fastcat.local/platform/api"
 	"fastcat.local/platform/internal/install"
+	"fastcat.local/platform/internal/maintenance"
 	"fastcat.local/platform/internal/release"
 	"fastcat.local/platform/internal/strictjson"
 	"fastcat.local/platform/network/service"
@@ -33,7 +34,7 @@ func main() {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("fastcat sign|invite|enroll|apply|line|path|fleet|diagnose|validate|install|rollback|status")
+		return errors.New("fastcat sign|invite|enroll|apply|line|path|fleet|diagnose|validate|install|rollback|status|maintenance")
 	}
 	if args[0] == "sign" {
 		return sign(args[1:])
@@ -46,11 +47,16 @@ func run(args []string) error {
 	in := f.String("file", "", "artifact or deployment JSON path")
 	key := f.String("public-key", "", "trusted Ed25519 release public key file (hex)")
 	manifest := f.String("manifest", "", "signed release manifest file")
+	pin := f.Bool("pin", false, "print public control identity after machine enrollment")
 	staged := f.Bool("stage", false, "validate executable only, without starting systemd")
 	if e := f.Parse(args[1:]); e != nil {
 		return e
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	timeout := time.Minute
+	if args[0] == "maintenance" {
+		timeout = 4 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	remote := client.Client{Base: os.Getenv("FCP_API"), Token: os.Getenv("FCP_ADMIN")}
 	switch args[0] {
@@ -86,7 +92,14 @@ func run(args []string) error {
 		if e != nil {
 			return e
 		}
-		return service.Bind(ctx, remote, *state, strings.TrimSpace(string(b)))
+		if e = service.Bind(ctx, remote, *state, strings.TrimSpace(string(b))); e != nil || !*pin {
+			return e
+		}
+		creds, e := service.Load(*state)
+		if e != nil || creds.Host.Role != "host" {
+			return service.ErrConfig
+		}
+		return enc.Encode(api.CommandPin{Host: creds.Host.ID, Key: creds.Host.GrantKey})
 	case "diagnose":
 		var paths []api.PathHealth
 		if e := remote.Do(ctx, "GET", "/v1/admin/paths", nil, &paths); e != nil {
@@ -133,7 +146,7 @@ func run(args []string) error {
 			return nil
 		}
 		return remote.Do(ctx, "POST", "/v1/admin/deployments", d, nil)
-	case "install", "rollback", "status":
+	case "install", "rollback", "status", "maintenance":
 		raw, e := os.ReadFile(*key)
 		if e != nil {
 			return e
@@ -165,6 +178,22 @@ func run(args []string) error {
 				}
 			}
 			return nil
+		}
+		if args[0] == "maintenance" {
+			if *staged {
+				return errors.New("staging not supported in maintenance")
+			}
+			data, err := io.ReadAll(io.LimitReader(os.Stdin, 4097))
+			if err != nil {
+				return err
+			}
+			worker := maintenance.Worker{Dir: *dir, Key: pub, Restart: installer.Restart, Health: func() error {
+				if err := exec.CommandContext(ctx, filepath.Join(*dir, "agent"), "-self-test").Run(); err != nil {
+					return err
+				}
+				return exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "fastcat-agent.service").Run()
+			}}
+			return worker.Process(ctx, data)
 		}
 		if args[0] == "status" {
 			s, e := installer.Status()

@@ -19,7 +19,8 @@ import (
 	"fastcat.local/platform/network/protocol"
 	"fastcat.local/platform/network/transit"
 	"fastcat.local/platform/sdk/client"
-	"github.com/quic-go/quic-go"
+
+	"golang.org/x/sync/errgroup"
 )
 
 type Host struct {
@@ -29,6 +30,7 @@ type Host struct {
 	Roots    *x509.CertPool
 	StateDir string
 	Role     string
+	Port     int // nonzero for a reserved machine listener
 	// PermitLocal can only be set locally, for a specific address.
 	PermitLocal []netip.Prefix
 	Poll        time.Duration
@@ -182,7 +184,17 @@ func (h *Host) probe(ctx context.Context, p *running) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
-	c, e := quic.DialAddr(ctx, addr, &tls.Config{ServerName: s.ProbeName, RootCAs: h.Roots, MinVersion: tls.VersionTLS13, NextProtos: []string{protocol.ALPN}}, &quic.Config{EnableDatagrams: true, MaxIncomingUniStreams: -1})
+	if h.Port != 0 && s.Role == "exit" && len(s.Outlets) > 0 {
+		group, probe := errgroup.WithContext(ctx)
+		group.SetLimit(8)
+		for _, link := range s.Outlets {
+			group.Go(func() error { return h.peer(link.Peer).ProbeOutlet(probe, link.Address) })
+		}
+		if err := group.Wait(); err != nil {
+			return policy.ErrOutlet
+		}
+	}
+	c, e := protocol.DialPeer(ctx, addr, s.ProbeName, h.Roots, nil)
 	if e != nil {
 		return e
 	}

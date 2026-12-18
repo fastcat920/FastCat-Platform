@@ -23,6 +23,10 @@ if [ -n "${FCP_NODE_BASE:-}" ]; then
   install -D -m 0755 ./node-menu /usr/local/sbin/fcp-node
 fi
 systemctl daemon-reload
-runuser -u fastcat -- env FCP_API="$FCP_API" /opt/fastcat/fastcat enroll
+if [ "${FCP_MANAGED:-0}" = 1 ]; then
+  runuser -u fastcat -- env FCP_API="$FCP_API" /opt/fastcat/fastcat enroll -pin > /opt/fastcat/control.json
+else
+  runuser -u fastcat -- env FCP_API="$FCP_API" /opt/fastcat/fastcat enroll
+fi
 systemctl enable --now fastcat-agent.service
 systemctl is-active --quiet fastcat-agent.service

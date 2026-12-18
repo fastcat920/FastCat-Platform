@@ -238,7 +238,7 @@ export function Checkout({
     </div>
   )
 }
-function Breakdown({ quote: q }: { quote: Quote }) {
+export function Breakdown({ quote: q }: { quote: Quote }) {
   return (
     <div className="bill">
       <Line label={q.action === 'deposit' ? '充值金额' : '套餐原价'}>{money(q.original)}</Line>

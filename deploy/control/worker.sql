@@ -1,7 +1,6 @@
 \set ON_ERROR_STOP on
 BEGIN;
-GRANT SELECT (id,enabled,scope) ON agents TO fcp_worker;
-GRANT SELECT (agent_id,seen,healthy,desired,applied) ON agent_status TO fcp_worker;
+GRANT SELECT (id,scope,seen,healthy) ON operational_hosts TO fcp_worker;
 GRANT SELECT (id,enabled) ON lines TO fcp_worker;
 GRANT SELECT (id) ON available_lines TO fcp_worker;
 GRANT SELECT (deployment,revision,summary) ON release_history TO fcp_worker;

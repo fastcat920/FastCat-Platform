@@ -39,6 +39,10 @@ func (i Installer) check(m release.Manifest) error {
 	if e := i.validate(m); e != nil {
 		return e
 	}
+	info, e := os.Lstat(i.path(m))
+	if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return release.ErrInvalid
+	}
 	f, e := os.Open(i.path(m))
 	if e != nil {
 		return e
@@ -53,6 +57,12 @@ func (i Installer) Status() (State, error) {
 		return state, nil
 	}
 	if e != nil || json.Unmarshal(b, &state) != nil || state.Highest < state.Active.Build {
+		return state, release.ErrInvalid
+	}
+	// Verify the path systemd actually starts as well as the signed file.
+	// An interrupted swap must never report the old manifest as active.
+	link, err := os.Readlink(filepath.Join(i.Dir, "agent"))
+	if err != nil || link != filepath.Join("releases", state.Active.SHA) {
 		return state, release.ErrInvalid
 	}
 	if e := i.check(state.Active); e != nil {

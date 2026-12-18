@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS usage_carry (
  account_id text NOT NULL REFERENCES accounts, period bigint NOT NULL, fraction integer NOT NULL DEFAULT 0 CHECK(fraction>=0 AND fraction<10000),
  PRIMARY KEY(account_id,period)
 );
-CREATE OR REPLACE VIEW available_lines AS
+CREATE OR REPLACE VIEW legacy_available_lines AS
  SELECT l.* FROM lines l JOIN agents ag ON l.agent_id=ag.id WHERE l.enabled AND ag.enabled
  AND (ag.scope='' OR EXISTS (SELECT 1 FROM path_hops h WHERE h.line_id=l.id AND h.agent_id=ag.id))
  AND NOT EXISTS (

@@ -8,10 +8,11 @@ type Deployment struct {
 	Spec     json.RawMessage `json:"spec"`
 }
 type Observation struct {
-	Desired int64  `json:"desired"`
-	Applied int64  `json:"applied"`
-	Healthy bool   `json:"healthy"`
-	Reason  string `json:"reason"`
+	Stats   *ServiceStats `json:"stats,omitempty"`
+	Desired int64         `json:"desired"`
+	Applied int64         `json:"applied"`
+	Healthy bool          `json:"healthy"`
+	Reason  string        `json:"reason"`
 }
 type FleetMember struct {
 	Role string `json:"role"`

@@ -1,4 +1,6 @@
+import { OrderRecords } from './order-records'
 import { Finance } from './finance'
+import { MachineConsole } from './machines'
 import { Fleet } from './network'
 import { Members } from './members'
 import { useState } from 'react'
@@ -15,6 +17,7 @@ import {
   ReceiptText,
   Gift,
   Network,
+  Server,
   Plus,
   Search,
   Ticket,
@@ -68,27 +71,31 @@ const menu: Screen[] = [
   ['结算与营销', ReceiptText],
   ['支付方式', CreditCard],
   ['注册设置', UserRound],
+  ['订单记录', ReceiptText],
+  ['服务器管理', Server],
 ]
 export function Console() {
-  const { index, select } = useGo()
   const role = useApp().api.staff!.role
   const pages: Record<string, number[]> = {
-    manager: menu.map((_, i) => i),
-    finance: [0, 1, 3, 10],
-    ops: [4, 8],
+    manager: [0, 13, 1, 2, 3, 14, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    finance: [0, 13, 1, 3, 10],
+    ops: [14, 4, 8],
     support: [5],
     publisher: [6, 9],
   }
   const tabs = pages[role] || []
+  const entries = tabs.map((i) => menu[i])
+  const { index, select } = useGo(entries)
   const page = tabs[index]
   if (page === undefined) return <Empty>没有可用的工作区</Empty>
   return (
-    <Shell menu={tabs.map((i) => menu[i])} index={index} select={select}>
+    <Shell menu={entries} index={index} select={select}>
       {page === 0 && <Stats choose={(i) => select(tabs.indexOf(i))} />}
       {page === 1 && <Accounts />}
       {page === 2 && <Inventory />}
       {page === 3 && <Approvals />}
       {page === 4 && <Fleet />}
+      {page === 14 && <MachineConsole />}
       {page === 5 && <Desk />}
       {page === 6 && <Library edit />}
       {page === 7 && <Directory />}
@@ -97,6 +104,7 @@ export function Console() {
       {page === 10 && <Finance />}
       {page === 11 && <EPay />}
       {page === 12 && <Registration />}
+      {page === 13 && <OrderRecords />}
     </Shell>
   )
 }

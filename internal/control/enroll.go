@@ -50,6 +50,12 @@ func (s *Server) redeemHost(q *request) (any, error) {
 		result.Root = s.CA.Root.Raw
 		_, e = tx.Exec(q, "INSERT INTO agents(id,scope,secret_hash) VALUES($1,$2,$3)", result.ID, result.Role, api.Hash([]byte(result.Secret)))
 		if e == nil && quick != nil {
+			if result.Role == "host" {
+				return enrollMachine(q, tx, result.ID, quick)
+			}
+			if result.Role == "front" {
+				return provisionFront(q, tx, result.ID, quick)
+			}
 			return provisionExit(q, tx, result.ID, quick)
 		}
 		return e

@@ -63,7 +63,7 @@ func (s *Server) line(q *request) (any, error) {
 	}
 	e = pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		var scope string
-		if err := tx.QueryRow(q, "SELECT scope FROM agents WHERE id=$1 AND enabled FOR SHARE", v.Agent).Scan(&scope); err != nil {
+		if err := tx.QueryRow(q, "SELECT scope FROM agents WHERE id=$1 AND enabled AND NOT EXISTS(SELECT 1 FROM machine_services WHERE agent_id=$1) FOR SHARE", v.Agent).Scan(&scope); err != nil {
 			return err
 		}
 		if scope != "" && (scope != "exit" || l.ServerName != api.AgentName(v.Agent, scope)) {

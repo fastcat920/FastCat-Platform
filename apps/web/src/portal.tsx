@@ -61,7 +61,7 @@ const menu: Screen[] = [
 export function Portal() {
   const { data: v, message, loading } = useLoad<WebOverview>('/v1/web/overview')
   const { reload, notify, signOut, api } = useApp()
-  const { index, select } = useGo()
+  const { index, select } = useGo(menu)
   const [selection, buy] = useState<Selection>()
   const [coupon, setCoupon] = useState<string>()
   const [advance, ask] = useState(false)
@@ -127,10 +127,7 @@ export function Portal() {
                     </button>
                   )}
                   {plan?.prices.some((p) => p.months === 0) && account.expires > now() && (
-                    <button
-                      className="translucent"
-                      onClick={() => buy({ product: plan, reset: true })}
-                    >
+                    <button className="translucent" onClick={() => buy({ product: plan, reset: true })}>
                       重置流量
                     </button>
                   )}
@@ -177,9 +174,7 @@ export function Portal() {
               }}
             />
           )}
-          {(index === 4 || index === 5) && (
-            <Funds key={index} v={v} buy={buy} referral={index === 5} />
-          )}
+          {(index === 4 || index === 5) && <Funds key={index} v={v} buy={buy} referral={index === 5} />}
           {index === 6 && <Devices v={v} exit={signOut} />}
           {selection && (
             <Modal
@@ -264,9 +259,7 @@ function Devices({ v, exit }: { v: WebOverview; exit: () => void }) {
         <Line label="退出登录" icon={LogOut} onClick={exit} />
         <Line label="注销账户" onClick={() => setIdentity('close')} />
       </Card>
-      {identity === 'email' && (
-        <VerifyIdentity purpose="email" close={() => setIdentity(undefined)} />
-      )}
+      {identity === 'email' && <VerifyIdentity purpose="email" close={() => setIdentity(undefined)} />}
       {identity === 'avatar' && (
         <AvatarEditor current={v.account.avatar} close={() => setIdentity(undefined)} />
       )}
@@ -284,9 +277,7 @@ function Devices({ v, exit }: { v: WebOverview; exit: () => void }) {
               notify('账户已注销')
             })}
           >
-            <p>
-              注销后无法恢复，剩余套餐权益失效。系统会移除登录邮箱和头像，保留交易、审计及服务记录。
-            </p>
+            <p>注销后无法恢复，剩余套餐权益失效。系统会移除登录邮箱和头像，保留交易、审计及服务记录。</p>
             <label>
               当前密码
               <input name="password" type="password" autoComplete="current-password" required />
@@ -477,8 +468,7 @@ function Funds({
             className="stack"
             onChange={() => next(key())}
             onSubmit={submit(async (f) => {
-              if (op === 'redeem')
-                await api.request('/v1/wallet/redeem', { code: field(f, 'code') })
+              if (op === 'redeem') await api.request('/v1/wallet/redeem', { code: field(f, 'code') })
               else {
                 const amount = cents(field(f, 'amount'))
                 if (!amount) throw new Fault('invalid_input')
@@ -563,10 +553,7 @@ function AvatarEditor({ current, close }: { current?: string; close: () => void 
               set(undefined)
               if (!file) return
               run(async () => {
-                if (
-                  file.size > 10 * 1024 * 1024 ||
-                  !['image/jpeg', 'image/png'].includes(file.type)
-                ) {
+                if (file.size > 10 * 1024 * 1024 || !['image/jpeg', 'image/png'].includes(file.type)) {
                   notify('请选择 10 MB 以内的 JPG 或 PNG 图片', true)
                   return
                 }
@@ -578,17 +565,7 @@ function AvatarEditor({ current, close }: { current?: string; close: () => void 
                   ctx.fillStyle = '#fff'
                   ctx.fillRect(0, 0, 320, 320)
                   const n = Math.min(img.width, img.height)
-                  ctx.drawImage(
-                    img,
-                    (img.width - n) / 2,
-                    (img.height - n) / 2,
-                    n,
-                    n,
-                    0,
-                    0,
-                    320,
-                    320,
-                  )
+                  ctx.drawImage(img, (img.width - n) / 2, (img.height - n) / 2, n, n, 0, 0, 320, 320)
                   set(canvas.toDataURL('image/jpeg', 0.9).split(',')[1])
                 } finally {
                   img.close()

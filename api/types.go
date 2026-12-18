@@ -54,10 +54,11 @@ type Session struct {
 	Expires int64  `json:"expires"`
 }
 type Line struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Address    string `json:"address"`
-	ServerName string `json:"server_name"`
+	Entrances  *Entrances `json:"entrances,omitempty"`
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Address    string     `json:"address"`
+	ServerName string     `json:"server_name"`
 }
 type Provision struct {
 	Line  Line   `json:"line"`

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -25,7 +26,10 @@ type Credentials struct {
 }
 
 func Bind(ctx context.Context, remote client.Client, dir, token string) error {
-	if dir == "" || token == "" {
+	return bindIdentity(ctx, remote, dir, token, "")
+}
+func bindIdentity(ctx context.Context, remote client.Client, dir, token, serviceID string) error {
+	if dir == "" || token == "" && serviceID == "" {
 		return ErrConfig
 	}
 	if e := os.MkdirAll(dir, 0700); e != nil {
@@ -55,7 +59,12 @@ func Bind(ctx context.Context, remote client.Client, dir, token string) error {
 	if e != nil {
 		return e
 	}
-	if e = remote.Do(ctx, "POST", "/v1/enroll", api.Redeem{Token: token, CSR: csr}, &c.Host); e != nil {
+	if serviceID != "" {
+		e = remote.Do(ctx, "POST", "/v1/agent/service-identity", api.ServiceClaim{ID: serviceID, CSR: csr}, &c.Host)
+	} else {
+		e = remote.Do(ctx, "POST", "/v1/enroll", api.Redeem{Token: token, CSR: csr}, &c.Host)
+	}
+	if e != nil {
 		return e
 	}
 	if _, e = c.Runtime(dir, remote.HTTP); e != nil {
@@ -90,6 +99,9 @@ func Load(dir string) (Credentials, error) {
 	return c, nil
 }
 func (c Credentials) Runtime(dir string, transport *http.Client) (*Host, error) {
+	return c.runtime(dir, transport, false)
+}
+func (c Credentials) runtime(dir string, transport *http.Client, renewOnly bool) (*Host, error) {
 	k, e := x509.ParsePKCS8PrivateKey(c.Key)
 	if e != nil {
 		return nil, ErrConfig
@@ -112,14 +124,26 @@ func (c Credentials) Runtime(dir string, transport *http.Client) (*Host, error) 
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(root)
-	if _, e = leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: api.AgentName(a.ID, a.Role)}); e != nil {
+	at := time.Now()
+	if renewOnly && at.After(leaf.NotAfter) {
+		if at.After(root.NotAfter) || at.Before(root.NotBefore) || !leaf.NotBefore.Before(leaf.NotAfter) {
+			return nil, ErrConfig
+		}
+		// Verify the old chain and the local key at the end of the leaf's
+		// lifetime. This path never supplies a TLS certificate to a listener.
+		at = leaf.NotAfter.Add(-time.Second)
+	}
+	if _, e = leaf.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: at, DNSName: api.AgentName(a.ID, a.Role)}); e != nil {
 		return nil, e
 	}
 	remote := client.Client{Base: c.Base, HTTP: transport, Token: a.Secret, Agent: a.ID}
+	if renewOnly {
+		return &Host{Remote: remote}, nil
+	}
 	return &Host{Remote: remote, Public: a.GrantKey, Cert: tls.Certificate{Certificate: [][]byte{a.Leaf}, PrivateKey: key, Leaf: leaf}, Roots: roots, Role: a.Role, StateDir: dir}, nil
 }
 func (c Credentials) Renew(ctx context.Context, dir string, transport *http.Client) error {
-	h, e := c.Runtime(dir, transport)
+	h, e := c.runtime(dir, transport, true)
 	if e != nil {
 		return e
 	}
@@ -135,7 +159,7 @@ func (c Credentials) Renew(ctx context.Context, dir string, transport *http.Clie
 	if e = h.Remote.Do(ctx, "POST", "/v1/agent/renew", api.Redeem{CSR: csr}, &result); e != nil {
 		return e
 	}
-	if result.ID != c.Host.ID || result.Role != c.Host.Role || api.Hash(result.Root) != api.Hash(c.Host.Root) {
+	if result.ID != c.Host.ID || result.Role != c.Host.Role || !bytes.Equal(result.Root, c.Host.Root) || !bytes.Equal(result.GrantKey, c.Host.GrantKey) {
 		return errors.New("renewal identity mismatch")
 	}
 	c.Host.Leaf = result.Leaf
@@ -161,6 +185,29 @@ func (c Credentials) Renew(ctx context.Context, dir string, transport *http.Clie
 	return os.Rename(f.Name(), filepath.Join(dir, "identity.json"))
 }
 
+// ready never starts a listener with an expired certificate. After a long
+// outage the still-enrolled Agent may only use its HTTPS enrollment secret
+// to request a fresh identity. The panel checks revocation and enabled state.
+func (c *Credentials) ready(ctx context.Context, dir string, transport *http.Client) (*Host, error) {
+	h, err := c.Runtime(dir, transport)
+	var invalid x509.CertificateInvalidError
+	if !errors.As(err, &invalid) || invalid.Reason != x509.Expired || invalid.Cert == nil || !time.Now().After(invalid.Cert.NotAfter) {
+		return h, err
+	}
+	if err = c.Renew(ctx, dir, transport); err != nil {
+		return nil, err
+	}
+	updated, err := Load(dir)
+	if err != nil {
+		return nil, err
+	}
+	if updated.Base != c.Base || updated.Host.ID != c.Host.ID || updated.Host.Role != c.Host.Role || !bytes.Equal(updated.Host.Root, c.Host.Root) || !bytes.Equal(updated.Host.GrantKey, c.Host.GrantKey) {
+		return nil, ErrConfig
+	}
+	*c = updated
+	return c.Runtime(dir, transport)
+}
+
 // RunManaged periodically refreshes the host identity before expiry.
 func RunManaged(ctx context.Context, dir string) error {
 	for {
@@ -168,7 +215,7 @@ func RunManaged(ctx context.Context, dir string) error {
 		if e != nil {
 			return e
 		}
-		h, e := c.Runtime(dir, nil)
+		h, e := c.ready(ctx, dir, nil)
 		if e != nil {
 			return e
 		}
@@ -181,7 +228,11 @@ func RunManaged(ctx context.Context, dir string) error {
 			stopAt = min(time.Hour, time.Until(h.Cert.Leaf.NotAfter))
 		}
 		child, cancel := context.WithTimeout(ctx, stopAt)
-		e = s.Run(child)
+		if h.Role == "host" {
+			e = (&Machine{Host: h, MaintenanceDir: "/opt/fastcat"}).Run(child)
+		} else {
+			e = s.Run(child)
+		}
 		cancel()
 		if ctx.Err() != nil || e != nil {
 			return e

@@ -12,9 +12,8 @@ const issues = `
  FROM resource_jobs WHERE state='active' AND (spec->>'expires')::bigint BETWEEN 1 AND $1+604800
  UNION ALL SELECT 'provision',id,'critical' FROM resource_jobs WHERE state='review'
  UNION ALL SELECT 'stalled',id,'warning' FROM resource_jobs WHERE state IN ('queued','applying','checking') AND updated<$1-180
- UNION ALL SELECT 'agent',a.id,'critical' FROM agents a LEFT JOIN agent_status s ON a.id=s.agent_id
- WHERE a.enabled AND a.scope<>'' AND (s.agent_id IS NULL OR s.seen IS NULL OR s.seen<to_timestamp($1::bigint)-interval '30 seconds'
- OR NOT s.healthy OR s.desired<>s.applied)
+ UNION ALL SELECT 'agent',h.id,'critical' FROM operational_hosts h
+ WHERE h.scope<>'' AND (h.seen IS NULL OR h.seen<to_timestamp($1::bigint)-interval '30 seconds' OR NOT h.healthy)
  UNION ALL SELECT 'line',l.id,'critical' FROM lines l WHERE l.enabled AND NOT EXISTS(SELECT 1 FROM available_lines v WHERE v.id=l.id)
  UNION ALL SELECT 'budget','monthly','warning' WHERE $2::bigint>0 AND
   (SELECT coalesce(sum((spec->>'monthly')::bigint),0) FROM resource_jobs WHERE state IN ('active','queued','applying','checking','review'))>$2

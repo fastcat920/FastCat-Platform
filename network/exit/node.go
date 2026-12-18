@@ -103,14 +103,24 @@ func (n *Node) Run(ctx context.Context, l *quic.Listener) error {
 	if n.MaxStale <= 0 {
 		n.MaxStale = 5 * time.Minute
 	}
+	n.mu.Lock()
 	n.open = map[*quic.Conn]api.Claims{}
+	n.mu.Unlock()
 	if e := n.sync(ctx); e != nil {
 		return e
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	defer wg.Wait()
-	defer cancel()
+	defer func() {
+		cancel()
+		wg.Wait()
+		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer stop()
+		if err := n.Meter.Flush(finish); err != nil {
+			log.Printf("pending final usage (%T)", err)
+		}
+	}()
+
 	wg.Go(func() {
 		ticker := time.NewTicker(n.Poll)
 		defer ticker.Stop()
@@ -120,6 +130,10 @@ func (n *Node) Run(ctx context.Context, l *quic.Listener) error {
 				return
 			case <-ticker.C:
 				if err := n.sync(ctx); err != nil && ctx.Err() == nil {
+					if errors.Is(err, api.Error{Code: "unauthorized"}) {
+						cancel()
+						return
+					}
 					log.Printf("agent refresh failed (%T)", err)
 				}
 			}
@@ -334,3 +348,6 @@ func (n *Node) pipe(ctx context.Context, c *quic.Conn, s *quic.Stream, g api.Cla
 		}
 	}
 }
+
+// Active returns the current number of authorized QUIC sessions.
+func (n *Node) Active() int64 { n.mu.Lock(); defer n.mu.Unlock(); return int64(len(n.open)) }

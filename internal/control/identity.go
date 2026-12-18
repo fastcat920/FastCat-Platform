@@ -220,9 +220,8 @@ func (s *Server) operationalCounts(q *request) (any, error) {
   WHERE g.expires>$1 AND g.period=a.period AND t.expires>$1 AND NOT t.revoked AND NOT d.revoked AND l.enabled AND NOT a.suspended AND a.expires>$1 AND a.used<p.quota),
  (SELECT count(*) FROM available_lines),(SELECT count(*) FROM lines WHERE enabled),
  coalesce(sum(up+down),0),coalesce(sum(coalesce(billed,up+down)),0),
- (SELECT count(*) FROM agents WHERE enabled),
- (SELECT count(*) FROM agents ag LEFT JOIN agent_status s ON ag.id=s.agent_id WHERE ag.enabled
- AND (s.seen IS NULL OR s.seen<now()-interval '30 seconds' OR NOT s.healthy OR s.applied<>s.desired))
+ (SELECT count(*) FROM operational_hosts),
+ (SELECT count(*) FROM operational_hosts WHERE seen IS NULL OR seen<now()-interval '30 seconds' OR NOT healthy)
  FROM usage_batches WHERE received_at>=now()-interval '24 hours'`, time.Now().Unix()).Scan(&v.ActiveSessions, &v.ActiveGrants, &v.Available, &v.Enabled, &v.Traffic, &v.Metered, &v.Hosts, &v.Unhealthy)
 	return v, e
 }

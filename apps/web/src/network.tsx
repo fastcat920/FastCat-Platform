@@ -41,7 +41,7 @@ const states: Record<string, string> = {
 const roleLabel = (r: string) => roles[r] || r || '独立实例'
 type Close = { close: () => void }
 type Editor =
-  | { kind: 'quick' | 'new' | 'ticket' }
+  | { kind: 'front' | 'quick' | 'new' | 'ticket' }
   | { kind: 'line' | 'path'; line: ManagedLine }
   | { kind: 'host'; host: FleetMember }
 function State({ ok, caption }: { ok: boolean; caption: string }) {
@@ -62,6 +62,9 @@ export function Fleet() {
   const data = inventory.data,
     hosts = fleet.data ?? []
   const close = () => open(undefined)
+  const sources = (paths.data ?? [])
+    .filter((p) => hosts.some((h) => h.id === p.hops[0]?.agent))
+    .filter((p) => p.available && p.hops.length === 1 && p.hops[0]?.role === 'exit')
   const [filter, find] = useState('')
   const lines =
     data?.lines.filter((l) =>
@@ -71,16 +74,22 @@ export function Fleet() {
     <div className="stack">
       {data?.enrollment && (
         <Card
-          title="直连节点"
+          title="快速部署"
           extra={
-            <button
-              className="primary"
-              disabled={!data.plans.length}
-              onClick={() => open({ kind: 'quick' })}
-            >
-              <Plus />
-              一键创建落地
-            </button>
+            <div className="actions">
+              <button
+                className="primary"
+                disabled={!data.plans.length}
+                onClick={() => open({ kind: 'quick' })}
+              >
+                <Plus />
+                一键创建落地
+              </button>
+              <button disabled={!data.plans.length} onClick={() => open({ kind: 'front' })}>
+                <Plus />
+                一键创建前置
+              </button>
+            </div>
           }
         >
           <p className="caption">
@@ -113,7 +122,7 @@ export function Fleet() {
                 </dd>
               </div>
               <div>
-                <dt>待检查实例</dt>
+                <dt>待检查服务器</dt>
                 <dd>
                   {v.unhealthy} / {v.hosts}
                 </dd>
@@ -184,7 +193,11 @@ export function Fleet() {
                   </div>
                   <div className="operatorActions">
                     {path && <small>分组 {path.group}</small>}
-                    <button onClick={() => open({ kind: 'path', line: l })}>配置路径</button>
+                    {hosts.some((h) => h.id === l.agent) ? (
+                      <button onClick={() => open({ kind: 'path', line: l })}>配置路径</button>
+                    ) : (
+                      <small>托管路径请在服务器管理中调整</small>
+                    )}
                     <button onClick={() => open({ kind: 'line', line: l })}>线路设置</button>
                   </div>
                   {path && (
@@ -252,7 +265,9 @@ export function Fleet() {
             ))
           ))}
       </Card>
-      {data && edit?.kind === 'quick' && <QuickExit data={data} close={close} />}
+      {data && (edit?.kind === 'quick' || edit?.kind === 'front') && (
+        <QuickExit data={data} sources={edit.kind === 'front' ? sources : undefined} close={close} />
+      )}
       {edit?.kind === 'ticket' && <Enroll close={close} />}
       {data && edit?.kind === 'new' && <NewLine close={close} data={data} hosts={hosts} />}
       {data && edit?.kind === 'line' && <LineEditor close={close} data={data} line={edit.line} />}
@@ -268,7 +283,11 @@ export function Fleet() {
     </div>
   )
 }
-function QuickExit({ data, close }: Close & { data: NetworkInventory }) {
+function QuickExit({
+  data,
+  close,
+  sources,
+}: Close & { data: NetworkInventory; sources?: PathHealth[] }) {
   const { api, notify, reload } = useApp()
   const { busy, submit, run } = useTask()
   const [issued, set] = useState<Invitation & { id: string; port: number; hash: string }>()
@@ -279,15 +298,15 @@ function QuickExit({ data, close }: Close & { data: NetworkInventory }) {
     close()
   }
   const command = issued
-    ? ` (set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl --proto '=https' -fsS -o "$f" '${location.origin}/agent-dist/install.sh'; echo "${issued.hash}  $f" | sha256sum -c -; printf '%s' '${issued.token}' | bash "$f" '${location.origin}')`
+    ? ` (set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl --proto '=https' -fsS -o "$f" '${location.origin}/agent-dist/install.sh'; echo "${issued.hash}  $f" | sha256sum -c -; printf '%s' '${issued.token}' | bash "$f" '${location.origin}' '${issued.port}')`
     : ''
   return (
-    <Modal title="一键创建落地" close={issued ? done : close} locked={busy}>
+    <Modal title={sources ? '一键创建前置' : '一键创建落地'} close={issued ? done : close} locked={busy}>
       {issued ? (
         <div className="stack">
           <p>
-            在 {issued.id} 的 Linux 服务器上以 root 执行。请放行 UDP {issued.port}，并允许访问本面板的
-            HTTPS 服务。
+            在 {issued.id} 的 Linux 服务器上以 root 执行。脚本会尝试在 firewalld 或 UFW 放行 UDP{' '}
+            {issued.port}。请检查云安全组，并允许访问本面板的 HTTPS 服务。
           </p>
           <p className="caption">
             命令含一次性凭证，10 分钟内有效。仅在可信终端粘贴，注意终端历史记录。
@@ -348,21 +367,31 @@ function QuickExit({ data, close }: Close & { data: NetworkInventory }) {
                 notify('节点安装包尚未配置', true)
                 return
               }
-              const ticket = await api.request<Invitation>('/v1/admin/quick-exits', {
-                id,
-                name: field(f, 'name'),
-                host: field(f, 'host'),
-                port,
-                plans: chosen,
-                rate_bp: Math.round(Number(field(f, 'rate')) * 10000),
-                policy: JSON.parse(draft).policies['直连'],
-              })
+              const source = sources?.find((p) => p.line === field(f, 'source'))
+              if (sources && !source) {
+                notify('请选择可用的直连落地', true)
+                return
+              }
+              const ticket = await api.request<Invitation>(
+                sources ? '/v1/admin/quick-fronts' : '/v1/admin/quick-exits',
+                {
+                  id,
+                  name: field(f, 'name'),
+                  host: field(f, 'host'),
+                  port,
+                  plans: chosen,
+                  rate_bp: Math.round(Number(field(f, 'rate')) * 10000),
+                  ...(source
+                    ? { source: source.line, revision: source.hops[0]!.pinned }
+                    : { policy: JSON.parse(draft).policies['直连'] }),
+                },
+              )
               set({ ...ticket, id, port, hash })
             })}
           >
             <div className="two">
               <label>
-                节点名称
+                {sources ? '前置线路名称' : '节点名称'}
                 <input name="name" required placeholder="香港 01" />
               </label>
               <label>
@@ -376,13 +405,20 @@ function QuickExit({ data, close }: Close & { data: NetworkInventory }) {
               </label>
             </div>
             <label>
-              连接域名或公网 IP
+              {sources ? '前置公网 IP 或域名' : '连接域名或公网 IP'}
               <input name="host" required placeholder="hk.example.com" />
             </label>
             <div className="two">
               <label>
                 UDP 端口
-                <input name="port" required type="number" min="1024" max="65535" defaultValue="30501" />
+                <input
+                  name="port"
+                  required
+                  type="number"
+                  min="1024"
+                  max="65535"
+                  defaultValue={sources ? 40501 : 30501}
+                />
               </label>
               <label>
                 流量倍率
@@ -397,6 +433,24 @@ function QuickExit({ data, close }: Close & { data: NetworkInventory }) {
                 />
               </label>
             </div>
+            {sources && (
+              <label>
+                目标落地（直连线路）
+                <select required name="source" defaultValue="">
+                  <option value="" disabled>
+                    {sources.length ? '请选择落地' : '暂无可用的直连落地'}
+                  </option>
+                  {sources.map((p) => {
+                    const line = data.lines.find((l) => l.id === p.line)
+                    return (
+                      <option key={p.line} value={p.line}>
+                        {line?.name} · {line?.address} · {p.hops[0]?.agent}
+                      </option>
+                    )
+                  })}
+                </select>
+              </label>
+            )}
             <fieldset>
               <legend>授权套餐</legend>
               {data.plans.map((p) => (
@@ -413,9 +467,12 @@ function QuickExit({ data, close }: Close & { data: NetworkInventory }) {
               ))}
             </fieldset>
           </form>
-          <Rules source={draft} change={change} busy={busy} />
+          {!sources && <Rules source={draft} change={change} busy={busy} />}
           <p className="caption">
-            默认直连。可在上方添加分流规则。安装命令仅显示一次，过期后可重新生成。
+            {sources
+              ? '前置通过 UDP 直转，复制所选线路的分流策略。安装时将更新落地配置，原线路可能短暂中断。'
+              : '默认直连。可在上方添加分流规则。'}
+            安装命令仅显示一次，过期后可重新生成。
           </p>
           <button type="submit" form="quick-exit" className="primary" disabled={busy || !chosen.length}>
             生成安装命令
@@ -581,7 +638,11 @@ function NewLine({ data, hosts, close }: Close & { data: NetworkInventory; hosts
     </Modal>
   )
 }
-function LineEditor({ line: l, data, close }: Close & { line: ManagedLine; data: NetworkInventory }) {
+export function LineEditor({
+  line: l,
+  data,
+  close,
+}: Close & { line: ManagedLine; data: NetworkInventory }) {
   const { api, notify, reload } = useApp(),
     { busy, submit } = useTask()
   return (
@@ -866,11 +927,13 @@ function rulesFrom(source: string) {
     return
   }
 }
-function Rules({
+export function Rules({
+  labels,
   busy,
   source,
   change,
 }: {
+  labels?: Record<string, string>
   busy: boolean
   source: string
   change: (s: string) => void
@@ -892,17 +955,17 @@ function Rules({
   const actions = (
     <>
       <option value="deny">拒绝</option>
-      <option value="direct">直连</option>
+      <option value="direct">{labels ? '落地直出' : '直连'}</option>
       {outlets.map((id) => (
         <option key={id} value={'exit:' + id}>
-          {id}
+          {labels?.[id] || id}
         </option>
       ))}
     </>
   )
   const dns = typeof policy.dns === 'string' ? policy.dns : ''
   return (
-    <details className="memberLog">
+    <details className="memberLog" open={labels ? true : undefined}>
       <summary>
         分流规则 · {key}（{rules.length}）
       </summary>
@@ -941,20 +1004,22 @@ function Rules({
           form.reset()
         }}
       >
-        <label>
-          策略线路
-          <select
-            value={key}
-            onChange={(e) => {
-              pick(e.target.value)
-              show('')
-            }}
-          >
-            {keys.map((k) => (
-              <option key={k}>{k}</option>
-            ))}
-          </select>
-        </label>
+        {!labels && (
+          <label>
+            策略线路
+            <select
+              value={key}
+              onChange={(e) => {
+                pick(e.target.value)
+                show('')
+              }}
+            >
+              {keys.map((k) => (
+                <option key={k}>{k}</option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="policyFields">
           <label>
             未命中时
@@ -993,7 +1058,13 @@ function Rules({
                 r.prefix,
                 r.network,
                 r.from && r.from + (r.to ? '–' + r.to : ''),
-                r.action,
+                labels
+                  ? r.action === 'direct'
+                    ? '落地直出'
+                    : r.action === 'deny'
+                      ? '拒绝'
+                      : labels[r.action.slice(5)] || r.action
+                  : r.action,
               ]
                 .filter(Boolean)
                 .join(' · ')}

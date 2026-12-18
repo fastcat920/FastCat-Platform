@@ -27,7 +27,7 @@ func (s *Server) publish(q *request) (any, error) {
 	}
 	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		var id, scope string
-		if e := tx.QueryRow(q, "SELECT id,scope FROM agents WHERE id=$1 AND enabled AND (scope='' OR scope=$2) FOR UPDATE", d.Agent, spec.Role).Scan(&id, &scope); e != nil {
+		if e := tx.QueryRow(q, "SELECT id,scope FROM agents WHERE id=$1 AND enabled AND (scope='' OR scope=$2) AND NOT EXISTS(SELECT 1 FROM machine_services WHERE agent_id=$1) FOR UPDATE", d.Agent, spec.Role).Scan(&id, &scope); e != nil {
 			return e
 		}
 		if scope == "exit" && spec.ProbeName != api.AgentName(id, scope) {
@@ -75,13 +75,16 @@ func (s *Server) observe(q *request) (any, error) {
 	if q.decode(&o) != nil || o.Applied < 0 || o.Desired < 1 || o.Applied > o.Desired || o.Healthy && (o.Applied != o.Desired || o.Reason != "ok") || !o.Healthy && o.Reason == "ok" {
 		return nil, bad
 	}
+	if o.Stats != nil && (o.Stats.Active < 0 || o.Stats.Active > 1000000 || o.Stats.ProbeMS < 0 || o.Stats.ProbeMS > 120000) {
+		return nil, bad
+	}
 	switch o.Reason {
 	case "ok", "config", "listen", "identity", "upstream", "probe", "rollback", "offline", "state", "meter":
 	default:
 		return nil, bad
 	}
-	tag, e := s.DB.Exec(q, `UPDATE agent_status SET applied=$3,healthy=$4,reason=$5,seen=now()
- WHERE agent_id=$1 AND desired=$2`, q.agent, o.Desired, o.Applied, o.Healthy, o.Reason)
+	tag, e := s.DB.Exec(q, `UPDATE agent_status SET applied=$3,healthy=$4,reason=$5,runtime=$6,seen=now()
+ WHERE agent_id=$1 AND desired=$2`, q.agent, o.Desired, o.Applied, o.Healthy, o.Reason, o.Stats)
 	if e == nil && tag.RowsAffected() != 1 {
 		return nil, conflict
 	}
@@ -91,7 +94,7 @@ func (s *Server) fleet(q *request) (any, error) {
 	rows, e := s.DB.Query(q, `SELECT a.id,a.scope,COALESCE(s.desired,0),COALESCE(s.applied,0),
  COALESCE(s.healthy,false) AND a.enabled,COALESCE(s.reason,'pending'),
  COALESCE(s.seen>=now()-interval '30 seconds',false),COALESCE(extract(epoch from s.seen)::bigint,0)
- FROM agents a LEFT JOIN agent_status s ON a.id=s.agent_id ORDER BY a.id`)
+ FROM agents a LEFT JOIN agent_status s ON a.id=s.agent_id WHERE a.scope<>'host' AND NOT EXISTS(SELECT 1 FROM machine_services WHERE agent_id=a.id) ORDER BY a.id`)
 	if e != nil {
 		return nil, e
 	}
@@ -115,7 +118,7 @@ func (s *Server) path(q *request) (any, error) {
 	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		var exit, address, identity string
 		var version int64
-		if err := tx.QueryRow(q, "SELECT agent_id,address,server_name,revision FROM lines WHERE id=$1 FOR UPDATE", p.Line).Scan(&exit, &address, &identity, &version); err != nil {
+		if err := tx.QueryRow(q, "SELECT agent_id,address,server_name,revision FROM lines WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM route_jobs WHERE line_id=$1 AND (state='active' OR reason='archived')) FOR UPDATE", p.Line).Scan(&exit, &address, &identity, &version); err != nil {
 			return err
 		}
 		if p.Revision == 0 && q.staff.ID != "bootstrap" || p.Revision > 0 && version != p.Revision {
@@ -137,7 +140,7 @@ func (s *Server) path(q *request) (any, error) {
 				return bad
 			}
 			var locked string
-			if err := tx.QueryRow(q, "SELECT id FROM agents WHERE id=$1 AND enabled FOR SHARE", agent).Scan(&locked); err != nil {
+			if err := tx.QueryRow(q, "SELECT id FROM agents WHERE id=$1 AND enabled AND NOT EXISTS(SELECT 1 FROM machine_services WHERE agent_id=$1) FOR SHARE", agent).Scan(&locked); err != nil {
 				return err
 			}
 			var raw []byte

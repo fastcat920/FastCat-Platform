@@ -6,12 +6,14 @@ import (
 	"errors"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
 	"time"
 
 	"fastcat.local/platform/api"
+	"fastcat.local/platform/network/policy"
 )
 
 func (h *Host) store(d api.Deployment) error {
@@ -74,16 +76,35 @@ func (s *Supervisor) Reconcile(parent context.Context) (api.Observation, error) 
 	}
 	o.Desired = d.Revision
 	o.Reason = "config"
+	start := time.Now()
 	report := func() (api.Observation, error) {
 		if s.current.alive() {
 			o.Applied = s.last.Revision
+			if h.Port != 0 {
+				st := &api.ServiceStats{}
+				if o.Healthy && h.Role != "outlet" {
+					st.ProbeMS = max(1, time.Since(start).Milliseconds())
+				}
+				if f := s.current.front; f != nil {
+					c := f.Stats()
+					st.Active = c.Active
+					st.Failed = c.Failed
+					st.Dropped = c.Dropped
+				}
+				if node := s.current.node; node != nil {
+					st.Active = node.Active()
+				}
+				o.Stats = st
+			}
 		}
 		return o, h.Remote.Do(parent, "POST", "/v1/agent/status", o, nil)
 	}
 	if s.current.alive() && s.last.Revision == d.Revision {
-		if h.probe(parent, s.current) == nil {
+		if err := h.probe(parent, s.current); err == nil {
 			o.Healthy = true
 			o.Reason = "ok"
+		} else if errors.Is(err, policy.ErrOutlet) {
+			o.Reason = "upstream"
 		} else {
 			o.Reason = "probe"
 		}
@@ -96,6 +117,12 @@ func (s *Supervisor) Reconcile(parent context.Context) (api.Observation, error) 
 	spec, e := Parse(d.Spec)
 	if e != nil || spec.Role != h.Role {
 		return report()
+	}
+	if h.Port != 0 {
+		addr, err := netip.ParseAddrPort(spec.Listen)
+		if err != nil || int(addr.Port()) != h.Port {
+			return report()
+		}
 	}
 	if _, e = h.policies(spec); e != nil {
 		return report()
@@ -151,6 +178,9 @@ func (s *Supervisor) Reconcile(parent context.Context) (api.Observation, error) 
 		o.Reason = "listen"
 	} else if e = s.check(parent, next); e != nil {
 		o.Reason = "probe"
+		if errors.Is(e, policy.ErrOutlet) {
+			o.Reason = "upstream"
+		}
 	} else if e = h.store(d); e != nil {
 		o.Reason = "state"
 	}
@@ -190,7 +220,9 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	defer tick.Stop()
 	for {
 		if _, e := s.Reconcile(ctx); e != nil && ctx.Err() == nil {
-			log.Printf("deployment sync failed (%T)", e)
+			if !errors.Is(e, api.Error{Code: "unauthorized"}) || s.Host.Port == 0 {
+				log.Printf("deployment sync failed (%T)", e)
+			}
 		}
 		select {
 		case <-ctx.Done():

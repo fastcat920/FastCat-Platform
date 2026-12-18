@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { API, describe } from './api'
+import { API, describe, Fault } from './api'
 import type { Features } from './api'
 import { AppScope, Empty, Feedback, LoginForm } from './ui'
 import { Portal } from './portal'
@@ -12,6 +12,7 @@ import './ops.css'
 function App() {
   const [authenticated, enter] = useState(false)
   const [features, setFeatures] = useState<Features>()
+  const [offline, setOffline] = useState(false)
   const [revision, revise] = useState(0)
   const reload = useCallback(() => revise((v) => v + 1), [])
   const [notice, tell] = useState<{ message: string; error: boolean }>()
@@ -29,15 +30,46 @@ function App() {
     return () => clearTimeout(timer)
   }, [notice])
   useEffect(() => {
-    api
-      .request<Features>('/v1/public/features')
-      .then(setFeatures)
-      .catch((e) => notify(describe(e), true))
+    let active = true
+    let timer: number | undefined
+    const delays = [600, 1400, 3000]
+    async function boot(attempt = 0) {
+      try {
+        const flags = await api.request<Features>('/v1/public/features')
+        if (!flags || typeof flags.signup !== 'boolean') throw new Fault('failed')
+        const signedIn = await api.restore()
+        if (!active) return
+        enter(signedIn)
+        setFeatures(flags)
+      } catch (e) {
+        if (!active) return
+        // Only retry startup reads. Do not replay purchases or admin actions.
+        if (
+          attempt < delays.length &&
+          (!(e instanceof Fault) || ['failed', 'internal', 'timeout', 'cancelled'].includes(e.code))
+        ) {
+          timer = window.setTimeout(() => void boot(attempt + 1), delays[attempt])
+          return
+        }
+        setOffline(true)
+        notify(describe(e), true)
+      }
+    }
+    void boot()
+    function onPageShow(event: PageTransitionEvent) {
+      if (event.persisted) location.reload()
+    }
     function onHash() {
       if (api.consoleMode !== (location.hash === '#/console')) location.reload()
     }
     window.addEventListener('hashchange', onHash)
-    return () => window.removeEventListener('hashchange', onHash)
+    window.addEventListener('pageshow', onPageShow)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+      window.removeEventListener('hashchange', onHash)
+      window.removeEventListener('pageshow', onPageShow)
+    }
   }, [api, notify])
   const signOut = useCallback(() => {
     void api.logout().catch(() => notify('已清除本地登录，会话撤销未确认', true))
@@ -64,7 +96,14 @@ function App() {
         </AppScope.Provider>
       ) : (
         <Empty>
-          {notice ? <button onClick={() => location.reload()}>重试</button> : '正在连接 FastCat…'}
+          {offline ? (
+            <>
+              <span>连接暂时中断</span>
+              <button onClick={() => location.reload()}>重试</button>
+            </>
+          ) : (
+            '正在连接 FastCat…'
+          )}
         </Empty>
       )}
       {notice && <Feedback {...notice} />}

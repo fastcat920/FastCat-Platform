@@ -16,6 +16,8 @@ import (
 )
 
 var entities = []any{
+	api.AgentReceipt{}, api.MaintenanceInput{}, api.MaintenancePlan{}, api.MaintenanceTarget{}, api.MaintenanceRecord{}, api.MachineSample{}, api.ServiceStats{}, api.EntranceProbe{}, api.RouteReport{}, api.EgressPolicy{}, api.EgressRule{}, api.RouteRef{}, api.BatchRoutes{}, api.BatchRoutesPlan{}, api.FrontPool{}, api.FrontMember{}, api.Entrances{}, api.RouteInput{}, api.RoutePlan{}, api.RouteNode{}, api.RouteApproval{}, api.RouteJob{}, api.ServiceSlot{},
+	api.MachineInput{}, api.Machine{}, api.MachineInfo{}, api.MachineTicket{}, api.MachineOnboarding{}, api.MachineArchive{}, api.MachineService{}, api.MachineChange{},
 	api.CouponBatch{}, api.BatchReview{}, api.BatchApproval{}, api.BatchReceipt{}, api.RefundReview{}, api.RefundDecision{}, api.CashRow{}, api.CashStatement{}, api.Variance{}, api.Reconciliation{},
 	api.PlanName{}, api.LineSettings{}, api.ManagedLine{}, api.NetworkInventory{}, api.DeploymentRevision{}, api.ReleasePreview{}, api.MemberInfo{}, api.MemberFilter{}, api.MemberPage{}, api.IdentityRequest{}, api.IdentityProof{}, api.CloseAccount{}, api.MemberAction{}, api.Registration{}, api.RecentOrder{}, api.MemberActivity{}, api.OperationalCounts{}, api.Avatar{}, api.Invitation{}, api.Deployment{}, api.Path{}, api.Line{}, api.Provision{},
 	api.Plan{}, api.Account{}, api.Device{}, api.Login{}, api.Session{}, api.Discount{}, api.Campaign{}, api.Price{}, api.Product{}, api.CatalogItem{}, api.Coupon{}, api.WalletCoupon{}, api.Cart{}, api.Quote{}, api.Checkout{}, api.Order{}, api.Wallet{}, api.Entry{}, api.Withdrawal{}, api.Benefits{}, control.Summary{}, api.FleetMember{}, api.Observation{}, api.PathHealth{}, api.HopHealth{}, api.WebOverview{}, api.AccountLookup{}, api.Staff{}, api.StaffAuth{}, api.StaffWrite{}, api.Audit{}, api.Thread{}, api.ChatPost{}, api.ChatMessage{}, api.ChatPhoto{}, api.TicketUpdate{}, api.DraftRequest{}, api.Suggestion{}, api.ChatCursor{}, api.ChatPage{}, api.ChatRead{}, api.Consent{}, api.ServiceReport{}, api.Article{}, api.Suggest{},
@@ -31,7 +33,7 @@ func kind(t reflect.Type) string {
 		return kind(t.Elem())
 	case reflect.String:
 		return "string"
-	case reflect.Int, reflect.Int32, reflect.Int64, reflect.Uint32, reflect.Uint64:
+	case reflect.Int, reflect.Int32, reflect.Int64, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		return "number"
 	case reflect.Bool:
 		return "boolean"

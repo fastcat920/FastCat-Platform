@@ -9,7 +9,9 @@ import (
 )
 
 func (s *Server) networkData(q *request) (*api.Network, error) {
-	rows, e := s.DB.Query(q, `SELECT l.id,l.name,l.address,l.server_name,COALESCE(pt.group_id,'') FROM accounts a
+	rows, e := s.DB.Query(q, `SELECT l.id,l.name,l.address,l.server_name,COALESCE(pt.group_id,''),
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('address',e.address,'strategy',e.strategy,'weight',e.weight) ORDER BY e.branch) FROM route_entries e WHERE e.line_id=l.id),'[]'::jsonb)
+ FROM accounts a
  JOIN plans p ON a.plan_id=p.id JOIN plan_lines pl ON pl.plan_id=p.id
  JOIN available_lines l ON pl.line_id=l.id JOIN agents ag ON l.agent_id=ag.id LEFT JOIN line_paths pt ON pt.line_id=l.id
  WHERE a.id=$1 AND NOT a.suspended AND a.expires>$2 AND a.used<p.quota AND ag.enabled AND l.enabled ORDER BY l.name,l.id`, q.account, time.Now().Unix())
@@ -26,9 +28,11 @@ func (s *Server) networkData(q *request) (*api.Network, error) {
 	for rows.Next() {
 		var l api.Line
 		var group string
-		if e = rows.Scan(&l.ID, &l.Name, &l.Address, &l.ServerName, &group); e != nil {
+		var entries []routeEntry
+		if e = rows.Scan(&l.ID, &l.Name, &l.Address, &l.ServerName, &group, &entries); e != nil {
 			return nil, e
 		}
+		assignEntrances(&l, q.device, entries)
 		nw.Lines = append(nw.Lines, l)
 		if group != "" {
 			i, ok := groups[group]

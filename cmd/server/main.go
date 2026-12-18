@@ -73,8 +73,13 @@ func main() {
 	}
 	mux := http.NewServeMux()
 	webui.Register(mux)
-	if dir := os.Getenv("FCP_NODE_DIR"); dir != "" {
-		nodeDistribution(mux, dir)
+	dir := os.Getenv("FCP_NODE_DIR")
+	releases := agentReleases(dir)
+	if dir != "" {
+		nodeDistribution(mux, dir, len(releases) == 2)
+		if len(releases) != 2 {
+			log.Print("machine enrollment disabled: publish a compatible signed Agent distribution")
+		}
 	}
 	mux.HandleFunc("GET /v1/health", health)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -91,7 +96,7 @@ func main() {
 		}
 		defer pool.Close()
 		backend = pool
-		s := &control.Server{DB: pool, Admin: os.Getenv("FCP_ADMIN"), Key: ed25519.NewKeyFromSeed(seed)}
+		s := &control.Server{AgentReleases: releases, DB: pool, Admin: os.Getenv("FCP_ADMIN"), Key: ed25519.NewKeyFromSeed(seed)}
 		if raw := os.Getenv("FCP_DIAGNOSTIC_TARGETS"); raw != "" {
 			if strictjson.Decode([]byte(raw), &s.Diagnostics, 8192) != nil {
 				log.Fatal("invalid FCP_DIAGNOSTIC_TARGETS")
@@ -161,6 +166,7 @@ func main() {
 			}
 		}
 		s.Register(mux)
+		go s.RunRoutes(ctx)
 		go func() {
 			timer := time.NewTicker(time.Minute)
 			defer timer.Stop()

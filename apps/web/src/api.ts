@@ -1,4 +1,5 @@
 import type { Login, Session, Staff, StaffAuth } from './contracts'
+import { TabSession } from './tab-session'
 
 const encoder = new TextEncoder()
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
@@ -36,6 +37,20 @@ export const errors: Record<string, string> = {
   batch_too_large: '发放范围超过五万人，请缩小范围',
   statement_too_large: '账单超过一万笔，请缩短时间范围',
   conflict: '记录已存在或状态已变化，请刷新后重试',
+  machine_offline: '服务器未接入、已停用或心跳超时，请刷新后选择在线服务器。',
+  machine_full: '该服务器的托管服务已满，请选择其他服务器。',
+  port_taken: '端口已占用，请更换端口或留空自动分配。',
+  invalid_policy: '请检查匹配规则、DNS、优先级和出口设置。',
+  route_cycle: '前置、中继、落地和独立出口不能重复使用同一台服务器，请调整路径。',
+  machine_in_use: '请先迁移或归档关联线路，等待运维任务完成。',
+  machine_in_pool: '请先从前置组移除此服务器。',
+  machine_in_policy: '请先从分流策略中移除此出口。',
+  machine_in_cloud: '请先到「云资源」解除服务器绑定。',
+  machine_busy: '服务器正在发布线路或执行维护任务，请稍后重试。',
+  worker_missing: '服务器运维服务未就绪，请检查安装组件和版本。',
+  no_agent_update: '所选服务器没有可用的更高构建版本，请确认已发布对应架构的签名包。',
+  no_agent_rollback: '所选服务器没有可回退的版本。',
+  replan: '端口、版本或服务器设置已变化，请返回重新预览。',
   unavailable: '当前套餐不可购买，请检查续费条件',
   unknown_account: '没有找到该账户',
   unknown_account_or_plan: '账户或套餐不存在',
@@ -63,14 +78,42 @@ export interface Features {
 }
 export const key = () => crypto.randomUUID()
 
-// Tokens and request signing keys are scoped to this tab's in-memory API instance.
 export class API {
+  readonly session: TabSession
   private identity?: CryptoKeyPair
   private token = ''
   constructor(
     readonly consoleMode: boolean,
     private expired: () => void,
-  ) {}
+  ) {
+    this.session = new TabSession(consoleMode)
+  }
+
+  // Revalidate with the server on every boot. Never trust a cached identity,
+  // role or plan. A failed network request must leave the tab ticket intact.
+  async restore(): Promise<boolean> {
+    const saved = await this.session.read()
+    if (!saved) return false
+    this.identity = saved.identity
+    this.token = saved.token
+    try {
+      if (this.consoleMode) {
+        const staff = await this.request<Staff>('/v1/admin/me')
+        if (!staff?.enabled || !staff.id || !staff.role) throw new Fault('failed')
+        this.staff = staff
+      } else {
+        const account = await this.request<{ id: string }>('/v1/account')
+        if (!account?.id) throw new Fault('failed')
+      }
+      return true
+    } catch (e) {
+      if (!this.token) return false // An authenticated 401 cleared the ticket.
+      this.token = ''
+      this.identity = undefined
+      throw e
+    }
+  }
+
   async request<T>(
     path: string,
     data?: unknown,
@@ -82,14 +125,17 @@ export class API {
     if (data !== undefined) headers.set('Content-Type', 'application/json')
     const token = this.token
     if (token) headers.set('Authorization', 'Bearer ' + token)
-    if (this.identity) {
+    // Logout clears the instance immediately. Keep the original request
+    // credentials together across the asynchronous signing steps.
+    const identity = this.identity
+    if (identity) {
       const nonce = Math.floor(Date.now() / 1000) + '.' + hex(crypto.getRandomValues(new Uint8Array(16)))
       const proof = ['fcp-request-1', method, path, await hash(token), nonce, await hash(body)].join(
         '\n',
       )
       const raw = await crypto.subtle.sign(
         { name: 'ECDSA', hash: 'SHA-256' },
-        this.identity.privateKey,
+        identity.privateKey,
         encoder.encode(proof),
       )
       headers.set('X-FCP-Nonce', nonce)
@@ -107,11 +153,18 @@ export class API {
     })
     const raw = await response.text()
     if (!response.ok) {
-      if (response.status === 401 && token && this.token === token && path !== '/v1/auth/password') {
+      const code = raw ? JSON.parse(raw)?.code : undefined
+      if (
+        response.status === 401 &&
+        code === 'unauthorized' &&
+        token &&
+        this.token === token &&
+        path !== '/v1/auth/password'
+      ) {
         this.clear()
         this.expired()
       }
-      throw new Fault(raw ? JSON.parse(raw).code : 'failed')
+      throw new Fault(code || 'failed')
     }
     return (raw ? JSON.parse(raw) : null) as T
   }
@@ -146,14 +199,12 @@ export class API {
         name: 'FastCat Web',
         public_key: await this.publicKey(),
       }
-      if (this.consoleMode) {
-        const session = await this.request<StaffAuth>('/v1/staff/login', body)
-        this.staff = session.staff
-        this.token = session.token
-      } else {
-        const session = await this.request<Session>('/v1/auth/web', body)
-        this.token = session.token
-      }
+      const session = this.consoleMode
+        ? await this.request<StaffAuth>('/v1/staff/login', body)
+        : await this.request<Session>('/v1/auth/web', body)
+      if ('staff' in session) this.staff = session.staff
+      this.token = session.token
+      await this.session.save(session.token, session.expires, this.identity!)
     } catch (e) {
       this.token = visitor
       throw e
@@ -178,6 +229,7 @@ export class API {
     await pending
   }
   clear() {
+    this.session.clear()
     this.token = ''
     this.guest = false
     this.staff = undefined

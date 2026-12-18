@@ -31,6 +31,7 @@ import (
 	"fastcat.local/platform/internal/authority"
 	"fastcat.local/platform/internal/checkout"
 	"fastcat.local/platform/internal/operations"
+	"fastcat.local/platform/internal/release"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -40,6 +41,7 @@ import (
 var schema string
 
 type Server struct {
+	AgentReleases map[string]release.Manifest
 	Drafts        ReplyWriter
 	Offers        operations.Catalog
 	Mailer        VerificationSender
@@ -82,6 +84,9 @@ func (s *Server) Migrate(ctx context.Context) error {
 			return e
 		}
 		if _, e := tx.Exec(ctx, operationsSchema); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(ctx, machineSchema); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(ctx, storeSchema); e != nil {
@@ -127,10 +132,14 @@ func (s *Server) Register(m *http.ServeMux) {
 	s.publicationRoutes(m)
 	s.webRoutes(m)
 	s.managementRoutes(m)
+	s.machineRoutes(m)
+	s.taskRoutes(m)
+	s.routeHandlers(m)
 	s.identityRoutes(m)
 	s.storeRoutes(m)
 	s.financeRoutes(m)
 	s.accessRoutes(m)
+	m.HandleFunc("POST /v1/admin/quick-fronts", s.wrap(s.quickExit, "admin"))
 	m.HandleFunc("POST /v1/admin/quick-exits", s.wrap(s.quickExit, "admin"))
 	m.HandleFunc("POST /v1/admin/enrollments", s.wrap(s.inviteHost, "admin"))
 	m.HandleFunc("POST /v1/enroll", s.wrap(s.redeemHost, "login"))
@@ -254,7 +263,8 @@ func (s *Server) wrap(fn reply, scope string) http.HandlerFunc {
 			case "admin":
 				e = s.operator(q, raw)
 			case "agent":
-				e = s.DB.QueryRow(q, "SELECT id FROM agents WHERE id=$1 AND enabled AND secret_hash=$2", r.Header.Get("X-FCP-Agent"), q.token).Scan(&q.agent)
+				e = s.DB.QueryRow(q, `SELECT id FROM agents WHERE id=$1 AND enabled AND secret_hash=$2 AND ($3 OR NOT EXISTS(
+ SELECT 1 FROM machine_services m JOIN machines h ON m.host_id=h.id WHERE m.agent_id=$1 AND (NOT m.enabled OR NOT h.enabled)))`, r.Header.Get("X-FCP-Agent"), q.token, r.Pattern == "POST /v1/agent/usage").Scan(&q.agent)
 			case "user", "device", "chat":
 				e = s.DB.QueryRow(q, `SELECT a.id,d.id,d.public_key FROM sessions s JOIN devices d ON s.device_id=d.id
     JOIN accounts a ON d.account_id=a.id WHERE s.digest=$1 AND s.expires>$2 AND NOT s.revoked AND NOT d.revoked AND NOT a.suspended`, q.token, time.Now().Unix()).Scan(&q.account, &q.device, &q.key)
@@ -307,6 +317,12 @@ func sendError(w http.ResponseWriter, e error) {
 	var user api.Error
 	var pg *pgconn.PgError
 	switch {
+	case errors.Is(e, context.Canceled):
+		code = http.StatusRequestTimeout
+		user.Code = "cancelled"
+	case errors.Is(e, context.DeadlineExceeded):
+		code = http.StatusGatewayTimeout
+		user.Code = "timeout"
 	case errors.Is(e, pgx.ErrNoRows):
 		user = unauthorized
 		code = 401

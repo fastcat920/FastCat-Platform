@@ -12,6 +12,7 @@ import {
 import { describe, key, Fault } from './api'
 import type {
   CloudOverview,
+  Machine,
   ResourceJob,
   ResourceRequest,
   ResourceSpec,
@@ -266,6 +267,7 @@ function AssetForm({
 export function Assets() {
   const { api, notify, reload } = useApp()
   const { data: v, message } = useLoad<CloudOverview>('/v1/admin/cloud')
+  const servers = useLoad<Machine[]>('/v1/admin/machines')
   const [adding, show] = useState(false)
   const [term, search] = useState('')
   const { submit, run, busy } = useTask()
@@ -409,15 +411,39 @@ export function Assets() {
                     })}
                   >
                     <label>
-                      Agent 编号
-                      <input
+                      关联服务器
+                      <select
                         name="agent"
-                        placeholder="留空解除绑定"
                         defaultValue={j.agent}
-                        maxLength={64}
-                      />
+                        key={j.agent + String(!!servers.data)}
+                        disabled={!servers.data}
+                      >
+                        <option value="">不绑定服务器</option>
+                        {j.agent && !servers.data?.some((m) => m.id === j.agent) && (
+                          <option value={j.agent}>{j.agent} · 原绑定</option>
+                        )}
+                        {servers.data
+                          ?.filter((m) => !m.pending_until)
+                          .map((m) => {
+                            const used = v.items.some(
+                              (x) => x.id !== j.id && x.state === 'active' && x.agent === m.id,
+                            )
+                            return (
+                              <option
+                                key={m.id}
+                                value={m.id}
+                                disabled={m.id !== j.agent && (used || !m.enabled)}
+                              >
+                                {m.name}
+                                {m.address && ' · ' + m.address}
+                                {used ? ' · 已绑定' : !m.enabled ? ' · 已停用' : ''}
+                              </option>
+                            )
+                          })}
+                      </select>
                     </label>
-                    <button disabled={busy}>保存绑定</button>
+                    {servers.message}
+                    <button disabled={busy || !servers.data}>保存绑定</button>
                   </form>
                 )}
                 {j.state === 'review' && (

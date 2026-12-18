@@ -64,6 +64,10 @@ func (p Peer) ServeOutlet(ctx context.Context, l net.Listener, dial DialTarget) 
 		}
 		n := int(binary.BigEndian.Uint16(header[3:]))
 		network := string(header[:3])
+		if network == "chk" && n == 0 {
+			_, _ = c.Write([]byte{1})
+			return
+		}
 		if n < 1 || n > 320 || (network != "tcp" && network != "udp") {
 			return
 		}
@@ -86,4 +90,25 @@ func (p Peer) ServeOutlet(ctx context.Context, l net.Listener, dial DialTarget) 
 		}
 		Duplex(ctx, c, up, 90*time.Second, network == "udp")
 	})
+}
+
+// ProbeOutlet verifies the complete mutual TLS exchange and acknowledgement
+// from the matching peer without opening a connection to any destination.
+func (p Peer) ProbeOutlet(ctx context.Context, addr string) error {
+	c, e := p.Dial(ctx, Outlet, addr)
+	if e != nil {
+		return e
+	}
+	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, e = c.Write([]byte{'c', 'h', 'k', 0, 0}); e != nil {
+		return e
+	}
+	var ack [1]byte
+	if _, e = io.ReadFull(c, ack[:]); e != nil || ack[0] != 1 {
+		return ErrLink
+	}
+	return nil
 }

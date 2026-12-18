@@ -37,7 +37,7 @@ backup=$(mktemp /etc/fastcat-platform/prod/previous.XXXXXXXX)
 cp -p "$envfile" "$backup"
 sed -i '/^FCP_NODE_DIR=/d' "$envfile"
 echo "FCP_NODE_DIR=$PWD" >> "$envfile"
-if ! systemctl restart fcp-api || ! curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:18080/v1/ready || [[ $(curl -fsS http://127.0.0.1:18080/agent-dist/sha256) != $(sha256sum install.sh | cut -d' ' -f1) ]]; then
+if ! systemctl restart fcp-api || ! curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:18080/v1/ready || [[ $(curl -fsS http://127.0.0.1:18080/agent-dist/managed/sha256) != $(sha256sum install.sh | cut -d' ' -f1) ]]; then
  cp -p "$backup" "$envfile"
  systemctl restart fcp-api
  exit 1

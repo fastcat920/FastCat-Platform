@@ -78,3 +78,4 @@ CREATE TABLE IF NOT EXISTS registration_settings (
 CREATE TABLE IF NOT EXISTS registration_codes (
  email text PRIMARY KEY, nonce text NOT NULL, expires bigint NOT NULL, attempts integer NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS orders_by_created_id ON orders(created DESC,id DESC);

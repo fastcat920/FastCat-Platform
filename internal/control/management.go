@@ -46,7 +46,7 @@ func (s *Server) networkInventory(q *request) (any, error) {
 	rows, e := s.DB.Query(q, `SELECT l.id,l.name,l.address,l.server_name,l.agent_id,l.enabled,l.rate_bp,l.revision,
         ARRAY(SELECT plan_id FROM plan_lines WHERE line_id=l.id ORDER BY plan_id),
         EXISTS(SELECT 1 FROM available_lines v WHERE v.id=l.id)
-        FROM lines l ORDER BY l.name,l.id`)
+        FROM lines l WHERE NOT EXISTS(SELECT 1 FROM route_jobs j WHERE j.line_id=l.id AND j.reason='archived') ORDER BY l.name,l.id`)
 	if e != nil {
 		return nil, e
 	}
@@ -72,7 +72,7 @@ func (s *Server) updateLine(q *request) (any, error) {
 	}
 	line := q.r.PathValue("id")
 	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
-		tag, e := tx.Exec(q, "UPDATE lines SET name=$1,enabled=$2,rate_bp=$3,revision=revision+1 WHERE id=$4 AND revision=$5", strings.TrimSpace(r.Name), r.Enabled, r.RateBP, line, r.Revision)
+		tag, e := tx.Exec(q, "UPDATE lines SET name=$1,enabled=$2,rate_bp=$3,revision=revision+1 WHERE id=$4 AND revision=$5 AND NOT EXISTS(SELECT 1 FROM route_jobs WHERE line_id=$4 AND (reason='archived' OR state='pending'))", strings.TrimSpace(r.Name), r.Enabled, r.RateBP, line, r.Revision)
 		if e != nil {
 			return e
 		}
@@ -112,7 +112,7 @@ func previewDeployment(q *request, tx pgx.Tx, d api.Deployment) (api.ReleasePrev
 		return result, bad
 	}
 	var role string
-	if err = tx.QueryRow(q, "SELECT scope FROM agents WHERE id=$1 AND enabled FOR UPDATE", d.Agent).Scan(&role); err != nil {
+	if err = tx.QueryRow(q, "SELECT scope FROM agents WHERE id=$1 AND enabled AND NOT EXISTS(SELECT 1 FROM machine_services WHERE agent_id=$1) FOR UPDATE", d.Agent).Scan(&role); err != nil {
 		return result, err
 	}
 	if role != "" && role != spec.Role || role == "exit" && spec.ProbeName != api.AgentName(d.Agent, role) {

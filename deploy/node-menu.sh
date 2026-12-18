@@ -8,7 +8,7 @@ cli="$root/fastcat"
 key="$root/release.pub"
 action=${1:-}
 if [[ -z $action ]];then
- printf '%s\n' 'FastCat 落地管理' '1 状态    2 启动    3 停止    4 重启' '5 日志    6 更新    7 回退    8 自检' '9 卸载    0 退出'
+ printf '%s\n' 'FastCat 服务器管理' '1 状态    2 启动    3 停止    4 重启' '5 日志    6 更新    7 回退    8 自检' '9 卸载    0 退出'
  read -rp '请选择：' action
 fi
 case $action in
@@ -31,6 +31,24 @@ case $action in
    read -rp '将停用服务并归档程序和身份，请先在面板停用线路。输入 UNINSTALL 确认：' answer
    [[ $answer == UNINSTALL ]] || exit 1
    dest=$(mktemp -d /var/backups/fastcat-XXXXXXXX)
+   if [[ -f /etc/systemd/system/fastcat-maintenance.timer ]];then
+     systemctl disable --now fastcat-maintenance.timer
+     # A Type=oneshot service is "activating" while it is executing.
+     state=$(systemctl show fastcat-maintenance.service -p ActiveState --value || true)
+     if [[ $state != inactive && $state != failed ]];then
+       echo '维护任务正在执行或状态未知，请检查后再卸载。' >&2
+       systemctl enable --now fastcat-maintenance.timer
+       rmdir "$dest"
+       exit 1
+     fi
+     mv /etc/systemd/system/fastcat-maintenance.{service,timer} "$dest/"
+   fi
+   if [[ -f /opt/fastcat/ports.sh ]];then
+     systemctl disable --now fastcat-ports.timer
+     systemctl stop fastcat-ports.service
+     /opt/fastcat/ports.sh clear
+     mv /etc/systemd/system/fastcat-ports.{service,timer} "$dest/"
+   fi
    systemctl disable --now "$unit"
    mv /etc/systemd/system/"$unit" /var/lib/fastcat "$0" "$dest/"
    mv "$root" "$dest/program"

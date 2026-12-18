@@ -374,6 +374,7 @@ export function LoginForm({
         register && features.verify_email ? field(data, 'code') : undefined,
       )
       if (!linked) notify('已登录，访客记录合并未确认，请查看客服会话', true)
+      else if (!api.session.id) notify('浏览器未能保存登录状态，刷新后需重新登录', true)
       enter()
     } catch (e) {
       fail(e instanceof Fault && e.code === 'unauthorized' ? '登录信息有误，请检查后重试' : describe(e))
@@ -527,8 +528,18 @@ export function LoginForm({
     </div>
   )
 }
-export function useGo() {
-  const [index, set] = useState(0)
+export function useGo(menu: Screen[]) {
+  const { api } = useApp()
+  const [index, set] = useState(() =>
+    Math.max(
+      0,
+      menu.findIndex(([name]) => name === api.session.section('menu')),
+    ),
+  )
+  const name = menu[index]?.[0]
+  useEffect(() => {
+    if (name) api.session.remember('menu', name)
+  }, [name, api])
   const select = useCallback((v: number) => {
     set(v)
     window.scrollTo(0, 0)

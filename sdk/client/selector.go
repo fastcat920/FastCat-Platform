@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"fastcat.local/platform/api"
+	"fastcat.local/platform/internal/racing"
 	"fastcat.local/platform/network/protocol"
 	"github.com/quic-go/quic-go"
 )
@@ -59,37 +60,6 @@ func classify(e error) string {
 		return "timeout"
 	}
 	return "unreachable"
-}
-
-func (c Client) probe(ctx context.Context, l api.Line, roots *x509.CertPool, destination string) (*Selection, Result) {
-	r := Result{Line: l.ID, Stage: "grant"}
-	g, e := c.Grant(ctx, l.ID)
-	if e != nil {
-		r.Status = classify(e)
-		return nil, r
-	}
-	start := time.Now()
-	r.Stage = "quic"
-	conn, e := protocol.Dial(ctx, l.Address, l.ServerName, roots, g.Token, c.Key)
-	if e == nil && destination != "" {
-		r.Stage = "destination"
-		stream, err := protocol.Open(ctx, conn, "tcp", destination)
-		e = err
-		if e == nil {
-			stream.CancelRead(0)
-			_ = stream.Close()
-		}
-	}
-	r.Millis = max(1, time.Since(start).Milliseconds())
-	if e != nil {
-		if conn != nil {
-			conn.CloseWithError(0, "probe")
-		}
-		r.Status = classify(e)
-		return nil, r
-	}
-	r.Status = "ok"
-	return &Selection{Conn: conn, Line: l, Expires: time.Unix(g.Expires, 0)}, r
 }
 
 // Choose races authenticated candidates, preserving a report for each one.
@@ -189,3 +159,63 @@ func (nwTrust Trust) Pool() (*x509.CertPool, error) {
 }
 
 type Trust []byte
+
+type destinationError struct{ error }
+
+func (e destinationError) Unwrap() error { return e.error }
+
+// Physical entrances reach the same exit. Get a single grant for the selected
+// logical line; every connection still proves device possession on its own TLS session.
+func (c Client) openLine(ctx context.Context, l api.Line, roots *x509.CertPool, destination string) (*Selection, Result, error) {
+	r := Result{Line: l.ID, Stage: "grant"}
+	g, e := c.Grant(ctx, l.ID)
+	if e != nil {
+		r.Status = classify(e)
+		return nil, r, e
+	}
+	options := l.Entrances
+	l.Entrances = nil
+	addresses := []string{l.Address}
+	delay := 500 * time.Millisecond
+	if options != nil {
+		addresses = append(addresses, options.Fallback[:min(len(options.Fallback), 7)]...)
+		if options.Race {
+			delay = 0
+		}
+	}
+	start := time.Now()
+	r.Stage = "quic"
+	var downstream destinationError
+	selected, e := racing.First(ctx, addresses, delay, func(ctx context.Context, addr string) (*Selection, error) {
+		candidate := l
+		candidate.Address = addr
+		conn, err := protocol.Dial(ctx, addr, candidate.ServerName, roots, g.Token, c.Key)
+		if err != nil {
+			return nil, err
+		}
+		if destination != "" {
+			stream, err := protocol.Open(ctx, conn, "tcp", destination)
+			if err != nil {
+				_ = conn.CloseWithError(0, "probe")
+				return nil, destinationError{err}
+			}
+			stream.CancelRead(0)
+			_ = stream.Close()
+		}
+		return &Selection{Conn: conn, Line: candidate, Expires: time.Unix(g.Expires, 0)}, nil
+	}, (*Selection).Close)
+	if destination != "" && (e == nil || errors.As(e, &downstream)) {
+		r.Stage = "destination"
+	}
+	r.Millis = max(1, time.Since(start).Milliseconds())
+	r.Status = "ok"
+	if e != nil {
+		r.Status = classify(e)
+	}
+	return selected, r, e
+}
+
+func (c Client) probe(ctx context.Context, l api.Line, roots *x509.CertPool, destination string) (*Selection, Result) {
+	sel, r, _ := c.openLine(ctx, l, roots, destination)
+	return sel, r
+}

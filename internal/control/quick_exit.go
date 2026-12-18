@@ -14,13 +14,15 @@ import (
 )
 
 type directExit struct {
-	ID     string        `json:"id"`
-	Name   string        `json:"name"`
-	Host   string        `json:"host"`
-	Port   int           `json:"port"`
-	Plans  []string      `json:"plans"`
-	Rate   int           `json:"rate_bp"`
-	Policy policy.Config `json:"policy"`
+	Source   string        `json:"source,omitempty"`
+	Revision int64         `json:"revision,omitempty"`
+	ID       string        `json:"id"`
+	Name     string        `json:"name"`
+	Host     string        `json:"host"`
+	Port     int           `json:"port"`
+	Plans    []string      `json:"plans"`
+	Rate     int           `json:"rate_bp"`
+	Policy   policy.Config `json:"policy"`
 }
 
 func (v directExit) spec() ([]byte, error) {
@@ -66,15 +68,32 @@ func (s *Server) quickExit(q *request) (any, error) {
 			return nil, bad
 		}
 	}
+	role := "exit"
+	if q.r.Pattern == "POST /v1/admin/quick-fronts" {
+		role = "front"
+		if !shortName.MatchString(v.Source) || v.Revision < 1 {
+			return nil, bad
+		}
+		v.Policy = policy.Config{Default: "direct"}
+		var ok bool
+		if err := s.DB.QueryRow(q, "SELECT EXISTS("+directSource+")", v.Source, v.Revision).Scan(&ok); err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, conflict
+		}
+	} else if v.Source != "" || v.Revision != 0 {
+		return nil, bad
+	}
 	if _, err := v.spec(); err != nil {
 		return nil, err
 	}
 	now := time.Now()
 	inv := api.Invitation{Token: id(), Expires: now.Add(10 * time.Minute).Unix()}
 	tag, e := s.DB.Exec(q, `INSERT INTO host_enrollments AS h(id,scope,digest,expires,quick)
- SELECT $1,'exit',$2,$3,$4 WHERE NOT EXISTS(SELECT 1 FROM agents WHERE id=$1) AND NOT EXISTS(SELECT 1 FROM lines WHERE id=$1)
+ SELECT $1,$7,$2,$3,$4 WHERE NOT EXISTS(SELECT 1 FROM agents WHERE id=$1) AND NOT EXISTS(SELECT 1 FROM lines WHERE id=$1)
  AND (SELECT count(*) FROM plans WHERE id=ANY($5::text[]))=cardinality($5::text[])
- ON CONFLICT(id) DO UPDATE SET digest=excluded.digest,scope='exit',expires=excluded.expires,quick=excluded.quick WHERE h.expires<=$6`, v.ID, api.Hash([]byte(inv.Token)), inv.Expires, v, v.Plans, now.Unix())
+ ON CONFLICT(id) DO UPDATE SET digest=excluded.digest,scope=excluded.scope,expires=excluded.expires,quick=excluded.quick WHERE h.expires<=$6`, v.ID, api.Hash([]byte(inv.Token)), inv.Expires, v, v.Plans, now.Unix(), role)
 	if e == nil && tag.RowsAffected() != 1 {
 		return nil, conflict
 	}
