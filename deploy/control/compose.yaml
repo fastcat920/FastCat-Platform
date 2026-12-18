@@ -1,0 +1,50 @@
+# Always use the private environment directory created by tools/stack.sh init.
+x-hardened: &runtime
+  image: ${FCP_STACK:?}-platform:${FCP_IMAGE_TAG:?}
+  pull_policy: never
+  restart: unless-stopped
+  read_only: true
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  user: "65532:65532"
+  stop_grace_period: 20s
+  pids_limit: 256
+services:
+  db:
+    image: ${FCP_STACK:?}-storage:${FCP_IMAGE_TAG:?}
+    pull_policy: never
+    restart: unless-stopped
+    env_file: ["${FCP_STACK_DIR:?}/db.env"]
+    networks: [database]
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "fastcat"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  api:
+    <<: *runtime
+    env_file: ["${FCP_STACK_DIR:?}/api.env"]
+    networks: [database,entry]
+    ports:
+      - "127.0.0.1:${FCP_STACK_PORT:?}:8080"
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "/server", "-probe"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+  worker:
+    <<: *runtime
+    command: ["/worker"]
+    env_file: ["${FCP_STACK_DIR:?}/worker.env"]
+    depends_on:
+      api: {condition: service_healthy}
+    networks: [database]
+networks:
+  entry: {}
+  database: {internal: true}
+volumes:
+  data: {}

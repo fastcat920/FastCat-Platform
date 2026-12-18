@@ -1,0 +1,16 @@
+{
+  "agent": "exit-a", "revision": 1,
+  "spec": {
+    "role": "exit", "listen": "0.0.0.0:8443",
+    "probe_name": "exit-a.exit.agents.fastcat.invalid",
+    "bytes_per_second": 8388608,
+    "policies": {
+      "line-a": {
+        "default": "deny",
+        "rules": [
+          {"priority": 10, "domain": "example.invalid", "network": "tcp", "from": 443, "action": "direct"}
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,4 @@
+{
+ "line":{"id":"line-a","name":"Example","address":"192.0.2.18:7443","server_name":"exit-a.exit.agents.fastcat.invalid"},
+ "agent":"exit-a","plan":"test"
+}

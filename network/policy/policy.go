@@ -1,0 +1,243 @@
+// Package policy validates and applies operator-managed outbound rules.
+// First matching rule wins. Lookup results are pinned for the actual dial.
+package policy
+
+import (
+	"context"
+	"errors"
+	"fastcat.local/platform/network/transit"
+	"fmt"
+	"golang.org/x/net/idna"
+	"net"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var (
+	ErrDenied = errors.New("outbound denied")
+	ErrDNS    = errors.New("resolver unavailable")
+	ErrPolicy = errors.New("invalid outbound policy")
+	ErrOutlet = errors.New("selected outlet unavailable")
+)
+
+type Config struct {
+	Default string `json:"default"`
+	DNS     string `json:"dns,omitempty"`
+	Rules   []Rule `json:"rules"`
+}
+type Rule struct {
+	Priority int    `json:"priority"`
+	Domain   string `json:"domain,omitempty"`
+	Prefix   string `json:"prefix,omitempty"`
+	Network  string `json:"network,omitempty"`
+	From     uint16 `json:"from,omitempty"`
+	To       uint16 `json:"to,omitempty"`
+	Action   string `json:"action"`
+}
+type compiled struct {
+	Rule
+	prefix netip.Prefix
+}
+type Resolver interface {
+	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
+}
+type Engine struct {
+	rules    []compiled
+	fallback string
+	resolver Resolver
+	outlets  map[string]transit.DialTarget
+	private  []netip.Prefix
+}
+type Decision struct {
+	Action, Address string
+	Priority        int
+}
+
+func domain(h string) (string, error) {
+	value, err := idna.Lookup.ToASCII(strings.TrimSuffix(h, "."))
+	if err != nil || value == "" || len(value) > 253 || strings.ContainsAny(value, "/:%@ []") {
+		return "", ErrPolicy
+	}
+	for _, label := range strings.Split(value, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return "", ErrPolicy
+		}
+	}
+	return strings.ToLower(value), nil
+}
+func New(c Config, outlets map[string]transit.DialTarget, local []netip.Prefix) (*Engine, error) {
+	e := &Engine{fallback: c.Default, resolver: net.DefaultResolver, outlets: map[string]transit.DialTarget{}, private: append([]netip.Prefix(nil), local...)}
+	for _, p := range local {
+		if !p.IsValid() || p.Bits() != p.Addr().BitLen() {
+			return nil, ErrPolicy
+		}
+	}
+	for id, d := range outlets {
+		if id == "" || d == nil {
+			return nil, ErrPolicy
+		}
+		e.outlets["exit:"+id] = d
+	}
+	valid := func(s string) bool { return s == "deny" || s == "direct" || e.outlets[s] != nil }
+	if !valid(c.Default) || len(c.Rules) > 4096 {
+		return nil, ErrPolicy
+	}
+	if c.DNS != "" {
+		addr, err := netip.ParseAddrPort(c.DNS)
+		if err != nil || addr.Port() == 0 || addr.Addr().Zone() != "" || !e.allowed(addr.Addr()) {
+			return nil, ErrPolicy
+		}
+		e.resolver = &net.Resolver{PreferGo: true, StrictErrors: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, c.DNS)
+		}}
+	}
+	seen := map[int]bool{}
+	for _, r := range c.Rules {
+		if r.Priority < 1 || seen[r.Priority] || !valid(r.Action) || r.Network != "" && r.Network != "tcp" && r.Network != "udp" || r.From == 0 && r.To > 0 || r.To != 0 && r.To < r.From {
+			return nil, ErrPolicy
+		}
+		if r.From != 0 && r.To == 0 {
+			r.To = r.From
+		}
+		seen[r.Priority] = true
+		var err error
+		if r.Domain != "" {
+			r.Domain, err = domain(r.Domain)
+			if err != nil {
+				return nil, ErrPolicy
+			}
+		}
+		item := compiled{Rule: r}
+		if r.Prefix != "" {
+			item.prefix, err = netip.ParsePrefix(r.Prefix)
+			if err != nil || item.prefix != item.prefix.Masked() || item.prefix.Addr().Is4In6() {
+				return nil, ErrPolicy
+			}
+		}
+		e.rules = append(e.rules, item)
+	}
+	sort.Slice(e.rules, func(i, j int) bool { return e.rules[i].Priority < e.rules[j].Priority })
+	return e, nil
+}
+
+var special = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("2001::/32"), netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("::/96"),
+}
+
+func (e *Engine) allowed(a netip.Addr) bool {
+	if !a.IsValid() || a.Zone() != "" {
+		return false
+	}
+	a = a.Unmap()
+	if a.IsLinkLocalUnicast() || a.IsUnspecified() || a.IsMulticast() {
+		return false
+	}
+	for _, p := range e.private {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	if !a.IsGlobalUnicast() || a.IsPrivate() || a.IsLoopback() {
+		return false
+	}
+	for _, p := range special {
+		if p.Contains(a) {
+			return false
+		}
+	}
+	return true
+}
+func (e *Engine) decision(network, host string, ip netip.Addr, port uint16) Decision {
+	d := Decision{Action: e.fallback, Address: netip.AddrPortFrom(ip, port).String()}
+	for _, r := range e.rules {
+		if r.Network != "" && r.Network != network || r.From != 0 && (port < r.From || port > r.To) {
+			continue
+		}
+		if r.Domain != "" && host != r.Domain && !strings.HasSuffix(host, "."+r.Domain) {
+			continue
+		}
+		if r.prefix.IsValid() && !r.prefix.Contains(ip) {
+			continue
+		}
+		d.Action = r.Action
+		d.Priority = r.Priority
+		break
+	}
+	return d
+}
+func (e *Engine) Resolve(ctx context.Context, network, target string) ([]Decision, error) {
+	h, p, err := net.SplitHostPort(target)
+	v, pe := strconv.ParseUint(p, 10, 16)
+	if err != nil || h == "" || pe != nil || v == 0 || network != "tcp" && network != "udp" {
+		return nil, ErrPolicy
+	}
+	var ips []netip.Addr
+	if addr, err := netip.ParseAddr(h); err == nil {
+		ips = []netip.Addr{addr}
+		h = ""
+	} else {
+		normalized, err := domain(h)
+		if err != nil {
+			return nil, err
+		}
+		h = normalized
+		timeout, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		ips, err = e.resolver.LookupNetIP(timeout, "ip", h+".")
+		if err != nil || len(ips) == 0 {
+			return nil, ErrDNS
+		}
+	}
+	var out []Decision
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		if !e.allowed(ip) {
+			continue
+		}
+		d := e.decision(network, h, ip, uint16(v))
+		if d.Action != "deny" {
+			out = append(out, d)
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrDenied
+	}
+	return out, nil
+}
+
+func (e *Engine) Dial(ctx context.Context, line, network, target string) (net.Conn, error) {
+	list, err := e.Resolve(ctx, network, target)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	for _, d := range list {
+		if d.Action != list[0].Action {
+			continue
+		}
+		var c net.Conn
+		if d.Action == "direct" {
+			c, err = (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, d.Address)
+		} else {
+			c, err = e.outlets[d.Action](ctx, network, d.Address)
+			if err != nil {
+				err = fmt.Errorf("%w: %w", ErrOutlet, err)
+			}
+		}
+		if err == nil {
+			return c, nil
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, err
+}

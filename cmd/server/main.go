@@ -1,0 +1,180 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"errors"
+	webui "fastcat.local/platform/apps/web"
+	"fastcat.local/platform/internal/authority"
+	"fastcat.local/platform/internal/checkout"
+	"fastcat.local/platform/internal/control"
+	"fastcat.local/platform/internal/delivery"
+	"fastcat.local/platform/internal/operations"
+	"fastcat.local/platform/internal/strictjson"
+	"fastcat.local/platform/network/protocol"
+	"fastcat.local/platform/sdk/remote"
+	"flag"
+	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func health(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprintf(w, "{\"status\":\"ok\",\"api\":\"v1\",\"transport\":%q}\n", protocol.ALPN)
+}
+
+func serve(ctx context.Context, ln net.Listener, h http.Handler) error {
+	server := http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		if e := server.Shutdown(shutdown); e != nil {
+			_ = server.Close()
+		}
+	}()
+	log.Printf("control listener %s", ln.Addr())
+	if e := server.Serve(ln); !errors.Is(e, http.ErrServerClosed) {
+		return e
+	}
+	<-done
+	return nil
+}
+func main() {
+	listen := flag.String("listen", "127.0.0.1:8080", "local control listener")
+	container := flag.Bool("container", false, "dedicated container behind a loopback-only port mapping")
+	probeOnly := flag.Bool("probe", false, "probe the local container API and database")
+	flag.Parse()
+	if *probeOnly {
+		if !probe() {
+			os.Exit(1)
+		}
+		return
+	}
+	address, ok := endpoint(*listen, *container, os.Getenv("FCP_DB") != "")
+	if !ok {
+		log.Fatal("invalid control listener")
+	}
+	ln, e := net.Listen("tcp", address)
+	if e != nil {
+		log.Fatal(e)
+	}
+	mux := http.NewServeMux()
+	webui.Register(mux)
+	mux.HandleFunc("GET /v1/health", health)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var backend database
+	if db := os.Getenv("FCP_DB"); db != "" {
+		seed, err := hex.DecodeString(os.Getenv("FCP_SEED"))
+		if err != nil || len(seed) != ed25519.SeedSize {
+			log.Fatal("set FCP_SEED to 32 random bytes in hex")
+		}
+		pool, e := pgxpool.New(ctx, db)
+		if e != nil {
+			log.Fatal("bad database configuration")
+		}
+		defer pool.Close()
+		backend = pool
+		s := &control.Server{DB: pool, Admin: os.Getenv("FCP_ADMIN"), Key: ed25519.NewKeyFromSeed(seed)}
+		if raw := os.Getenv("FCP_DIAGNOSTIC_TARGETS"); raw != "" {
+			if strictjson.Decode([]byte(raw), &s.Diagnostics, 8192) != nil {
+				log.Fatal("invalid FCP_DIAGNOSTIC_TARGETS")
+			}
+		}
+		s.Offers, e = operations.ReadCatalog(os.Getenv("FCP_CLOUD_OFFERS"))
+		if e != nil {
+			log.Fatal("invalid cloud catalog")
+		}
+		s.MonthlyBudget, e = operations.Budget(os.Getenv("FCP_MONTHLY_BUDGET"))
+		if e != nil {
+			log.Fatal(e)
+		}
+		if ca := os.Getenv("FCP_CA_SEED"); ca != "" {
+			raw, err := hex.DecodeString(ca)
+			if err != nil || string(raw) == string(seed) {
+				log.Fatal("distinct FCP_CA_SEED required")
+			}
+			s.CA, err = authority.New(raw)
+			if err != nil {
+				log.Fatal("invalid FCP_CA_SEED")
+			}
+		}
+		if e = s.Migrate(ctx); e != nil {
+			log.Fatal("startup check failed: ", e)
+		}
+		if pay := os.Getenv("FCP_PAYMENT_KEY"); pay != "" {
+			key, err := hex.DecodeString(pay)
+			if err != nil || len(key) < 32 || string(key) == string(seed) || strings.EqualFold(pay, os.Getenv("FCP_CA_SEED")) {
+				log.Fatal("invalid or reused payment key")
+			}
+			s.PaymentKey = key
+			s.Gateway, e = checkout.New(os.Getenv("FCP_CHECKOUT_URL"), key)
+			if e != nil {
+				log.Fatal("configure an HTTPS checkout endpoint without credentials or query parameters")
+			}
+		}
+		s.SignupPlan = os.Getenv("FCP_SIGNUP_PLAN")
+		if path := os.Getenv("FCP_OSS_BOOTSTRAP"); path != "" {
+			raw, err := os.ReadFile(path)
+			var cfg struct {
+				OSS remote.Bootstrap `json:"oss"`
+			}
+			if err != nil || remote.Decode(raw, &cfg) != nil || s.ConfigurePublic(cfg.OSS) != nil {
+				log.Fatal("invalid public bootstrap or reused trust root")
+			}
+		}
+		if endpoint, token := os.Getenv("FCP_MAIL_URL"), os.Getenv("FCP_MAIL_TOKEN"); endpoint != "" || token != "" {
+			if token == s.Admin || strings.EqualFold(token, os.Getenv("FCP_SEED")) || strings.EqualFold(token, os.Getenv("FCP_CA_SEED")) || strings.EqualFold(token, os.Getenv("FCP_PAYMENT_KEY")) {
+				log.Fatal("mail requires separate credentials")
+			}
+			s.Mailer, e = delivery.New(endpoint, token)
+			if e != nil {
+				log.Fatal("invalid verification mail configuration")
+			}
+			go s.RunMail(ctx)
+		}
+		if url, token := os.Getenv("FCP_REPLY_URL"), os.Getenv("FCP_REPLY_TOKEN"); url != "" || token != "" {
+			for _, key := range []string{"FCP_ADMIN", "FCP_SEED", "FCP_CA_SEED", "FCP_PAYMENT_KEY", "FCP_MAIL_TOKEN", "FCP_CLOUD_TOKEN"} {
+				if strings.EqualFold(token, os.Getenv(key)) {
+					log.Fatal("separate reply credentials required")
+				}
+			}
+			s.Drafts, e = delivery.New(url, token)
+			if e != nil {
+				log.Fatal("invalid draft service")
+			}
+		}
+		s.Register(mux)
+		go func() {
+			timer := time.NewTicker(time.Minute)
+			defer timer.Stop()
+			for {
+				if err := s.Maintain(ctx, time.Now().Unix()); err != nil && ctx.Err() == nil {
+					log.Printf("maintenance failed (%T)", err)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-timer.C:
+				}
+			}
+		}()
+	}
+	mux.HandleFunc("GET /v1/ready", ready(backend))
+	if e = serve(ctx, ln, mux); e != nil {
+		log.Fatal(e)
+	}
+}

@@ -1,0 +1,201 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"time"
+
+	"fastcat.local/platform/api"
+)
+
+func (h *Host) store(d api.Deployment) error {
+	if e := os.MkdirAll(h.StateDir, 0700); e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(h.StateDir, ".good-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	e = json.NewEncoder(f).Encode(d)
+	if e == nil {
+		e = f.Sync()
+	}
+	if ce := f.Close(); e != nil || ce != nil {
+		return errors.Join(e, ce)
+	}
+	return os.Rename(f.Name(), filepath.Join(h.StateDir, "active.json"))
+}
+func (h *Host) previous() (api.Deployment, error) {
+	var d api.Deployment
+	b, e := os.ReadFile(filepath.Join(h.StateDir, "active.json"))
+	if errors.Is(e, os.ErrNotExist) {
+		return d, nil
+	}
+	if e != nil || json.Unmarshal(b, &d) != nil || d.Agent != h.Remote.Agent || d.Revision < 1 {
+		return d, ErrConfig
+	}
+	return d, nil
+}
+
+// Reconcile checks the desired revision and reports the actual state. Parent
+// must remain alive for the lifetime of the deployment, not just one request.
+func (s *Supervisor) Reconcile(parent context.Context) (api.Observation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.Host
+	var d api.Deployment
+	var o api.Observation
+	if e := h.Remote.Do(parent, "GET", "/v1/agent/config", nil, &d); e != nil {
+		if errors.Is(e, api.Error{Code: "unauthorized"}) {
+			s.current.close()
+			s.current = nil
+		}
+		return o, e
+	}
+	if d.Agent != h.Remote.Agent || d.Revision < 1 {
+		return o, ErrConfig
+	}
+	if s.last.Revision == 0 {
+		last, e := h.previous()
+		if e != nil {
+			return o, e
+		}
+		s.last = last
+	}
+	if d.Revision < s.last.Revision {
+		return o, ErrConfig
+	}
+	o.Desired = d.Revision
+	o.Reason = "config"
+	report := func() (api.Observation, error) {
+		if s.current.alive() {
+			o.Applied = s.last.Revision
+		}
+		return o, h.Remote.Do(parent, "POST", "/v1/agent/status", o, nil)
+	}
+	if s.current.alive() && s.last.Revision == d.Revision {
+		if h.probe(parent, s.current) == nil {
+			o.Healthy = true
+			o.Reason = "ok"
+		} else {
+			o.Reason = "probe"
+		}
+		return report()
+	}
+	if s.failed == d.Revision && s.current.alive() {
+		o.Reason = "rollback"
+		return report()
+	}
+	spec, e := Parse(d.Spec)
+	if e != nil || spec.Role != h.Role {
+		return report()
+	}
+	if _, e = h.policies(spec); e != nil {
+		return report()
+	}
+	old := s.last
+	if s.current.alive() && reflect.DeepEqual(s.current.spec, spec) {
+		if e = s.check(parent, s.current); e != nil {
+			o.Reason = "probe"
+			return report()
+		}
+		if e = h.store(d); e != nil {
+			o.Reason = "state"
+			return report()
+		}
+		s.last = d
+		s.failed = 0
+		o.Healthy = true
+		o.Reason = "ok"
+		return report()
+	}
+	// A failed rollout must not destroy active NAT mappings. Test a replacement
+	// on its new socket first. A same-port forwarder is staged on loopback.
+	keep := s.current.alive() && s.current.spec.Listen != spec.Listen && spec.Role != "exit"
+	if !keep && s.current.alive() && spec.Role == "front" {
+		shadow := spec
+		shadow.Listen = "127.0.0.1:0"
+		trial, err := h.start(parent, shadow)
+		if err == nil {
+			err = s.check(parent, trial)
+			trial.close()
+		}
+		if err != nil {
+			s.failed = d.Revision
+			o.Reason = "rollback"
+			return report()
+		}
+	}
+	if !keep && s.current.alive() && spec.Role == "exit" && s.current.spec.Listen != spec.Listen {
+		sock, err := net.ListenPacket("udp", spec.Listen)
+		if err != nil {
+			s.failed = d.Revision
+			o.Reason = "rollback"
+			return report()
+		}
+		sock.Close()
+	}
+	if !keep {
+		s.current.close()
+		s.current = nil
+	}
+	next, e := h.start(parent, spec)
+	if e != nil {
+		o.Reason = "listen"
+	} else if e = s.check(parent, next); e != nil {
+		o.Reason = "probe"
+	} else if e = h.store(d); e != nil {
+		o.Reason = "state"
+	}
+	if e == nil {
+		s.current.close()
+		s.current = next
+		s.last = d
+		s.failed = 0
+		o.Reason = "ok"
+		o.Healthy = true
+		return report()
+	}
+	next.close()
+	if keep && s.current.alive() {
+		s.failed = d.Revision
+		o.Reason = "rollback"
+		return report()
+	}
+	if old.Revision > 0 && old.Revision < d.Revision && parent.Err() == nil {
+		if prev, e := Parse(old.Spec); e == nil {
+			if back, e := h.start(parent, prev); e == nil {
+				if s.check(parent, back) == nil {
+					s.current = back
+					s.failed = d.Revision
+					o.Reason = "rollback"
+				} else {
+					back.close()
+				}
+			}
+		}
+	}
+	return report()
+}
+func (s *Supervisor) Run(ctx context.Context) error {
+	defer s.Close()
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		if _, e := s.Reconcile(ctx); e != nil && ctx.Err() == nil {
+			log.Printf("deployment sync failed (%T)", e)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+		}
+	}
+}

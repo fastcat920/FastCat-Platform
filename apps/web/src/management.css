@@ -1,0 +1,217 @@
+.operatorRow {
+  display: grid;
+  min-width: 0;
+  gap: 9px;
+  padding: 18px 0;
+  border-top: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.operatorRow:last-child {
+  padding-bottom: 0;
+}
+.operatorRow .caption,
+.operatorActions small,
+.hop small,
+.options legend {
+  font-size: 0.87rem;
+  color: var(--quiet);
+  line-height: 1.6;
+}
+.routeHead,
+.operatorActions,
+.routeTrack,
+.routeTrack > span,
+.routeState {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.routeState {
+  font-size: 0.88rem;
+  color: var(--ok);
+  gap: 5px;
+}
+.routeState.warn {
+  color: var(--warn);
+}
+.routeState svg,
+.routeTrack svg {
+  width: 16px;
+  height: 16px;
+}
+.routeTrack {
+  padding: 6px 0;
+}
+.routeTrack > span {
+  min-width: 0;
+  flex-wrap: nowrap;
+  color: var(--quiet);
+}
+.hop {
+  display: grid;
+  gap: 3px;
+  padding: 9px 16px;
+  background: var(--faint);
+  border-radius: 12px;
+  color: var(--ink);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+.hop strong {
+  font-weight: 600;
+}
+.operatorActions {
+  justify-content: flex-end;
+}
+.operatorActions small {
+  margin-right: auto;
+}
+.hostRow,
+.memberSearch,
+.personRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.memberSearch {
+  margin: 5px 0 16px;
+}
+.personRow {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.options {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 10px 14px;
+  display: grid;
+  gap: 12px;
+  max-height: 220px;
+  overflow: auto;
+}
+.spec {
+  font:
+    0.88rem/1.55 ui-monospace,
+    monospace;
+  tab-size: 2;
+}
+.hopInfo summary {
+  color: var(--primary);
+  cursor: pointer;
+  width: fit-content;
+}
+.hopInfo summary:hover {
+  text-decoration: underline;
+}
+.accountPicture {
+  width: 46px;
+  height: 46px;
+  object-fit: cover;
+  border-radius: 50%;
+}
+@media (max-width: 720px) {
+  .hostRow,
+  .memberSearch,
+  .personRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .operatorActions {
+    justify-content: flex-start;
+  }
+  .operatorRow .operatorActions small {
+    flex-basis: 100%;
+  }
+  .hostRow button {
+    justify-self: start;
+  }
+  .routeTrack {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .routeTrack > span {
+    display: grid;
+  }
+  .routeTrack svg {
+    transform: rotate(90deg);
+    margin-left: 18px;
+  }
+}
+.avatarDraft {
+  border-radius: 50%;
+  align-self: center;
+  object-fit: cover;
+}
+@media (min-width: 960px) {
+  .operatorRow:has(.routeTrack) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .operatorRow:has(.routeTrack) > :is(.routeHead, .routeTrack, .caption) {
+    grid-column: 1;
+  }
+  .operatorRow:has(.routeTrack) > .operatorActions {
+    grid-column: 2;
+    grid-row: 1/4;
+    max-width: 240px;
+  }
+  .operatorRow:has(.routeTrack) > .operatorActions small {
+    flex-basis: 100%;
+    text-align: right;
+  }
+  .operatorRow:has(.routeTrack) .hopInfo {
+    grid-column: 1/-1;
+  }
+}
+
+.fleetStats,
+.policyFields {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  gap: 14px;
+}
+.fleetStats {
+  padding: 5px 0 16px;
+}
+.fleetStats dt,
+.memberEntry small {
+  color: var(--quiet);
+  font-size: 0.85rem;
+}
+.fleetStats dd {
+  margin: 4px 0 0;
+  font-size: 1.08rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.memberLog {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.memberLog summary {
+  cursor: pointer;
+  font-weight: 550;
+  line-height: 1.5;
+}
+.memberEntry {
+  display: grid;
+  gap: 4px;
+  padding: 10px 0 0;
+  overflow-wrap: anywhere;
+}
+.ruleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  font-size: 0.91rem;
+  overflow-wrap: anywhere;
+}
+.memberLog[open] > form {
+  margin-top: 14px;
+}
+.ruleRow button {
+  flex-shrink: 0;
+}

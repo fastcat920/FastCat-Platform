@@ -1,0 +1,26 @@
+[Unit]
+Description=FastCat managed Agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=fastcat
+Group=fastcat
+StateDirectory=fastcat
+StateDirectoryMode=0700
+ExecStart=/opt/fastcat/agent -managed /var/lib/fastcat
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

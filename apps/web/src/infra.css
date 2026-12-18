@@ -1,0 +1,229 @@
+.infraSummary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.infraSummary article {
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  padding: 20px 22px;
+  background: var(--surface);
+  border-radius: 22px;
+  border: 1px solid var(--border);
+  color: var(--quiet);
+  min-width: 0;
+}
+.infraSummary svg.lucide,
+.assetMain svg.lucide {
+  color: var(--primary);
+}
+.infraSummary strong {
+  color: var(--ink);
+  font-size: clamp(1.28rem, 2.5vw, 1.8rem);
+  grid-column: 1/-1;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.infraSummary progress {
+  --meter: var(--primary);
+  appearance: none;
+  background: var(--border);
+  border: 0;
+  display: block;
+  overflow: hidden;
+  accent-color: var(--meter);
+  width: 100%;
+  grid-column: 1/-1;
+  height: 6px;
+  border-radius: 99px;
+}
+.infraSummary article.over strong,
+.infraError {
+  color: var(--error);
+}
+.infraSummary .over progress {
+  --meter: var(--error);
+}
+.infraSummary progress::-webkit-progress-value {
+  background: var(--meter);
+}
+.infraSummary progress::-moz-progress-bar {
+  background: var(--meter);
+}
+.infraSummary article {
+  align-content: start;
+}
+.asset summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin: 0 4px;
+  border-right: 2px solid var(--quiet);
+  border-bottom: 2px solid var(--quiet);
+  transform: rotate(45deg);
+}
+.asset[open] summary::after {
+  transform: rotate(225deg);
+}
+@media (max-width: 620px) {
+  .asset summary::after {
+    grid-column: 3;
+    grid-row: 1/3;
+  }
+}
+.infraForm {
+  border: 0;
+  display: grid;
+  gap: 15px 12px;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  grid-template-columns: 1fr 1fr;
+}
+.infraForm label,
+.machineForm label {
+  min-width: 0;
+}
+.infraForm .whole {
+  grid-column: 1/-1;
+}
+.infraRow,
+.machineForm,
+.assetMain {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.infraRow {
+  padding: 16px 0;
+  text-wrap: pretty;
+  flex-wrap: wrap;
+}
+.infraRow + .infraRow {
+  border-top: 1px solid var(--border);
+}
+.infraRow div,
+.machineForm label {
+  flex: 1;
+  min-width: 120px;
+}
+.infraRow p,
+.assetMain small {
+  display: block;
+  color: var(--quiet);
+  font-size: 0.88rem;
+  margin: 4px 0 0;
+}
+.machineForm {
+  align-items: end;
+  margin: 12px 0;
+  flex-wrap: wrap;
+}
+.reviewBox {
+  background: var(--faint);
+  border-radius: 16px;
+  padding: 14px 18px;
+  overflow-wrap: anywhere;
+}
+.reviewBox .line {
+  gap: 12px;
+}
+.reviewBox .line > span:first-child {
+  flex-shrink: 0;
+}
+.reviewBox .line .right {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.reviewBox code {
+  display: block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  font-size: 0.82rem;
+}
+.asset summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: 14px;
+  align-items: center;
+}
+.asset summary::-webkit-details-marker {
+  display: none;
+}
+.asset[open] .reviewBox {
+  margin: 14px 0;
+}
+.asset summary:hover .assetMain {
+  color: var(--primary);
+}
+.asset summary > strong {
+  font-weight: 500;
+  min-width: 94px;
+  text-align: end;
+}
+.infraError {
+  font-size: 0.94rem;
+  margin: 12px 0;
+}
+@media (max-width: 970px) {
+  .infraSummary {
+    gap: 8px;
+  }
+  .infraSummary article {
+    padding: 16px;
+    gap: 6px;
+  }
+  .infraSummary article svg {
+    display: none;
+  }
+  .infraSummary article span {
+    grid-column: 1/-1;
+    font-size: 0.86rem;
+  }
+}
+@media (max-width: 620px) {
+  .infraSummary {
+    grid-template-columns: 1fr 1fr;
+  }
+  .infraSummary article:last-child {
+    grid-column: 1/-1;
+    grid-template-columns: 1fr auto;
+  }
+  .infraSummary article:last-child strong,
+  .infraSummary article:last-child span {
+    grid-column: auto;
+  }
+  .asset summary {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 5px;
+  }
+  .asset .assetMain {
+    grid-row: 1/3;
+  }
+  .asset summary > strong {
+    font-size: 0.88rem;
+  }
+  .asset .pill {
+    justify-self: end;
+    margin: 0;
+  }
+  .assetMain > svg {
+    display: none;
+  }
+  .infraForm {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .reviewBox {
+    padding: 10px 12px;
+  }
+  .reviewBox .line {
+    flex-wrap: wrap;
+  }
+}

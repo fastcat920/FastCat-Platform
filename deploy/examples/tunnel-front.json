@@ -1,0 +1,8 @@
+{
+  "agent":"front-a","revision":2,
+  "spec":{
+   "role":"front","listen":"0.0.0.0:7443",
+   "probe_name":"exit-a.exit.agents.fastcat.invalid",
+   "endpoint":{"address":"192.0.2.20:9443","peer":"bridge-a.tunnel.agents.fastcat.invalid"}
+  }
+}

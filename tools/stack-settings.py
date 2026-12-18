@@ -1,0 +1,82 @@
+"""Private settings generator. Keep secrets out of image layers, argv and logs."""
+import getpass
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import sys
+
+
+def initialize(folder, port):
+    if not port.isascii() or not port.isdigit() or not 1024 <= int(port) <= 65535:
+        raise SystemExit("Use an unprivileged local port")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=False)
+    (folder / "port").write_text(str(int(port)) + "\n")
+    app, work = secrets.token_hex(32), secrets.token_hex(32)
+    (folder / "db.env").write_text(
+        "POSTGRES_DB=fastcat\n"
+        f"POSTGRES_PASSWORD={secrets.token_hex(32)}\n"
+        "POSTGRES_HOST_AUTH_METHOD=scram-sha-256\n"
+        f"FCP_POSTGRES_APP={app}\nFCP_POSTGRES_WORKER={work}\n"
+    )
+    (folder / "api.env").write_text(
+        f"FCP_DB=postgres://fcp_app:{app}@db/fastcat?sslmode=disable\n"
+        f"FCP_ADMIN={secrets.token_hex(32)}\n"
+        f"FCP_SEED={secrets.token_hex(32)}\n"
+        f"FCP_CA_SEED={secrets.token_hex(32)}\n"
+    )
+    (folder / "worker.env").write_text(
+        f"FCP_DB=postgres://fcp_worker:{work}@db/fastcat?sslmode=disable\n"
+    )
+
+
+def enroll(folder):
+    admin = dict(line.split("=", 1) for line in (folder / "api.env").read_text().splitlines()
+                 if line.startswith("FCP_ADMIN=")).get("FCP_ADMIN")
+    if not admin or not sys.stdin.isatty():
+        raise SystemExit("Requires a local console and a live bootstrap token")
+    email = input("管理员邮箱 ").strip()
+    name = input("管理员名称 ").strip()
+    password = getpass.getpass("密码（12 至 72 字节） ")
+    if not 12 <= len(password.encode()) <= 72 or password != getpass.getpass("再次输入密码 "):
+        raise SystemExit("请检查密码及确认密码")
+    body = json.dumps(dict(email=email, name=name, role="manager", password=password))
+    conn = http.client.HTTPConnection("127.0.0.1", int((folder / "port").read_text()), timeout=10)
+    conn.request("POST", "/v1/admin/staff", body, headers={
+        "Content-Type": "application/json", "Authorization": "Bearer " + admin})
+    result = conn.getresponse()
+    if result.status != 200 or not json.load(result).get("enabled"):
+        raise SystemExit("Manager creation failed")
+    print("管理员已创建。请登录后停用初始部署令牌。")
+
+
+def main(op, folder, *args):
+    os.umask(0o077)
+    folder = Path(folder)
+    if op == "init":
+        initialize(folder, *args)
+    elif op == "digest":
+        h = hashlib.sha256(args[0].encode())
+        for path in sorted(folder.iterdir()):
+            h.update(path.name.encode())
+            h.update(hashlib.sha256(path.read_bytes()).digest())
+        print(h.hexdigest()[:20])
+    elif op == "manager":
+        enroll(folder)
+    elif op == "disable":
+        current = folder / "api.env"
+        filtered = [s for s in current.read_text().splitlines() if not s.startswith("FCP_ADMIN=")]
+        tmp = folder / ("api.env." + secrets.token_hex(8))
+        with tmp.open("x") as out:
+            out.write("\n".join(filtered) + "\n")
+            out.flush()
+            os.fsync(out.fileno())
+        tmp.replace(current)
+    else:
+        raise SystemExit("Unrecognized operation")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

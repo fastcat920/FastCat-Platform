@@ -1,0 +1,8 @@
+{
+  "agent":"bridge-a","revision":1,
+  "spec":{
+    "role":"tunnel","listen":"0.0.0.0:9443",
+    "probe_name":"exit-a.exit.agents.fastcat.invalid",
+    "endpoint":{"address":"192.0.2.19:8443","peer":"front-a.front.agents.fastcat.invalid"}
+  }
+}

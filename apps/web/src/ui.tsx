@@ -1,0 +1,629 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import type { FormEvent, ReactNode } from 'react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  ChevronRight,
+  CircleAlert,
+  Eye,
+  EyeOff,
+  LockKeyhole,
+  LogOut,
+  RefreshCw,
+  X,
+} from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
+import { API, Fault, describe } from './api'
+import type { Features } from './api'
+
+export const money = (cents: number) => '¥' + (cents / 100).toFixed(2)
+export const bytes = (count: number) =>
+  count >= 1 << 30
+    ? (count / 2 ** 30).toLocaleString('zh-CN', { maximumFractionDigits: 2 }) + ' GB'
+    : count >= 1048576
+      ? (count / 1048576).toFixed(1) + ' MB'
+      : count >= 1024
+        ? (count / 1024).toFixed(1) + ' KB'
+        : count + ' B'
+export const at = (seconds: number) =>
+  seconds ? new Date(seconds * 1000).toLocaleDateString('zh-CN') : '未开通'
+export const now = () => Math.floor(Date.now() / 1000)
+export const cycle = (m: number) =>
+  (({ 0: '重置流量', 1: '月付', 3: '季付', 6: '半年付', 12: '年付' }) as Record<number, string>)[
+    m
+  ] ?? m + ' 个月'
+export const label = (s: string) =>
+  (
+    ({
+      paid: '已支付',
+      pending: '待支付',
+      reserved: '已锁定',
+      expired: '已失效',
+      available: '可使用',
+      used: '已使用',
+      cancelled: '已取消',
+      requested: '待审核',
+      declined: '已退回',
+      approved: '已通过',
+      withdraw: '申请提现',
+      gift: '礼品卡兑入',
+      referral: '邀请返佣',
+      deposit: '充值',
+      purchase: '购买套餐',
+      transfer: '佣金划转',
+      reset: '重置流量',
+      reserve: '订单预扣',
+      release: '取消预扣',
+      refund: '退款',
+      reward: '佣金奖励',
+      commission: '邀请返佣',
+      withdraw_refund: '提现退回',
+    }) as Record<string, string>
+  )[s] ?? s
+export const cents = (raw: string) => {
+  const parts = raw.split('.')
+  if (!/^\d{1,7}(\.\d{1,2})?$/.test(raw)) throw new Fault('invalid_input')
+  const value = Number(parts[0]) * 100 + Number((parts[1] ?? '').padEnd(2, '0'))
+  if (value > 100000000) throw new Fault('invalid_input')
+  return value
+}
+export const field = (f: FormData, k: string) => String(f.get(k) ?? '').trim()
+type Scope = {
+  api: API
+  features: Features
+  revision: number
+  reload: () => void
+  signOut: () => void
+  notify: (message: string, error?: boolean) => void
+}
+export const AppScope = createContext<Scope | null>(null)
+export function useApp() {
+  const app = useContext(AppScope)
+  if (!app) throw Error('context')
+  return app
+}
+export function useTask() {
+  const { notify } = useApp()
+  const working = useRef(false)
+  const [busy, set] = useState(false)
+  function run(task: () => Promise<void>) {
+    if (working.current) return
+    working.current = true
+    set(true)
+    task()
+      .catch((e) => notify(describe(e), true))
+      .finally(() => {
+        working.current = false
+        set(false)
+      })
+  }
+  return {
+    busy,
+    run,
+    submit: (task: (f: FormData) => Promise<void>) => (e: FormEvent<HTMLFormElement>) => {
+      e.preventDefault()
+      const form = new FormData(e.currentTarget)
+      run(() => task(form))
+    },
+  }
+}
+export function useLoad<T>(path: string) {
+  const { api, revision } = useApp()
+  const [data, set] = useState<T>()
+  const [error, fail] = useState('')
+  const [loading, waiting] = useState(true)
+  const [retry, again] = useState(0)
+  useEffect(() => {
+    let current = true
+    waiting(true)
+    fail('')
+    api
+      .request<T>(path)
+      .then((x) => {
+        if (current) set(x)
+      })
+      .catch((e) => {
+        if (current) fail(describe(e))
+      })
+      .finally(() => {
+        if (current) waiting(false)
+      })
+    return () => {
+      current = false
+    }
+  }, [path, api, revision, retry])
+  const message = error ? (
+    <div className="empty" role="alert">
+      <CircleAlert />
+      {error}
+      <button onClick={() => again((v) => v + 1)}>重试</button>
+    </div>
+  ) : !data && loading ? (
+    <p className="empty" role="status">
+      正在加载…
+    </p>
+  ) : null
+  return { data, message, loading }
+}
+export function Modal({
+  title,
+  close,
+  children,
+  locked = false,
+}: {
+  title: string
+  close: () => void
+  children: ReactNode
+  locked?: boolean
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const d = ref.current!
+    d.showModal()
+    return () => d.close()
+  }, [])
+  return (
+    <dialog
+      aria-label={title}
+      ref={ref}
+      onCancel={(event) => {
+        event.preventDefault()
+        if (!locked) close()
+      }}
+      onClick={(e) => {
+        if (e.target === ref.current && !locked) close()
+      }}
+    >
+      <div className="modal">
+        <header>
+          <h2>{title}</h2>
+          <button aria-label="关闭" className="icon" disabled={locked} onClick={close}>
+            <X />
+          </button>
+        </header>
+        {children}
+      </div>
+    </dialog>
+  )
+}
+export function Line({
+  label,
+  children,
+  icon: Icon,
+  onClick,
+}: {
+  label: string
+  children?: ReactNode
+  icon?: LucideIcon
+  onClick?: () => void
+}) {
+  const inner = (
+    <>
+      {Icon && <Icon />}
+      <span>{label}</span>
+      <span className="right">{children}</span>
+      {onClick && <ChevronRight />}
+    </>
+  )
+  return onClick ? (
+    <button onClick={onClick} className="line">
+      {inner}
+    </button>
+  ) : (
+    <div className="line">{inner}</div>
+  )
+}
+export function Card({
+  children,
+  title,
+  extra,
+}: {
+  children: ReactNode
+  title?: string
+  extra?: ReactNode
+}) {
+  return (
+    <section className="card">
+      {title && (
+        <header>
+          <h2>{title}</h2>
+          {extra}
+        </header>
+      )}
+      {children}
+    </section>
+  )
+}
+export function Empty({ children }: { children: ReactNode }) {
+  return <div className="empty">{children}</div>
+}
+export function Feedback({ message, error }: { message: string; error: boolean }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el || typeof el.showPopover !== 'function') return
+    el.showPopover()
+    return () => el.hidePopover()
+  }, [message, error])
+  return (
+    <div
+      ref={ref}
+      popover="manual"
+      className={'toast ' + (error ? 'danger' : '')}
+      role={error ? 'alert' : 'status'}
+    >
+      {error ? <CircleAlert /> : <CheckCircle2 />}
+      {message}
+    </div>
+  )
+}
+export function Brand() {
+  return (
+    <div className="brand">
+      <img src="/mark.svg" height="36" width="36" alt="" />
+      FastCat
+    </div>
+  )
+}
+export type Screen = [string, LucideIcon]
+export function Shell({
+  menu,
+  index,
+  select,
+  children,
+  refreshing = false,
+}: {
+  menu: Screen[]
+  index: number
+  select: (i: number) => void
+  children: ReactNode
+  refreshing?: boolean
+}) {
+  const { features, signOut, api, reload } = useApp()
+  const navigation = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const nav = navigation.current
+    if (!nav) return
+    function reveal() {
+      if (!nav || nav.scrollWidth <= nav.clientWidth) return
+      const target = nav.querySelector<HTMLElement>('button[aria-current="page"]')
+      if (!target) return
+      const box = target.getBoundingClientRect(),
+        limits = nav.getBoundingClientRect()
+      if (box.right > limits.right - 8 || box.left < limits.left + 8)
+        nav.scrollLeft += box.left - limits.left + (box.width - nav.clientWidth) / 2
+    }
+    const observer = new ResizeObserver(reveal)
+    observer.observe(nav)
+    reveal()
+    return () => observer.disconnect()
+  }, [index])
+  return (
+    <div className="layout">
+      <aside>
+        <Brand />
+        <p className="caption">{api.staff?.name || '用户中心'}</p>
+        <nav ref={navigation}>
+          {menu.map(([name, Icon], i) => (
+            <button
+              aria-current={i === index ? 'page' : undefined}
+              key={name}
+              onClick={() => select(i)}
+            >
+              <Icon />
+              {name}
+            </button>
+          ))}
+        </nav>
+        <button className="exit" onClick={signOut}>
+          <LogOut />
+          退出登录
+        </button>
+      </aside>
+      <main>
+        <header className="title">
+          <h1>{menu[index][0]}</h1>
+          <div className="actions">
+            {features.simulation && <span className="pill warn">本地演练</span>}
+            <button className="icon" disabled={refreshing} onClick={reload} aria-label="刷新">
+              <RefreshCw />
+            </button>
+            <button className="icon mobileOnly" onClick={signOut} aria-label="退出登录">
+              <LogOut />
+            </button>
+          </div>
+        </header>
+        {children}
+      </main>
+    </div>
+  )
+}
+export function LoginForm({
+  api,
+  features,
+  enter,
+  guest,
+}: {
+  api: API
+  features: Features
+  enter: () => void
+  guest?: (busy: boolean) => ReactNode
+}) {
+  const { notify } = useApp()
+  const [register, show] = useState(false)
+  const [recover, reset] = useState(false)
+  const [visible, see] = useState(false)
+  const [error, fail] = useState('')
+  const [busy, send] = useState(false)
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+    const data = new FormData(event.currentTarget)
+    const email = field(data, 'email')
+    const password = String(data.get('password') ?? '')
+    send(true)
+    fail('')
+    try {
+      const linked = await api.login(email, password, register ? field(data, 'invite') : undefined)
+      if (!linked) notify('已登录，访客记录合并未确认，请查看客服会话', true)
+      enter()
+    } catch (e) {
+      fail(
+        e instanceof Fault && e.code === 'unauthorized'
+          ? '登录信息有误，请检查后重试'
+          : describe(e),
+      )
+    } finally {
+      send(false)
+    }
+  }
+  const admin = api.consoleMode
+  return (
+    <div className="access">
+      <section className="intro">
+        <Brand />
+        <div className="orbital" aria-hidden="true">
+          <svg viewBox="0 0 440 300" fill="none">
+            {Array.from({ length: 20 }, (_, i) => (
+              <path
+                key={i}
+                d={`M-30,${210 + i * 8} C88,${60 + i * 4} ${168 + i * 5},${32 + i * 16} 262,118 S378,${92 + i * 6} 490,${24 + 6 * i}`}
+              />
+            ))}
+            <circle cx="262" cy="118" r="17" />
+            <circle cx="262" cy="118" r="6" fill="white" />
+          </svg>
+        </div>
+        <div>
+          <p>{admin ? 'FASTCAT  /  OPERATIONS' : 'FASTCAT  /  ACCOUNT'}</p>
+          <h1>{admin ? '运营工作台' : '我的 FastCat'}</h1>
+          <span>
+            {admin ? '管理套餐、账务和线路运行状态。' : '管理设备、查看用量，为套餐续费。'}
+          </span>
+        </div>
+      </section>
+      <section className="signin">
+        <form onSubmit={submit} className="stack">
+          <Brand />
+          <header>
+            <h2>{admin ? '管理登录' : register ? '创建账户' : '欢迎回来'}</h2>
+            {features.simulation && <span className="pill warn">本地演练</span>}
+          </header>
+          <label>
+            邮箱
+            <input
+              type="email"
+              autoComplete="username"
+              name="email"
+              placeholder="name@example.com"
+              required
+            />
+          </label>
+          <label>
+            {admin ? '员工密码' : '密码'}
+            <span className="secret">
+              <input
+                name="password"
+                required
+                minLength={admin ? 12 : 10}
+                type={visible ? 'text' : 'password'}
+                autoComplete={admin ? 'off' : register ? 'new-password' : 'current-password'}
+                placeholder={admin ? '至少 12 个字符' : '至少 10 个字符'}
+              />
+              <button
+                type="button"
+                className="icon"
+                aria-label={visible ? '隐藏密码' : '显示密码'}
+                onClick={() => see(!visible)}
+              >
+                {visible ? <EyeOff /> : <Eye />}
+              </button>
+            </span>
+          </label>
+          {register && (
+            <label>
+              邀请码（选填）
+              <input name="invite" autoComplete="off" />
+            </label>
+          )}
+          {error && (
+            <p className="danger" role="alert">
+              {error}
+            </p>
+          )}
+          <button className="primary" disabled={busy}>
+            {busy ? '请稍候…' : register ? '注册并登录' : '登录'}
+            <ArrowRight />
+          </button>
+          {!admin && features.signup && (
+            <button
+              className="ghost"
+              type="button"
+              onClick={() => {
+                show(!register)
+                fail('')
+              }}
+            >
+              {register ? (
+                <>
+                  <ArrowLeft />
+                  返回登录
+                </>
+              ) : (
+                '注册账号'
+              )}
+            </button>
+          )}
+          {!admin && !register && (
+            <button type="button" className="ghost" disabled={busy} onClick={() => reset(true)}>
+              忘记密码
+            </button>
+          )}
+          {!admin && guest?.(busy)}
+          <p className="foot">
+            <LockKeyhole />
+            {admin ? '请勿在共享设备上登录' : '网页登录不占用设备名额'}
+          </p>
+        </form>
+      </section>
+      {recover && <VerifyIdentity purpose="reset" close={() => reset(false)} />}
+    </div>
+  )
+}
+export function useGo() {
+  const [index, set] = useState(0)
+  const select = useCallback((v: number) => {
+    set(v)
+    window.scrollTo(0, 0)
+  }, [])
+  return { index, select }
+}
+
+export function VerifyIdentity({
+  purpose,
+  close,
+}: {
+  purpose: 'email' | 'reset'
+  close: () => void
+}) {
+  const { api, notify, signOut } = useApp()
+  const { busy, submit, run } = useTask()
+  const reset = purpose === 'reset'
+  const [email, update] = useState('')
+  const [password, change] = useState('')
+  const [sent, mark] = useState('')
+  const [seconds, count] = useState(0)
+  const [code, fill] = useState('')
+  const path = reset ? '/v1/auth/recover' : '/v1/account/email'
+  useEffect(() => {
+    if (seconds > 0) {
+      const id = window.setTimeout(() => count((s) => Math.max(0, s - 1)), 1000)
+      return () => window.clearTimeout(id)
+    }
+  }, [seconds])
+  return (
+    <Modal title={reset ? '找回密码' : '修改邮箱'} close={close} locked={busy}>
+      <form
+        className="stack"
+        onSubmit={submit(async () => {
+          await api.request(path, { email, password, code })
+          if (!reset) {
+            api.clear()
+            signOut()
+          }
+          close()
+          notify(reset ? '密码已重置，请重新登录' : '邮箱已修改，请重新登录')
+        })}
+      >
+        <label>
+          {reset ? '登录邮箱' : '新邮箱'}
+          <input
+            type="email"
+            required
+            autoComplete="email"
+            value={email}
+            maxLength={254}
+            onChange={(e) => {
+              update(e.target.value)
+              fill('')
+            }}
+          />
+        </label>
+        {!reset && (
+          <label>
+            当前密码
+            <input
+              type="password"
+              required
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => change(e.target.value)}
+            />
+          </label>
+        )}
+        <div className="row">
+          <input
+            aria-label="六位验证码"
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            placeholder="六位验证码"
+            value={code}
+            onChange={(e) => fill(e.target.value.replace(/\D/g, '').slice(0, 6))}
+            required
+            pattern="[0-9]{6}"
+          />
+          <button
+            type="button"
+            disabled={busy || seconds > 0 || !email.trim() || (!reset && !password)}
+            onClick={() =>
+              run(async () => {
+                await api.request(path + '/code', reset ? { email } : { email, password })
+                mark(email)
+                count(60)
+                fill('')
+              })
+            }
+          >
+            {seconds > 0 ? seconds + ' 秒后重发' : '发送验证码'}
+          </button>
+        </div>
+        {sent && sent === email && (
+          <small role="status" className="caption">
+            {reset
+              ? '若该邮箱已注册，请查收验证码，10 分钟内有效。'
+              : '请前往新邮箱查看验证码，10 分钟内有效。'}
+          </small>
+        )}
+        {reset && (
+          <label>
+            新密码
+            <input
+              type="password"
+              placeholder="至少 10 个字符"
+              minLength={10}
+              required
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => change(e.target.value)}
+            />
+          </label>
+        )}
+        <small className="caption">更改后将退出所有设备，需要重新登录。</small>
+        <button
+          className="primary"
+          disabled={
+            busy ||
+            code.length !== 6 ||
+            !email.trim() ||
+            !password ||
+            (reset && password.length < 10)
+          }
+        >
+          {reset ? '重置密码' : '确认修改邮箱'}
+        </button>
+      </form>
+    </Modal>
+  )
+}

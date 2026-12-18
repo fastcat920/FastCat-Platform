@@ -1,0 +1,155 @@
+.entry {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.entry:last-child {
+  border: 0;
+}
+.entry .pill {
+  margin: 0 8px;
+}
+.entry summary {
+  cursor: pointer;
+}
+.entry p {
+  white-space: pre-wrap;
+}
+.entry > header {
+  margin-top: 14px;
+}
+.auditActor,
+.entry p,
+.talk > small,
+.compose > small {
+  color: var(--quiet);
+  font-size: 0.88rem;
+}
+.auditMail {
+  margin-right: 10px;
+}
+.talk {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 12px;
+  padding: 20px;
+  border-radius: 24px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.modal .talk {
+  border: none;
+  padding: 0;
+}
+.feed {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 18px;
+  background: var(--faint);
+  height: clamp(180px, 44dvh, 580px);
+  padding: 18px 16px;
+}
+.feed article {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  margin-bottom: 16px;
+  gap: 5px;
+}
+.feed .sent {
+  align-items: flex-end;
+}
+.feed article small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78rem;
+  color: var(--quiet);
+}
+.feed article small svg.lucide {
+  width: 16px;
+  height: 16px;
+  color: var(--ok);
+}
+.bubble {
+  max-width: 85%;
+  border-radius: 5px 18px 18px;
+  padding: 12px 16px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px #141d390f;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.55;
+}
+.sent .bubble {
+  background: var(--primary);
+  color: var(--on);
+  border-radius: 18px 5px 18px 18px;
+}
+.photo {
+  max-width: 100%;
+  max-height: 33dvh;
+  object-fit: contain;
+  border-radius: 10px;
+  display: block;
+}
+.bubble button {
+  display: block;
+  margin-top: 4px;
+}
+.compose {
+  display: grid;
+  gap: 8px;
+}
+.compose textarea {
+  resize: vertical;
+  min-height: 60px;
+  max-height: 30dvh;
+}
+.compose .uploader {
+  position: relative;
+  cursor: pointer;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  padding: 8px;
+  color: var(--primary);
+}
+.uploader input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  cursor: pointer;
+}
+.uploader:focus-within {
+  outline: 2px solid var(--primary);
+  border-radius: 12px;
+}
+.summaryInfo {
+  background: var(--soft);
+  color: var(--ok);
+  padding: 12px 16px;
+  border-radius: 12px;
+  line-height: 1.6;
+}
+@media (max-width: 680px) {
+  .auditMail {
+    display: none;
+  }
+  .talk {
+    padding: 14px;
+  }
+  .feed {
+    padding: 12px 10px;
+  }
+  .bubble {
+    max-width: 92%;
+  }
+  .modal .feed {
+    height: 30dvh;
+  }
+}

@@ -1,0 +1,169 @@
+package control
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+
+	"fastcat.local/platform/api"
+	"fastcat.local/platform/internal/strictjson"
+	"fastcat.local/platform/network/service"
+	"github.com/jackc/pgx/v5"
+)
+
+func (s *Server) managementRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /v1/admin/network", s.wrap(s.networkInventory, "admin"))
+	m.HandleFunc("POST /v1/admin/lines/{id}/settings", s.wrap(s.updateLine, "admin"))
+	m.HandleFunc("GET /v1/admin/deployments/{id}", s.wrap(s.revisions, "admin"))
+	m.HandleFunc("POST /v1/admin/deployments/preview", s.wrap(s.preview, "admin"))
+	m.HandleFunc("POST /v1/admin/deployments/apply", s.wrap(s.apply, "admin"))
+	m.HandleFunc("POST /v1/admin/enrollments/{id}/cancel", s.wrap(s.cancelEnrollment, "admin"))
+}
+func (s *Server) cancelEnrollment(q *request) (any, error) {
+	var v api.Code
+	if q.decode(&v) != nil || len(v.Code) != 48 {
+		return nil, bad
+	}
+	// Digest match prevents a stale dialog cancelling a reissued ticket.
+	tag, err := s.DB.Exec(q, "DELETE FROM host_enrollments WHERE id=$1 AND digest=$2", q.r.PathValue("id"), api.Hash([]byte(v.Code)))
+	if err == nil && tag.RowsAffected() != 1 {
+		return nil, conflict
+	}
+	return api.Result{OK: true}, err
+}
+func (s *Server) networkInventory(q *request) (any, error) {
+	plans, e := s.DB.Query(q, "SELECT id,name FROM plans ORDER BY name,id")
+	if e != nil {
+		return nil, e
+	}
+	view := api.NetworkInventory{Enrollment: s.CA != nil}
+	view.Plans, e = pgx.CollectRows(plans, pgx.RowToStructByPos[api.PlanName])
+	if e != nil {
+		return nil, e
+	}
+	rows, e := s.DB.Query(q, `SELECT l.id,l.name,l.address,l.server_name,l.agent_id,l.enabled,l.rate_bp,l.revision,
+        ARRAY(SELECT plan_id FROM plan_lines WHERE line_id=l.id ORDER BY plan_id),
+        EXISTS(SELECT 1 FROM available_lines v WHERE v.id=l.id)
+        FROM lines l ORDER BY l.name,l.id`)
+	if e != nil {
+		return nil, e
+	}
+	view.Lines, e = pgx.CollectRows(rows, func(row pgx.CollectableRow) (api.ManagedLine, error) {
+		var l api.ManagedLine
+		err := row.Scan(&l.ID, &l.Name, &l.Address, &l.ServerName, &l.Agent, &l.Enabled, &l.RateBP, &l.Revision, &l.Plans, &l.Available)
+		return l, err
+	})
+	return view, e
+}
+
+func (s *Server) updateLine(q *request) (any, error) {
+	var r api.LineSettings
+	if q.decode(&r) != nil || r.Revision < 1 || r.RateBP < 100 || r.RateBP > 100000 || len(r.Name) > 160 || strings.TrimSpace(r.Name) == "" || len(r.Plans) > 1000 || (r.Enabled && len(r.Plans) == 0) {
+		return nil, bad
+	}
+	seen := map[string]bool{}
+	for _, plan := range r.Plans {
+		if seen[plan] || !shortName.MatchString(plan) {
+			return nil, bad
+		}
+		seen[plan] = true
+	}
+	line := q.r.PathValue("id")
+	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		tag, e := tx.Exec(q, "UPDATE lines SET name=$1,enabled=$2,rate_bp=$3,revision=revision+1 WHERE id=$4 AND revision=$5", strings.TrimSpace(r.Name), r.Enabled, r.RateBP, line, r.Revision)
+		if e != nil {
+			return e
+		}
+		if tag.RowsAffected() != 1 {
+			return conflict
+		}
+		if _, e = tx.Exec(q, "DELETE FROM plan_lines WHERE line_id=$1", line); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(q, "INSERT INTO plan_lines(line_id,plan_id) SELECT $1,unnest($2::text[])", line, r.Plans); e != nil {
+			return e
+		}
+		// Explicit withdrawals also retire the affected grants. Re-enabling
+		// the line must never resurrect a grant issued before suspension.
+		_, e = tx.Exec(q, `UPDATE grants g SET expires=$1 FROM sessions t JOIN devices d ON t.device_id=d.id JOIN accounts a ON a.id=d.account_id
+        WHERE g.session_digest=t.digest AND g.line_id=$2 AND g.expires>$1 AND (NOT $3 OR NOT (a.plan_id=ANY($4::text[])))`, time.Now().Unix(), line, r.Enabled, r.Plans)
+		return e
+	})
+	return api.Result{OK: true}, err
+}
+func (s *Server) revisions(q *request) (any, error) {
+	rows, e := s.DB.Query(q, `SELECT rev,spec->>'role',spec->>'listen',spec,extract(epoch from created)::bigint
+        FROM revisions WHERE agent_id=$1 ORDER BY rev DESC LIMIT 25`, q.r.PathValue("id"))
+	if e != nil {
+		return nil, e
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[api.DeploymentRevision])
+}
+
+func previewDeployment(q *request, tx pgx.Tx, d api.Deployment) (api.ReleasePreview, error) {
+	var result api.ReleasePreview
+	if _, err := strictjson.Value(d.Spec, 64<<10); err != nil {
+		return result, bad
+	}
+	spec, err := service.Parse(d.Spec)
+	if err != nil || d.Revision < 1 || !shortName.MatchString(d.Agent) {
+		return result, bad
+	}
+	var role string
+	if err = tx.QueryRow(q, "SELECT scope FROM agents WHERE id=$1 AND enabled FOR UPDATE", d.Agent).Scan(&role); err != nil {
+		return result, err
+	}
+	if role != "" && role != spec.Role || role == "exit" && spec.ProbeName != api.AgentName(d.Agent, role) {
+		return result, bad
+	}
+	var current int64
+	if err = tx.QueryRow(q, "SELECT COALESCE(max(rev),0) FROM revisions WHERE agent_id=$1", d.Agent).Scan(&current); err != nil {
+		return result, err
+	}
+	if current+1 != d.Revision {
+		return result, conflict
+	}
+	var affected []string
+	if err = tx.QueryRow(q, "SELECT ARRAY(SELECT line_id FROM path_hops WHERE agent_id=$1 ORDER BY line_id)", d.Agent).Scan(&affected); err != nil {
+		return result, err
+	}
+	result = api.ReleasePreview{Agent: d.Agent, Revision: d.Revision, Role: spec.Role, Listen: spec.Listen, Affected: affected}
+	raw, err := json.Marshal([]any{result, spec})
+	if err != nil {
+		return result, bad
+	}
+	result.Digest = api.Hash(raw)
+	return result, nil
+}
+func (s *Server) preview(q *request) (any, error) {
+	var d api.Deployment
+	if q.decode(&d) != nil {
+		return nil, bad
+	}
+	var result api.ReleasePreview
+	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		var e error
+		result, e = previewDeployment(q, tx, d)
+		return e
+	})
+	return result, err
+}
+func (s *Server) apply(q *request) (any, error) {
+	var v api.ApplyDeployment
+	if q.decode(&v) != nil || len(v.Digest) != 64 {
+		return nil, bad
+	}
+	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		live, err := previewDeployment(q, tx, v.Deployment)
+		if err != nil {
+			return err
+		}
+		if subtle.ConstantTimeCompare([]byte(live.Digest), []byte(v.Digest)) != 1 {
+			return conflict
+		}
+		return saveRevision(q, tx, v.Deployment)
+	})
+	return api.Result{OK: true}, err
+}
