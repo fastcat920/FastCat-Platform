@@ -29,6 +29,12 @@ func (s *Server) financeRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/payments/refund", s.wrap(s.refund, "payment"))
 }
 func normalizeBatch(b *api.CouponBatch) error {
+	if b.TemplateID < 0 || b.Revision < 0 || (b.TemplateID == 0) != (b.Revision == 0) {
+		return bad
+	}
+	if b.TemplateID > 0 && b.Offer.Until == 0 {
+		b.Offer.Until = 253402300799
+	}
 	if !shortName.MatchString(b.Key) || b.Offer.ID != "" || strings.TrimSpace(b.Offer.Title) == "" || b.Offer.From < 0 || b.Offer.Until > 253402300799 || len(b.Emails) > 500 || len(b.Offer.Periods) > 61 {
 		return bad
 	}
@@ -79,6 +85,9 @@ func (s *Server) audience(q *request, tx pgx.Tx, b api.CouponBatch, expires int6
 	if expires <= now || expires > now+300 || b.Offer.Until <= now {
 		return r, nil, conflict
 	}
+	if err := validPlans(q, tx, b.Offer.Plans); err != nil {
+		return r, nil, err
+	}
 	for _, p := range []string{b.Offer.Plan, b.Plan} {
 		if p != "" {
 			var found bool
@@ -93,7 +102,7 @@ func (s *Server) audience(q *request, tx pgx.Tx, b api.CouponBatch, expires int6
 	stmt := `SELECT a.id,a.email FROM accounts a
  WHERE NOT a.suspended AND a.closed_at=0 AND ($1::text<>'emails' OR a.email=ANY($2::text[]))
  AND ($3::text='' OR a.plan_id=$3) AND ($4::text='' OR ($4='active')=(a.expires>$5))
- AND ($6::text='' OR ($6='repeat')=EXISTS(SELECT 1 FROM orders o WHERE o.account_id=a.id AND o.status='paid' AND o.quote->>'action'='purchase'))
+ AND ($6::text='' OR ($6='repeat')=EXISTS(SELECT 1 FROM orders o WHERE o.account_id=a.id AND o.status='paid' AND o.quote->>'action'='purchase' AND (o.quote->>'final')::bigint>0))
  ORDER BY a.id LIMIT 50001`
 	if locked {
 		stmt += " FOR SHARE OF a"
@@ -112,6 +121,30 @@ func (s *Server) audience(q *request, tx pgx.Tx, b api.CouponBatch, expires int6
 	ids := make([]string, len(users))
 	for i, v := range users {
 		ids[i] = v.ID
+	}
+	if b.TemplateID > 0 {
+		stock, e := loadStock(q, tx, b.TemplateID, locked)
+		if e != nil {
+			return r, nil, e
+		}
+		t := stock.Template
+		want := t.Offer
+		if t.Days > 0 {
+			want.Until = 253402300799
+		}
+		if t.Trigger != "manual" || t.Revision != b.Revision || digest(want) != digest(b.Offer) {
+			return r, nil, conflict
+		}
+		if !stock.available(now, len(ids)) {
+			return r, nil, api.Error{Code: "coupon_stock"}
+		}
+		var limited bool
+		if e = tx.QueryRow(q, "SELECT EXISTS(SELECT FROM coupons WHERE template_id=$1 AND account_id=ANY($2) GROUP BY account_id HAVING count(*)>=$3)", t.ID, ids, t.PerUser).Scan(&limited); e != nil {
+			return r, nil, e
+		}
+		if limited {
+			return r, nil, api.Error{Code: "coupon_limit"}
+		}
 	}
 	mac := hmac.New(sha256.New, s.Key.Seed())
 	if err := json.NewEncoder(mac).Encode([]any{"fastcat.coupon.v1", q.staff.ID, b, expires, users}); err != nil {
@@ -161,13 +194,22 @@ func (s *Server) issueBatch(q *request) (any, error) {
 		if r != a.Review || b.Scope == "emails" && len(ids) != len(b.Emails) {
 			return conflict
 		}
-		if _, e = tx.Exec(q, `INSERT INTO coupon_batches(id,author,title,created,approved_digest,request_hash,recipients)
-   VALUES($1,$2,$3,$4,$5,$6,$7)`, b.Key, q.staff.ID, b.Offer.Title, time.Now().Unix(), r.Digest, digest(a), len(ids)); e != nil {
+		if _, e = tx.Exec(q, `INSERT INTO coupon_batches(id,author,title,created,approved_digest,request_hash,recipients,scope)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, b.Key, q.staff.ID, b.Offer.Title, time.Now().Unix(), r.Digest, digest(a), len(ids), b.Scope); e != nil {
 			return e
 		}
+		now := time.Now().Unix()
+		if b.TemplateID > 0 {
+			var t api.CouponTemplate
+			if e = tx.QueryRow(q, "UPDATE coupon_templates SET issued=issued+$2 WHERE id=$1 RETURNING config", b.TemplateID, len(ids)).Scan(&t); e != nil {
+				return e
+			}
+			b.Offer = couponSnapshot(t, now)
+		}
 		tag, e := tx.Exec(q, `WITH audience AS MATERIALIZED (SELECT uid,replace(gen_random_uuid()::text,'-','') cid FROM unnest($1::text[]) uid),
-    inserted AS (INSERT INTO coupons(id,account_id,data) SELECT cid,uid,jsonb_set($2::jsonb,'{id}',to_jsonb(cid)) FROM audience RETURNING id,account_id)
-   INSERT INTO coupon_recipients(batch_id,account_id,coupon_id) SELECT $3,account_id,id FROM inserted`, ids, b.Offer, b.Key)
+    inserted AS (INSERT INTO coupons(id,account_id,data,template_id,event_key,source,awarded_at) SELECT cid,uid,jsonb_set($2::jsonb,'{id}',to_jsonb(cid)),nullif($4::bigint,0),'batch:'||$3,'manual',$5 FROM audience RETURNING id,account_id),
+    notified AS (INSERT INTO marketing_events(account_id,topic,reference,title,body,created) SELECT account_id,'coupon',id,'收到优惠券',$2::jsonb->>'title',$5 FROM inserted)
+   INSERT INTO coupon_recipients(batch_id,account_id,coupon_id) SELECT $3,account_id,id FROM inserted`, ids, b.Offer, b.Key, b.TemplateID, now)
 		if e == nil && tag.RowsAffected() != int64(r.Count) {
 			return conflict
 		}
@@ -177,7 +219,8 @@ func (s *Server) issueBatch(q *request) (any, error) {
 }
 func (s *Server) batches(q *request) (any, error) {
 	rows, e := s.DB.Query(q, `SELECT b.id,b.title,b.recipients,b.created,
- (SELECT count(*) FROM coupon_recipients m JOIN coupons c ON m.coupon_id=c.id WHERE m.batch_id=b.id AND c.used IS NOT NULL)
+ (SELECT count(*) FROM coupon_recipients m JOIN coupons c ON m.coupon_id=c.id WHERE m.batch_id=b.id AND c.used IS NOT NULL),coalesce((SELECT name FROM staff WHERE id=b.author),b.author),b.scope,
+  (SELECT c.data-'id' FROM coupons c JOIN coupon_recipients r ON c.id=r.coupon_id WHERE r.batch_id=b.id LIMIT 1)
  FROM coupon_batches b ORDER BY b.created DESC,b.id LIMIT 50`)
 	if e != nil {
 		return nil, e

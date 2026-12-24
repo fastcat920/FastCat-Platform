@@ -8,6 +8,7 @@ import (
 )
 
 type orderRow struct {
+	Commission int64 `json:"commission"`
 	api.Order
 	Email     string `json:"email"`
 	PlanName  string `json:"plan_name"`
@@ -17,8 +18,10 @@ type orderRow struct {
 
 func (s *Server) adminOrders(q *request) (any, error) {
 	var f struct {
+		Conditions                      []filterCondition
 		Search, State, Action, BeforeID string
 		From, Until, Before             int64
+		Completed                       bool
 	}
 	if q.decode(&f) != nil || len(f.Search) > 320 || f.From < 0 || f.Until < 0 || (f.Until != 0 && f.Until <= f.From) || f.Before < 0 || (f.Before == 0) != (f.BeforeID == "") || len(f.BeforeID) > 64 {
 		return nil, bad
@@ -29,29 +32,35 @@ func (s *Server) adminOrders(q *request) (any, error) {
 		return nil, bad
 	}
 	switch f.Action {
-	case "", "purchase", "deposit", "reset":
+	case "", "purchase", "first", "new", "renew", "change", "free", "legacy", "deposit", "reset":
 	default:
 		return nil, bad
 	}
-	rows, e := s.DB.Query(q, `SELECT o.id,o.status,o.quote,o.created,o.expires,coalesce(o.paid,0),
- coalesce((SELECT sum(amount) FROM refunds WHERE order_id=o.id),0), a.email,coalesce(p.name,''),coalesce(o.payment_ref,''),coalesce(ep.merchant_number,'')
+	clause, args, e := filterSQL(orderFilterFields, f.Conditions, []any{strings.TrimSpace(f.Search), f.State, f.Action, f.From, f.Until, f.Before, f.BeforeID, f.Completed})
+	if e != nil {
+		return nil, e
+	}
+	rows, e := s.DB.Query(q, `WITH matching AS (SELECT o.id,coalesce(o.order_no,o.id) display_id,o.service_until,o.status,o.quote,o.created,o.expires,coalesce(o.paid,0) paid,
+ coalesce((SELECT sum(amount) FROM refunds WHERE order_id=o.id),0) refunded, a.email,coalesce(nullif(o.quote->>'plan_name',''),p.name,'') plan_name,coalesce(o.payment_ref,'') reference,coalesce(ep.merchant_number,'') merchant
  FROM orders o JOIN accounts a ON a.id=o.account_id
  LEFT JOIN plans p ON p.id=(o.quote->>'plan')
  LEFT JOIN epay_orders ep ON ep.order_id=o.id
- WHERE ($1='' OR o.id=$1 OR o.payment_ref=$1 OR ep.merchant_number=$1 OR strpos(lower(a.email),lower($1))>0)
+ WHERE ($1='' OR o.id=$1 OR strpos(coalesce(o.order_no,o.id),$1)>0 OR o.payment_ref=$1 OR ep.merchant_number=$1 OR strpos(lower(a.email),lower($1))>0)
  AND ($2='' OR o.status=$2 OR ($2='refunded' AND EXISTS(SELECT 1 FROM refunds WHERE order_id=o.id)))
- AND ($3='' OR o.quote->>'action'=$3)
- AND o.created>=$4 AND ($5::bigint=0 OR o.created<$5)
- AND ($6::bigint=0 OR (o.created,o.id)<($6,$7))
- ORDER BY o.created DESC,o.id DESC LIMIT 26`, strings.TrimSpace(f.Search), f.State, f.Action, f.From, f.Until, f.Before, f.BeforeID)
+ AND ($3='' OR o.quote->>'action'=$3 OR (o.quote->>'action'='purchase' AND coalesce(o.quote->>'kind','legacy')=$3))
+ AND (CASE WHEN $8::boolean THEN o.paid ELSE o.created END)>=$4 AND ($5::bigint=0 OR (CASE WHEN $8::boolean THEN o.paid ELSE o.created END)<$5)
+
+`+clause+`), results AS (SELECT *,count(*) OVER() total, coalesce(sum((quote->>'payable')::bigint) FILTER(WHERE status='paid') OVER(),0) paid_amount FROM matching)
+ SELECT *,coalesce((SELECT sum(net) FROM referral_rewards m WHERE m.settled>0 AND m.order_id=results.id),0)::bigint FROM results WHERE ($6::bigint=0 OR (created,id)<($6,$7)) ORDER BY created DESC,id DESC LIMIT 26`, args...)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
 	list := make([]orderRow, 0, 26)
+	var total, paid int64
 	for rows.Next() {
 		var o orderRow
-		if e = rows.Scan(&o.ID, &o.State, &o.Quote, &o.Created, &o.Expires, &o.Paid, &o.Refunded, &o.Email, &o.PlanName, &o.Reference, &o.Merchant); e != nil {
+		if e = rows.Scan(&o.ID, &o.Number, &o.ServiceUntil, &o.State, &o.Quote, &o.Created, &o.Expires, &o.Paid, &o.Refunded, &o.Email, &o.PlanName, &o.Reference, &o.Merchant, &total, &paid, &o.Commission); e != nil {
 			return nil, e
 		}
 		list = append(list, o)
@@ -59,7 +68,7 @@ func (s *Server) adminOrders(q *request) (any, error) {
 	if e = rows.Err(); e != nil {
 		return nil, e
 	}
-	return map[string]any{"items": list[:min(25, len(list))], "more": len(list) > 25}, nil
+	return map[string]any{"items": list[:min(25, len(list))], "more": len(list) > 25, "total": total, "paid": paid}, nil
 }
 
 func (s *Server) adminOrderAction(q *request) (any, error) {

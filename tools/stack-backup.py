@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import stat
+import subprocess
 import sys
 import time
 
@@ -30,7 +31,46 @@ def seal(key, meta):
     return hmac.new(key, b"fastcat.backup.v1\0" + body, hashlib.sha256).hexdigest()
 
 
-def main(operation, name):
+def inventory(lines):
+    result = {}
+    for line in lines:
+        data = json.loads(line)
+        table = data["table"]
+        check(isinstance(table, str) and table not in result and
+              isinstance(data["rows"], int) and data["rows"] >= 0 and
+              re.fullmatch(r"[0-9a-f]{64}", data["sha256"]), "Invalid table inventory")
+        result[table] = [data["rows"], data["sha256"]]
+    check({"accounts", "orders", "money_ledger", "usage_batches", "plan_lines",
+           "lines", "agents", "resource_jobs"} <= set(result), "Incomplete backup inventory")
+    return result
+
+
+def snapshot(path, command):
+    # pg_export_snapshot is valid only while this exact transaction stays open.
+    # Do not query the source a second time after pg_dump: a live payment or
+    # heartbeat could otherwise produce a false mismatch.
+    sql = Path('deploy/control/inventory.sql').read_text()
+    session = [*command, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "fastcat"]
+    with subprocess.Popen(session, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as db:
+        try:
+            db.stdin.write("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
+                           "SELECT pg_export_snapshot();\n")
+            db.stdin.flush()
+            token = db.stdout.readline().strip()
+            check(re.fullmatch(r"[a-fA-F0-9-]{5,80}", token), "Snapshot unavailable")
+            with path.open("xb") as dest:
+                subprocess.run([*command, "pg_dump", "-U", "postgres", "-d", "fastcat",
+                                "--snapshot=" + token, "--format=custom", "--no-owner",
+                                "--no-privileges"], stdout=dest, check=True)
+            lines, _ = db.communicate(sql + "\nCOMMIT;\n")
+            check(db.returncode == 0, "Database inventory failed")
+            return inventory(lines.splitlines())
+        finally:
+            if db.poll() is None:
+                db.terminate()
+
+
+def main(operation, name, *command):
     os.umask(0o077)
     directory = Path(os.environ["FCP_STACK_DIR"])
     private(directory, True)
@@ -48,6 +88,9 @@ def main(operation, name):
     key = keyfile.read_bytes()
     check(len(key) == 32, "Missing backup authentication key")
     dump, manifest = dest / "fastcat.dump", dest / "manifest.json"
+    if operation == "seal":
+        check(command and not manifest.exists(), "Use stack.sh backup")
+        records = snapshot(dump, command)
     private(dump)
     with dump.open("rb") as f:
         check(f.read(5) == b"PGDMP", "Expected a PostgreSQL archive")
@@ -59,7 +102,7 @@ def main(operation, name):
                            size=f.tell(), sha256=digest.hexdigest())
         if operation == "seal":
             os.fsync(f.fileno())
-            meta = dict(fingerprint, created=int(time.time()), image=os.environ["FCP_IMAGE_TAG"],
+            meta = dict(fingerprint, created=int(time.time()), tables=records, image=os.environ["FCP_IMAGE_TAG"],
                         bootstrap=hashlib.sha256((directory / "bootstrap.json").read_bytes()).hexdigest())
             with manifest.open("x") as out:
                 json.dump(dict(meta, mac=seal(key, meta)), out, indent=2)
@@ -68,14 +111,29 @@ def main(operation, name):
                 os.fsync(out.fileno())
             print(name)
             return
-        check(operation == "read", "Unknown request")
+        check(operation in ("read", "compare"), "Unknown request")
         private(manifest)
-        check(manifest.stat().st_size < 4096, "Invalid backup manifest")
+        check(manifest.stat().st_size < 1024 * 1024, "Invalid backup manifest")
         meta = json.loads(manifest.read_bytes())
         signature = meta.pop("mac", "")
         check(hmac.compare_digest(seal(key, meta), signature) and
               all(meta.get(k) == v for k, v in fingerprint.items()),
               "Backup integrity check failed")
+        if operation == "compare":
+            report = json.loads(sys.stdin.readline())
+            restored = inventory(sys.stdin)
+            if "tables" in meta:
+                expected = meta["tables"]
+                diff = sorted(table for table in set(restored) | set(expected)
+                              if restored.get(table) != expected.get(table))
+                check(not diff, "Restore mismatch in " + ", ".join(diff))
+                report["verified_tables"] = len(restored)
+            else:
+                # Old signed backups can still pass their business checks but
+                # must not claim or automatically authorize a full upgrade.
+                report["verified_tables"] = 0
+            print(json.dumps(report))
+            return
         check(stat.S_ISFIFO(os.fstat(1).st_mode), "Expected isolated verifier")
         f.seek(0)
         shutil.copyfileobj(f, sys.stdout.buffer, length=1024 * 1024)

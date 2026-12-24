@@ -155,6 +155,22 @@
   flex-basis: auto;
   text-align: left;
 }
+.pathChoice {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.managedPath > small,
+.managedPath > strong {
+  display: block;
+  margin-block: 0.35rem;
+}
+.standbyDetails > .managedPath {
+  padding: 0.4rem 0;
+}
+.standbyDetails > button {
+  margin: 0 0 0.7rem;
+}
 .managedPath {
   min-width: 0;
   container-type: inline-size;
@@ -206,6 +222,13 @@
   gap: 18px;
   padding: 18px 0;
 }
+.liveView .summaryStrip ~ .routeState {
+  margin-bottom: 6px;
+}
+.summaryStrip + .summaryStrip {
+  border-top: 0;
+  padding-top: 6px;
+}
 .summaryStrip > div {
   display: grid;
   gap: 7px;
@@ -213,7 +236,8 @@
 }
 .summaryStrip strong {
   font-weight: 600;
-  font-size: 1.38rem;
+  font-size: clamp(1.08rem, 2.1vw, 1.38rem);
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
 .summaryStrip small,
@@ -317,4 +341,351 @@
   .taskRecord small {
     grid-area: 2/1/3/3;
   }
+}
+
+.entryMetrics {
+  --row-gap: 10px;
+  margin: 18px 0 12px;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+.entryCaption,
+.poolSyncRow {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.entryCaption {
+  margin-bottom: var(--row-gap);
+}
+.entryGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.62fr) minmax(0, 0.87fr) repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: 6px 10px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.entryGrid > :first-child {
+  text-align: left;
+}
+.entryLabels {
+  color: var(--quiet);
+  font-size: 0.8rem;
+  padding: 0 0 8px;
+}
+.entryValues {
+  border-top: 1px solid var(--border);
+  padding: var(--row-gap) 0;
+}
+.entryValues strong {
+  font-weight: 500;
+}
+.entryValues small {
+  display: none;
+}
+.entryMetrics > small {
+  display: block;
+  line-height: 1.6;
+  margin-top: 3px;
+}
+.poolSyncRow {
+  font-size: 0.9rem;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.poolSyncRow small {
+  flex-basis: 100%;
+}
+.poolSyncToggle {
+  background: var(--faint);
+  border: 1px solid var(--border);
+  padding: 12px 14px;
+  border-radius: 12px;
+}
+.poolSyncToggle small {
+  display: block;
+  line-height: 1.55;
+  margin-top: 6px;
+}
+@media (max-width: 710px) {
+  .entryLabels {
+    display: none;
+  }
+  .entryValues {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    text-align: left;
+    gap: 10px;
+  }
+  .entryValues strong {
+    grid-column: 1/-1;
+  }
+  .entryValues small {
+    display: block;
+    margin-bottom: 3px;
+  }
+}
+.workbenchBar,
+.networkTools,
+.hostTitle,
+.rowControls,
+.lineMetrics {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.workbenchBar {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.workbenchBar .networkTabs {
+  border: 0;
+}
+.networkTools {
+  margin-left: auto;
+  padding: 0 0 6px;
+}
+.networkTools button,
+.rowControls button {
+  padding: 7px 12px;
+  min-height: 36px;
+}
+.networkTools .icon {
+  width: 36px;
+  height: 36px;
+  padding: 6px;
+}
+.countDot {
+  min-width: 20px;
+  padding: 1px 5px;
+  background: var(--primary);
+  color: var(--on);
+  font-size: 0.82rem;
+  border-radius: 14px;
+}
+.sidePanel .taskBar > div {
+  flex: 1;
+  min-width: 110px;
+}
+.sidePanel .taskBar small {
+  display: block;
+  margin-top: 4px;
+}
+.machineSearch.filterHosts {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.8fr) repeat(2, minmax(0, 1fr));
+}
+.selectedOps {
+  border-block: 1px solid var(--border);
+  padding: 12px 0;
+}
+.selectedOps select {
+  width: auto;
+  min-width: 110px;
+}
+.hostTitle input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--primary);
+  flex: none;
+  margin: 0;
+}
+button.itemName {
+  font-weight: 600;
+  background: none;
+  border: 0;
+  padding: 4px 0;
+  min-height: 0;
+  color: var(--ink);
+  border-radius: 5px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+button.itemName:hover {
+  color: var(--primary);
+  text-decoration: underline;
+}
+.rowControls {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.lineMetrics {
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+  gap: 8px 20px;
+}
+.pathText {
+  font-size: 0.95rem;
+  overflow-wrap: anywhere;
+}
+.hopInfo .machineSlot {
+  margin: 10px 0;
+}
+@media (max-width: 820px) {
+  .machineSearch.filterHosts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .machineSearch :is(input, select) {
+    min-width: 0;
+  }
+}
+@media (max-width: 610px) {
+  .networkTools {
+    order: -1;
+  }
+  .workbenchBar .networkTabs {
+    flex: 1 1 100%;
+    gap: 0;
+  }
+  .workbenchBar .networkTabs button {
+    flex: 1;
+    padding-inline: 6px;
+  }
+  .rowControls {
+    gap: 4px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .rowControls button {
+    padding: 6px 10px;
+    font-size: 0.9rem;
+  }
+  .machineRow > div:nth-child(2) {
+    max-width: 118px;
+  }
+  .machineRow {
+    grid-template-columns: minmax(0, 1fr) minmax(76px, auto);
+  }
+}
+
+.lineSearch {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
+}
+.memberChoices {
+  max-height: 40dvh;
+  overflow: auto;
+}
+.memberChoices label {
+  padding: 9px 0;
+}
+@media (max-width: 950px) {
+  .machineSearch.filterHosts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .filterHosts input[type='search'] {
+    grid-column: 1/-1;
+    grid-row: 1;
+  }
+}
+@media (max-width: 660px) {
+  .lineSearch {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lineSearch input[type='search'] {
+    grid-column: 1/-1;
+    grid-row: 1;
+  }
+}
+
+.manualMembers .memberChoices {
+  max-height: 180px;
+  border-block: 1px solid var(--border);
+}
+.manualMembers .memberChoices span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.manualMembers .memberChoices small {
+  font-size: 12px;
+}
+.manualMembers .poolMember {
+  gap: 6px;
+}
+.manualMembers .poolMember button {
+  min-width: 34px;
+  padding: 6px;
+}
+
+.policyGrid {
+  display: grid;
+  gap: 24px;
+  grid-template-columns: minmax(178px, 1fr) minmax(0, 3fr);
+  align-items: start;
+  margin-top: 16px;
+}
+.policyGrid button {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.policyGrid .taskBar small {
+  display: block;
+}
+.policyGrid .taskBar {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+}
+@media (max-width: 900px) {
+  .policyGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ruleRow {
+    flex-wrap: wrap;
+  }
+}
+
+.routeStepTitle {
+  font-size: 0.97rem;
+  margin: 6px 0 0;
+  padding: 14px 0 0;
+  border-top: 1px solid var(--border);
+}
+.sidePanel:has(#prepareHost) .modal > header > .icon {
+  order: -1;
+}
+.sidePanel:has(#prepareHost) .modal > header h2 {
+  flex: 1;
+  margin: 0;
+}
+#prepareHost {
+  gap: 20px;
+  padding-top: 8px;
+}
+#prepareHost .hostSwitch {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+#prepareHost input[role='switch'] {
+  appearance: none;
+  cursor: pointer;
+  width: 44px;
+  min-height: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 20px;
+  padding: 3px;
+  background: var(--quiet);
+  margin: 0;
+}
+#prepareHost input[role='switch']:checked {
+  background: var(--primary);
+}
+#prepareHost input[role='switch']::before {
+  content: '';
+  display: block;
+  background: white;
+  border-radius: 50%;
+  width: 18px;
+  height: 18px;
+}
+#prepareHost input[role='switch']:checked::before {
+  transform: translateX(20px);
+}
+#prepareHost details summary {
+  cursor: pointer;
+  margin-bottom: 12px;
 }

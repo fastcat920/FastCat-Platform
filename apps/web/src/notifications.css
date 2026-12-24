@@ -1,0 +1,116 @@
+.adminShell .noticeMeta {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px 18px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.adminShell .noticeMeta > span:nth-child(odd) {
+  color: var(--quiet);
+}
+.adminShell .noticeHint {
+  line-height: 1.7;
+  margin: 16px 0 0;
+}
+.adminShell .noticeBody {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  margin: 0;
+  padding: 14px;
+  border-radius: 8px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  max-height: 55vh;
+  overflow: auto;
+}
+.adminShell .noticeStatus {
+  white-space: nowrap;
+}
+.adminShell .noticeAddress {
+  min-height: 100px;
+  resize: vertical;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.adminShell .noticeViews {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 16px;
+  flex-wrap: wrap;
+}
+.adminShell .noticeViews button {
+  background: transparent;
+  border-color: transparent;
+  color: var(--quiet);
+  padding-inline: 12px;
+}
+.adminShell .noticeViews button[aria-pressed='true'] {
+  background: var(--bg2);
+  color: var(--primary);
+}
+.adminShell .noticeViews button span {
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 540px) {
+  .adminShell .noticeViews {
+    gap: 2px;
+  }
+  .adminShell .noticeViews button {
+    font-size: 12px;
+    padding: 7px 5px;
+  }
+  .adminShell .noticeViews button span {
+    margin-left: 3px;
+  }
+}
+
+.adminShell .recordGrid .noticeCompact {
+  display: none;
+}
+/* On narrow tables keep the identifier, channel status and actions together. */
+@container (max-width: 684px) {
+  .adminShell
+    .recordGrid
+    table:is(
+      [aria-label='客服消息推送'],
+      [aria-label='通知渠道'],
+      [aria-label='告警来源'],
+      [aria-label='投递记录']
+    ) {
+    min-width: 0 !important;
+    table-layout: fixed;
+    & :is(th, td) {
+      padding-inline: 6px;
+    }
+    & :is(th, td):first-child {
+      width: auto;
+    }
+    & th:not(:first-child, .pinned) {
+      width: 78px;
+    }
+    & td:first-child .noticeStatus {
+      white-space: normal;
+    }
+  }
+  .adminShell
+    .recordGrid
+    table[aria-label='客服消息推送']
+    :is(th, td):is(:nth-child(3), :nth-child(4), :nth-child(5)),
+  .adminShell
+    .recordGrid
+    table:is([aria-label='通知渠道'], [aria-label='告警来源'])
+    :is(th, td):is(:nth-child(2), :nth-child(3), :nth-child(4)),
+  .adminShell
+    .recordGrid
+    table[aria-label='投递记录']
+    :is(th, td):is(:nth-child(2), :nth-child(3), :nth-child(5)) {
+    display: none;
+  }
+  .adminShell .recordGrid .noticeCompact {
+    display: block;
+  }
+}

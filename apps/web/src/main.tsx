@@ -1,15 +1,20 @@
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { API, describe, Fault } from './api'
-import type { Features } from './api'
+import type { EntryLinks, Features } from './api'
 import { AppScope, Empty, Feedback, LoginForm } from './ui'
 import { Portal } from './portal'
-import { Console } from './console'
+import { Website } from './website'
 import { Visitor } from './chat'
 import './style.css'
 import './ops.css'
+import './admin.css'
+import './workspace.css'
 
+const Console = lazy(() => import('./console').then(({ Console }) => ({ default: Console })))
+const consoleHash = () => /^#\/console(?:\/|$)/.test(location.hash)
 function App() {
+  const [hash, route] = useState(location.hash)
   const [authenticated, enter] = useState(false)
   const [features, setFeatures] = useState<Features>()
   const [offline, setOffline] = useState(false)
@@ -19,7 +24,7 @@ function App() {
   const notify = useCallback((message: string, error = false) => tell({ message, error }), [])
   const [api] = useState(
     () =>
-      new API(location.hash === '#/console', () => {
+      new API(consoleHash(), () => {
         enter(false)
         notify('登录已过期，请重新登录', true)
       }),
@@ -35,12 +40,44 @@ function App() {
     const delays = [600, 1400, 3000]
     async function boot(attempt = 0) {
       try {
-        const flags = await api.request<Features>('/v1/public/features')
+        const [flags, entry] = await Promise.all([
+          api.request<Features>('/v1/public/features'),
+          api.request<EntryLinks>('/v1/public/entry'),
+        ])
         if (!flags || typeof flags.signup !== 'boolean') throw new Fault('failed')
-        const signedIn = await api.restore()
+        // Only navigate to configured origins. Carry the invitation, selected
+        // product or payment reference, never a session or visitor credential.
+        const [path, query = ''] = location.hash.split('?')
+        if (!api.consoleMode && !path && entry.home === 'console') {
+          location.replace('#/console')
+          return
+        }
+        if (
+          !api.consoleMode &&
+          ['#/member', '#/register', '#/login'].includes(path) &&
+          entry.member &&
+          entry.member !== location.origin
+        ) {
+          const src = new URLSearchParams(query),
+            safe = new URLSearchParams()
+          for (const k of ['invite', 'tab', 'plan', 'payment', 'chat']) {
+            const v = src.get(k)
+            if (v && v.length <= 100) safe.set(k, v)
+          }
+          location.replace(entry.member + '/' + path + (safe.size ? '?' + safe.toString() : ''))
+          return
+        }
+        if (path === '#/site' && entry.website && entry.website !== location.origin) {
+          location.replace(entry.website + '/#/site')
+          return
+        }
+        const signedIn =
+          api.consoleMode || !entry.member || entry.member === location.origin
+            ? await api.restore()
+            : false
         if (!active) return
         enter(signedIn)
-        setFeatures(flags)
+        setFeatures({ ...flags, entry })
       } catch (e) {
         if (!active) return
         // Only retry startup reads. Do not replay purchases or admin actions.
@@ -60,7 +97,8 @@ function App() {
       if (event.persisted) location.reload()
     }
     function onHash() {
-      if (api.consoleMode !== (location.hash === '#/console')) location.reload()
+      if (api.consoleMode !== consoleHash()) location.reload()
+      else if (!api.consoleMode) route(location.hash)
     }
     window.addEventListener('hashchange', onHash)
     window.addEventListener('pageshow', onPageShow)
@@ -75,22 +113,64 @@ function App() {
     void api.logout().catch(() => notify('已清除本地登录，会话撤销未确认', true))
     enter(false)
   }, [api, notify])
+  const [path, raw = ''] = hash.split('?')
+  const params = new URLSearchParams(raw)
+  const publicPage =
+    !api.consoleMode &&
+    (path === '#/site' ||
+      (!authenticated &&
+        features?.entry?.home !== 'member' &&
+        !['#/login', '#/register', '#/member'].includes(path)))
+  const signup = !api.consoleMode && path === '#/register' && features?.signup
+  const memberTab = params.get('tab') || ''
+  const plan = memberTab === 'shop' ? (params.get('plan') || '').slice(0, 100) : ''
+  const ref = params.get('payment') || ''
+  const payment = memberTab === 'orders' && /^[0-9a-f]{32}$/.test(ref) ? ref : ''
+  function login() {
+    if (!api.consoleMode) {
+      const to =
+        '#/member' +
+        (['orders', 'shop', 'help', 'downloads', 'account'].includes(memberTab)
+          ? '?tab=' + memberTab
+          : '') +
+        (plan ? '&plan=' + encodeURIComponent(plan) : '') +
+        (payment ? '&payment=' + payment : '')
+      history.replaceState(history.state, '', to)
+      route(to)
+    }
+    enter(true)
+  }
+  useEffect(() => {
+    document.title = api.consoleMode
+      ? 'FastCat · 运营工作台'
+      : publicPage
+        ? 'FastCat · 快猫'
+        : 'FastCat · 会员中心'
+    if (!api.consoleMode) window.scrollTo(0, 0)
+  }, [publicPage, api, authenticated])
   return (
     <>
       {features ? (
         <AppScope.Provider value={{ api, features, revision, reload, signOut, notify }}>
-          {authenticated ? (
+          {publicPage ? (
+            <Website signedIn={authenticated} />
+          ) : authenticated ? (
             api.consoleMode ? (
-              <Console />
+              <Suspense fallback={<Empty>正在打开工作台…</Empty>}>
+                <Console />
+              </Suspense>
             ) : (
-              <Portal />
+              <Portal key={hash} tab={memberTab} planID={plan} payment={payment} />
             )
           ) : (
             <LoginForm
-              guest={(locked) => <Visitor locked={locked} />}
+              guest={(locked) => <Visitor locked={locked} autoOpen={params.get('chat') === '1'} />}
               api={api}
               features={features}
-              enter={() => enter(true)}
+              key={String(signup)}
+              signup={signup}
+              invite={api.consoleMode ? '' : (params.get('invite') || '').slice(0, 100)}
+              enter={login}
             />
           )}
         </AppScope.Provider>

@@ -2,13 +2,15 @@ package api
 
 // Coupon IDs are assigned after confirming the exact recipient set.
 type CouponBatch struct {
-	Key    string   `json:"key"`
-	Scope  string   `json:"scope"`
-	Emails []string `json:"emails,omitempty"`
-	Plan   string   `json:"plan,omitempty"`
-	State  string   `json:"state,omitempty"`
-	Buyers string   `json:"buyers,omitempty"`
-	Offer  Coupon   `json:"offer"`
+	TemplateID int64    `json:"template_id,omitempty"`
+	Revision   int64    `json:"revision,omitempty"`
+	Key        string   `json:"key"`
+	Scope      string   `json:"scope"`
+	Emails     []string `json:"emails,omitempty"`
+	Plan       string   `json:"plan,omitempty"`
+	State      string   `json:"state,omitempty"`
+	Buyers     string   `json:"buyers,omitempty"`
+	Offer      Coupon   `json:"offer"`
 }
 type BatchReview struct {
 	Count     int    `json:"count"`
@@ -21,11 +23,14 @@ type BatchApproval struct {
 	Review BatchReview `json:"review"`
 }
 type BatchReceipt struct {
-	Key      string `json:"key"`
-	Title    string `json:"title"`
-	Count    int    `json:"count"`
-	Created  int64  `json:"created"`
-	Redeemed int    `json:"redeemed"`
+	Key      string  `json:"key"`
+	Title    string  `json:"title"`
+	Count    int     `json:"count"`
+	Created  int64   `json:"created"`
+	Redeemed int     `json:"redeemed"`
+	Author   string  `json:"author"`
+	Scope    string  `json:"scope"`
+	Offer    *Coupon `json:"offer,omitempty"`
 }
 
 // Refund is a confirmed external event. It is never an instruction to send money.
@@ -38,12 +43,16 @@ type Refund struct {
 	Timestamp int64  `json:"timestamp"`
 }
 type RefundReview struct {
-	Reference string `json:"reference"`
-	Order     string `json:"order"`
-	Action    string `json:"action"`
-	Amount    int64  `json:"amount"`
-	Created   int64  `json:"created"`
-	State     string `json:"state"`
+	Total      int64  `json:"total"`
+	ReviewNote string `json:"review_note,omitempty"`
+	Reference  string `json:"reference"`
+	Order      string `json:"order"`
+	Action     string `json:"action"`
+	Amount     int64  `json:"amount"`
+	Created    int64  `json:"created"`
+	State      string `json:"state"`
+	Number     string `json:"order_no,omitempty"`
+	AppliedTo  string `json:"applied_to,omitempty"`
 }
 type RefundDecision struct {
 	Disposition string `json:"disposition"`
@@ -56,6 +65,7 @@ type CashRow struct {
 	Amount    int64  `json:"amount"`
 }
 type CashStatement struct {
+	Channel  string    `json:"channel,omitempty"`
 	From     int64     `json:"from"`
 	Until    int64     `json:"until"`
 	Currency string    `json:"currency"`
@@ -70,6 +80,7 @@ type Variance struct {
 	Reported  int64  `json:"reported"`
 }
 type Reconciliation struct {
+	Manual         int64      `json:"manual"`
 	Payments       int64      `json:"payments"`
 	Refunds        int64      `json:"refunds"`
 	Reported       int64      `json:"reported"`

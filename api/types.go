@@ -20,16 +20,17 @@ type Plan struct {
 	Quota   int64  `json:"quota"`
 }
 type Account struct {
-	Avatar  string `json:"avatar,omitempty"`
-	ID      string `json:"id,omitempty"`
-	Email   string `json:"email"`
-	Plan    string `json:"plan"`
-	Expires int64  `json:"expires"`
-	Used    int64  `json:"used"`
-	Period  int64  `json:"period"`
-	ResetAt int64  `json:"reset_at"`
-	Quota   int64  `json:"quota"`
-	Devices int    `json:"devices"`
+	PlanName string `json:"plan_name,omitempty"`
+	Avatar   string `json:"avatar,omitempty"`
+	ID       string `json:"id,omitempty"`
+	Email    string `json:"email"`
+	Plan     string `json:"plan"`
+	Expires  int64  `json:"expires"`
+	Used     int64  `json:"used"`
+	Period   int64  `json:"period"`
+	ResetAt  int64  `json:"reset_at"`
+	Quota    int64  `json:"quota"`
+	Devices  int    `json:"devices"`
 }
 type NewAccount struct {
 	Email    string `json:"email"`
@@ -44,9 +45,11 @@ type Login struct {
 	Public   []byte `json:"public_key"`
 }
 type Device struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Current bool   `json:"current"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Current  bool   `json:"current"`
+	Platform string `json:"platform,omitempty"`
+	LastSeen int64  `json:"last_seen,omitempty"`
 }
 type Session struct {
 	Token   string `json:"token"`
@@ -70,38 +73,45 @@ type Agent struct {
 	Secret string `json:"secret"`
 }
 type Network struct {
-	Checks  []DiagnosticTarget `json:"checks,omitempty"`
-	Version string             `json:"version"`
-	Lines   []Line             `json:"lines"`
-	Groups  []Group            `json:"groups,omitempty"`
-	Trust   []byte             `json:"trust,omitempty"`
+	Unavailable string             `json:"unavailable,omitempty"`
+	Checks      []DiagnosticTarget `json:"checks,omitempty"`
+	Version     string             `json:"version"`
+	Lines       []Line             `json:"lines"`
+	Groups      []Group            `json:"groups,omitempty"`
+	Trust       []byte             `json:"trust,omitempty"`
 }
 type RequestGrant struct {
 	Line string `json:"line"`
 }
 type Grant struct {
-	Token   []byte `json:"token"`
-	ID      string `json:"id"`
-	Expires int64  `json:"expires"`
+	// Each variant has the same grant ID and permissions. Only the entrance
+	// label differs. A legacy client can keep using Token.
+	Via     map[string][]byte `json:"via,omitempty"`
+	Token   []byte            `json:"token"`
+	ID      string            `json:"id"`
+	Expires int64             `json:"expires"`
 }
 type Claims struct {
-	ID      string `json:"id"`
-	Account string `json:"account"`
-	Device  string `json:"device"`
-	Key     string `json:"key"`
-	Agent   string `json:"agent"`
-	Line    string `json:"line"`
-	Expires int64  `json:"expires"`
-	Issued  int64  `json:"issued"`
+	PolicyLine string `json:"policy_line,omitempty"`
+	Entrance   string `json:"entrance,omitempty"`
+	ID         string `json:"id"`
+	Account    string `json:"account"`
+	Device     string `json:"device"`
+	Key        string `json:"key"`
+	Agent      string `json:"agent"`
+	Line       string `json:"line"`
+	Expires    int64  `json:"expires"`
+	Issued     int64  `json:"issued"`
 }
 type Snapshot struct {
 	Active []string `json:"active"`
 }
 type Usage struct {
-	ID    string `json:"id"`
-	Grant string `json:"grant"`
-	Up    int64  `json:"up"`
-	Down  int64  `json:"down"`
+	Entrance string `json:"entrance,omitempty"`
+	ID       string `json:"id"`
+	Grant    string `json:"grant"`
+	Up       int64  `json:"up"`
+	Down     int64  `json:"down"`
 }
 type Result struct {
 	OK bool `json:"ok"`
@@ -138,4 +148,13 @@ func Verify(token []byte, key ed25519.PublicKey, agent, deviceKey string, now ti
 		return Claims{}, Denied
 	}
 	return c, nil
+}
+
+// PolicyID resolves only the outbound rules. Identity, authorization and
+// metering always use the logical line and its own grant.
+func (v Claims) PolicyID() string {
+	if v.PolicyLine != "" {
+		return v.PolicyLine
+	}
+	return v.Line
 }

@@ -13,6 +13,9 @@ import (
 //go:embed dist
 var assets embed.FS
 
+// Empty for normal builds. Local preview builds opt in for one loopback origin.
+var previewHost string
+
 func Register(m *http.ServeMux) {
 	dir, err := fs.Sub(assets, "dist")
 	if err != nil {
@@ -26,9 +29,17 @@ func Register(m *http.ServeMux) {
 		}
 		w.Header().Set("Cache-Control", "no-cache")
 		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			// Scratch images do not include system MIME mappings for module workers.
+			if strings.HasSuffix(r.URL.Path, ".mjs") {
+				w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			}
 			w.Header().Set("Cache-Control", "public,max-age=31536000,immutable")
 		}
-		w.Header().Set("Content-Security-Policy", "default-src 'none';script-src 'self';connect-src 'self';img-src 'self' data: blob:;style-src 'self';form-action 'self';frame-ancestors 'none';base-uri 'none'")
+		style := "style-src 'self'"
+		if previewHost != "" && r.Host == previewHost && r.URL.Path == "/" {
+			style += " 'unsafe-inline'"
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'none';script-src 'self';connect-src 'self';img-src 'self' data: blob:;"+style+";form-action 'self';frame-ancestors 'none';base-uri 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")

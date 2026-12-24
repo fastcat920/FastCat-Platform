@@ -12,6 +12,15 @@ import (
 )
 
 func (s *Server) cloudRoutes(m *http.ServeMux) {
+	m.HandleFunc("POST /v1/hooks/aliyun/{id}", s.aliyunHook)
+	m.HandleFunc(deskPattern, s.wrap(s.cloudDesk, "admin"))
+	m.HandleFunc("GET /v1/admin/cloud/inventory", s.wrap(s.cloudDirectory, "admin"))
+	m.HandleFunc("POST /v1/admin/cloud/accounts", s.wrap(s.saveCloudAccount, "admin"))
+	m.HandleFunc("POST /v1/admin/cloud/expenses", s.wrap(s.saveHostExpense, "admin"))
+	m.HandleFunc("GET /v1/admin/cloud/costs/{month}", s.wrap(s.costReport, "admin"))
+	m.HandleFunc("POST /v1/admin/cloud/change/preview", s.wrap(s.inventoryChange, "admin"))
+	m.HandleFunc("POST /v1/admin/cloud/change/apply", s.wrap(s.inventoryChange, "admin"))
+	m.HandleFunc("POST /v1/admin/cloud/{id}/mirror", s.wrap(s.mirrorAction, "admin"))
 	m.HandleFunc("POST /v1/admin/notices/{id}/retry", s.wrap(s.retryNotice, "admin"))
 	m.HandleFunc("GET /v1/admin/cloud", s.wrap(s.cloudOverview, "admin"))
 	m.HandleFunc("POST /v1/admin/cloud/preview", s.wrap(s.previewResource, "admin"))
@@ -39,6 +48,9 @@ func (s *Server) previewResource(q *request) (any, error) {
 	j := api.ResourceJob{ID: id(), Spec: spec, Deadline: now + 600, State: "preview", Updated: now, Revision: 1}
 	j.Seal = operations.Seal(j, q.staff.ID)
 	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		if err := lockOperationsSeat(q, tx); err != nil {
+			return err
+		}
 		tag, e := tx.Exec(q, `INSERT INTO resource_jobs(id,owner,op_key,spec,deadline,seal,updated) VALUES($1,$2,$3,$4,$5,$6,$7)
    ON CONFLICT(owner,op_key) DO NOTHING`, j.ID, q.staff.ID, in.Key, j.Spec, j.Deadline, j.Seal, now)
 		if e != nil {
@@ -69,6 +81,9 @@ func (s *Server) confirmResource(q *request) (any, error) {
 	}
 	var j api.ResourceJob
 	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		if err := lockOperationsSeat(q, tx); err != nil {
+			return err
+		}
 		var e error
 		j, e = operations.Job(tx.QueryRow(q, "SELECT "+operations.Fields+" FROM resource_jobs WHERE id=$1 AND owner=$2 FOR UPDATE", in.ID, q.staff.ID))
 		if errors.Is(e, pgx.ErrNoRows) {
@@ -116,6 +131,7 @@ func (s *Server) linkResource(q *request) (any, error) {
 		var e error
 		j, e = operations.Job(tx.QueryRow(q, `UPDATE resource_jobs SET agent_id=nullif($2,''),updated=$4,revision=revision+1
     WHERE id=$1 AND revision=$3 AND state='active' AND spec->>'kind'='host'
+    AND ($2='' OR NOT EXISTS(SELECT 1 FROM resource_jobs other WHERE other.agent_id=$2 AND other.state='active' AND other.id<>$1))
     AND ($2='' OR EXISTS(SELECT 1 FROM agents a WHERE a.id=$2 AND a.enabled AND NOT EXISTS(SELECT 1 FROM machine_services WHERE agent_id=a.id)))
     RETURNING `+operations.Fields, in.ID, in.Agent, in.Revision, time.Now().Unix()))
 		if errors.Is(e, pgx.ErrNoRows) {
@@ -147,7 +163,7 @@ func (s *Server) reconcileResource(q *request) (any, error) {
 }
 func (s *Server) ackAlert(q *request) (any, error) {
 	tag, e := s.DB.Exec(q, `UPDATE operation_alerts SET acknowledged=$2,staff_id=$3 WHERE id=$1 AND resolved=0
- AND (acknowledged=0 OR staff_id=$3)`, q.r.PathValue("id"), time.Now().Unix(), q.staff.ID)
+ AND ($4 OR kind='configuration') AND (acknowledged=0 OR staff_id=$3)`, q.r.PathValue("id"), time.Now().Unix(), q.staff.ID, q.staff.HasRole("ops"))
 	if e != nil {
 		return nil, e
 	}

@@ -48,3 +48,42 @@ CREATE TABLE IF NOT EXISTS usage_batches (
  received_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(agent_id,batch_id)
 );
 CREATE INDEX IF NOT EXISTS usage_by_grant ON usage_batches(grant_id);
+
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS platform text NOT NULL DEFAULT '';
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_seen bigint NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS by_granted_line ON plan_lines(line_id,plan_id);
+CREATE INDEX IF NOT EXISTS active_plan_expiry ON accounts(plan_id,expires) WHERE NOT suspended;
+
+CREATE TABLE IF NOT EXISTS access_groups (
+ id text PRIMARY KEY, name text NOT NULL UNIQUE, revision bigint NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS access_plans (
+ group_id text REFERENCES access_groups ON DELETE CASCADE, plan_id text REFERENCES plans,
+ PRIMARY KEY(group_id,plan_id)
+);
+CREATE TABLE IF NOT EXISTS access_lines (
+ group_id text REFERENCES access_groups ON DELETE CASCADE, line_id text REFERENCES lines,
+ PRIMARY KEY(group_id,line_id)
+);
+CREATE INDEX IF NOT EXISTS access_plan_lookup ON access_plans(plan_id);
+CREATE INDEX IF NOT EXISTS access_line_lookup ON access_lines(line_id);
+CREATE OR REPLACE VIEW inherited_plan_lines AS
+ SELECT p.plan_id,l.line_id FROM access_plans p JOIN access_lines l USING(group_id);
+CREATE OR REPLACE VIEW effective_plan_lines AS
+ SELECT plan_id,line_id FROM plan_lines UNION SELECT plan_id,line_id FROM inherited_plan_lines;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS display_rank integer NOT NULL DEFAULT 0;
+ALTER TABLE lines ADD COLUMN IF NOT EXISTS display_rank integer NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS account_access (
+ account_id text PRIMARY KEY REFERENCES accounts, group_id text NOT NULL REFERENCES access_groups
+);
+CREATE INDEX IF NOT EXISTS access_member_count ON account_access(group_id);
+CREATE OR REPLACE VIEW authorized_account_lines AS
+ SELECT a.id account_id,b.line_id FROM accounts a JOIN effective_plan_lines b ON b.plan_id=a.plan_id
+ WHERE NOT EXISTS(SELECT FROM account_access u WHERE u.account_id=a.id)
+ UNION ALL SELECT u.account_id,l.line_id FROM account_access u JOIN access_lines l USING(group_id);
+CREATE TABLE IF NOT EXISTS member_messages(
+ id text PRIMARY KEY,account_id text NOT NULL REFERENCES accounts,
+ subject text NOT NULL, body text NOT NULL, attempts int NOT NULL DEFAULT 0,
+ due timestamptz NOT NULL DEFAULT now(),created timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS member_messages_due ON member_messages(due) WHERE attempts<4;

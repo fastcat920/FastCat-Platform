@@ -893,3 +893,54 @@ button.line > .right:empty {
 button.line > .right:empty + svg {
   margin-left: auto;
 }
+
+.changeSummary {
+  margin-block: 8px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--faint);
+  border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.changeSummary p {
+  color: var(--quiet);
+  margin-block: 6px;
+  font-size: 0.92rem;
+}
+.changeSummary p.success {
+  color: var(--ok);
+}
+.changeSummary p.danger {
+  color: var(--error);
+}
+.changeSummary summary {
+  cursor: pointer;
+  color: var(--primary);
+  font-weight: 500;
+  padding-block: 6px;
+}
+
+.memberPromotion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  background: var(--bg2);
+  padding: 18px 22px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.memberPromotion > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.memberPromotion small,
+.memberPromotion p {
+  margin: 5px 0 0;
+  color: var(--quiet);
+}
+.memberPromotion time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}

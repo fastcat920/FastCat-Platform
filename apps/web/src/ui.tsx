@@ -1,8 +1,11 @@
+import { createPortal } from 'react-dom'
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
+  PanelLeftClose,
+  PanelLeftOpen,
   CheckCircle2,
   ChevronRight,
   CircleAlert,
@@ -15,6 +18,7 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { API, Fault, describe } from './api'
+import { dismissOnBackdrop } from './dialog-backdrop'
 import type { Features } from './api'
 
 export const money = (cents: number) => '¥' + (cents / 100).toFixed(2)
@@ -54,10 +58,15 @@ export const label = (s: string) =>
       reset: '重置流量',
       reserve: '订单预扣',
       release: '取消预扣',
+      change_return: '套餐变更差额返还',
       refund: '退款',
       reward: '佣金奖励',
       commission: '邀请返佣',
       withdraw_refund: '提现退回',
+      withdrawal_return: '提现退回',
+      void: '已作废',
+      referral_refund: '返佣退款',
+      commission_offset: '返佣抵扣',
     }) as Record<string, string>
   )[s] ?? s
 export const cents = (raw: string) => {
@@ -107,20 +116,45 @@ export function useTask() {
     },
   }
 }
-export function useLoad<T>(path: string) {
+export function useLoad<T>(path: string | null, refreshMs = 0, wakeOnFocus = false) {
   const { api, revision } = useApp()
-  const [data, set] = useState<T>()
+  const [cache, set] = useState<{ path: string; data: T }>()
+  const data = cache?.path === path ? cache.data : undefined
+  const [lastOK, remember] = useState(0)
   const [error, fail] = useState('')
   const [loading, waiting] = useState(true)
   const [retry, again] = useState(0)
   useEffect(() => {
+    // Schedule from completion. Slow responses must not be discarded by a faster poll.
+    if (!refreshMs || !path || loading) return
+    let queued = false
+    const refresh = () => {
+      if (!queued && !document.hidden) {
+        queued = true
+        again((v) => v + 1)
+      }
+    }
+    const timer = window.setTimeout(refresh, refreshMs)
+    document.addEventListener('visibilitychange', refresh)
+    if (wakeOnFocus) window.addEventListener('focus', refresh)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', refresh)
+      if (wakeOnFocus) window.removeEventListener('focus', refresh)
+    }
+  }, [path, loading, refreshMs, wakeOnFocus, lastOK, retry])
+  useEffect(() => {
+    if (!path) return
     let current = true
     waiting(true)
     fail('')
     api
       .request<T>(path)
       .then((x) => {
-        if (current) set(x)
+        if (current) {
+          set({ path, data: x })
+          remember(Date.now())
+        }
       })
       .catch((e) => {
         if (current) fail(describe(e))
@@ -132,10 +166,11 @@ export function useLoad<T>(path: string) {
       current = false
     }
   }, [path, api, revision, retry])
-  const message = error ? (
+  const message = !path ? null : error ? (
     <div className="empty" role="alert">
       <CircleAlert />
       {error}
+      {lastOK && data ? ' · 上次成功 ' + new Date(lastOK).toLocaleTimeString() : ''}
       <button onClick={() => again((v) => v + 1)}>重试</button>
     </div>
   ) : !data && loading ? (
@@ -145,39 +180,54 @@ export function useLoad<T>(path: string) {
   ) : null
   return { data, message, loading }
 }
+export const InsideOptions = createContext(false)
 export function Modal({
   title,
   close,
   children,
+  drawer = false,
+  actions,
+  wide = false,
   locked = false,
 }: {
   title: string
   close: () => void
   children: ReactNode
+  drawer?: boolean
+  actions?: ReactNode
+  wide?: boolean
   locked?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const d = ref.current!
+    const unbind = dismissOnBackdrop(d)
     d.showModal()
-    return () => d.close()
+    return () => {
+      unbind()
+      d.close()
+    }
   }, [])
-  return (
+  const inOptions = useContext(InsideOptions)
+  const { api } = useApp()
+  const panel = drawer || api.consoleMode
+  const modal = (
     <dialog
+      className={[panel && 'sidePanel', wide && 'wideModal'].filter(Boolean).join(' ') || undefined}
       aria-label={title}
       ref={ref}
+      onSubmit={(event) => event.stopPropagation()}
       onCancel={(event) => {
+        event.stopPropagation()
         event.preventDefault()
         if (!locked) close()
-      }}
-      onClick={(e) => {
-        if (e.target === ref.current && !locked) close()
       }}
     >
       <div className="modal">
         <header>
           <h2>{title}</h2>
-          <button aria-label="关闭" className="icon" disabled={locked} onClick={close}>
+          {actions}
+          <button type="button" aria-label="关闭" className="icon" disabled={locked} onClick={close}>
             <X />
           </button>
         </header>
@@ -185,6 +235,12 @@ export function Modal({
       </div>
     </dialog>
   )
+  return inOptions || api.consoleMode
+    ? createPortal(
+        <InsideOptions.Provider value={false}>{modal}</InsideOptions.Provider>,
+        document.querySelector('.adminShell main') || document.body,
+      )
+    : modal
 }
 export function Line({
   label,
@@ -213,6 +269,9 @@ export function Line({
     <div className="line">{inner}</div>
   )
 }
+export const SectionTitle = createContext('')
+export const FilterSlot = createContext<HTMLDivElement | null>(null)
+
 export function Card({
   children,
   title,
@@ -222,15 +281,32 @@ export function Card({
   title?: string
   extra?: ReactNode
 }) {
+  const page = useContext(SectionTitle)
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null)
+  const duplicate =
+    page &&
+    (page === title ||
+      (page === '套餐管理' && title === '套餐列表') ||
+      (page === '订单记录' && title === '订单列表'))
   return (
     <section className="card">
-      {title && (
-        <header>
-          <h2>{title}</h2>
-          {extra}
-        </header>
+      {duplicate ? (
+        <>
+          <h2 className="sectionLabel">{title}</h2>
+          <div className="sectionTools">
+            <div ref={setSlot} className="filterSlot" />
+            {extra}
+          </div>
+        </>
+      ) : (
+        title && (
+          <header>
+            <h2>{title}</h2>
+            {extra}
+          </header>
+        )
       )}
-      {children}
+      <FilterSlot.Provider value={slot}>{children}</FilterSlot.Provider>
     </section>
   )
 }
@@ -272,14 +348,19 @@ export function Shell({
   select,
   children,
   refreshing = false,
+  staffTools,
 }: {
   menu: Screen[]
   index: number
   select: (i: number) => void
   children: ReactNode
   refreshing?: boolean
+  staffTools?: ReactNode
 }) {
   const { features, signOut, api, reload } = useApp()
+  const [compact, setCompact] = useState(false)
+  const admin = api.consoleMode
+  const [choose, setChoose] = useState(false)
   const navigation = useRef<HTMLElement>(null)
   useEffect(() => {
     const nav = navigation.current
@@ -299,36 +380,93 @@ export function Shell({
     return () => observer.disconnect()
   }, [index])
   return (
-    <div className="layout">
+    <div className={admin ? 'layout adminShell' + (compact ? ' compactRail' : '') : 'layout'}>
       <aside>
         <Brand />
+        {admin && (
+          <header className="railTools">
+            {admin && (
+              <button
+                className="icon railToggle"
+                aria-label={compact ? '展开菜单' : '收起菜单'}
+                onClick={() => setCompact(!compact)}
+              >
+                {compact ? <PanelLeftOpen /> : <PanelLeftClose />}
+              </button>
+            )}
+            {admin && (
+              <button className="icon mobileOnly" aria-label="全部分区" onClick={() => setChoose(true)}>
+                <PanelLeftOpen />
+              </button>
+            )}
+
+            {admin && choose && (
+              <Modal title="业务分区" close={() => setChoose(false)}>
+                <div className="two">
+                  {menu.map(([name, Icon], i) => (
+                    <button
+                      key={name}
+                      aria-current={i === index ? 'page' : undefined}
+                      onClick={() => {
+                        setChoose(false)
+                        select(i)
+                      }}
+                    >
+                      <Icon />
+                      {name}
+                    </button>
+                  ))}
+                </div>
+              </Modal>
+            )}
+            <div className="actions">
+              {features.simulation && <span className="pill warn">本地演练</span>}
+              {staffTools}
+              <button className="icon" disabled={refreshing} onClick={reload} aria-label="刷新">
+                <RefreshCw />
+              </button>
+              <button className="icon mobileOnly" onClick={signOut} aria-label="退出登录">
+                <LogOut />
+              </button>
+            </div>
+          </header>
+        )}
         <p className="caption">{api.staff?.name || '用户中心'}</p>
         <nav ref={navigation}>
           {menu.map(([name, Icon], i) => (
-            <button aria-current={i === index ? 'page' : undefined} key={name} onClick={() => select(i)}>
+            <button
+              aria-current={i === index ? 'page' : undefined}
+              key={name}
+              onClick={() => select(i)}
+              title={admin ? name : undefined}
+              aria-label={admin ? name : undefined}
+            >
               <Icon />
-              {name}
+              {admin ? <span>{name}</span> : name}
             </button>
           ))}
         </nav>
-        <button className="exit" onClick={signOut}>
+        <button className="exit" onClick={signOut} aria-label="退出登录" title="退出登录">
           <LogOut />
-          退出登录
+          <span>退出登录</span>
         </button>
       </aside>
       <main>
-        <header className="title">
-          <h1>{menu[index][0]}</h1>
-          <div className="actions">
-            {features.simulation && <span className="pill warn">本地演练</span>}
-            <button className="icon" disabled={refreshing} onClick={reload} aria-label="刷新">
-              <RefreshCw />
-            </button>
-            <button className="icon mobileOnly" onClick={signOut} aria-label="退出登录">
-              <LogOut />
-            </button>
-          </div>
-        </header>
+        {!admin && (
+          <header className="title">
+            <h1>{menu[index][0]}</h1>
+            <div className="actions">
+              {features.simulation && <span className="pill warn">本地演练</span>}
+              {staffTools}
+              <button className="icon" disabled={refreshing} onClick={reload} aria-label="刷新">
+                <RefreshCw />
+              </button>
+              <button className="icon mobileOnly" onClick={signOut} aria-label="退出登录">
+                <LogOut />
+              </button>
+            </div>
+          </header>
+        )}{' '}
         {children}
       </main>
     </div>
@@ -339,14 +477,18 @@ export function LoginForm({
   features,
   enter,
   guest,
+  signup = false,
+  invite,
 }: {
+  signup?: boolean
+  invite?: string
   api: API
   features: Features
   enter: () => void
   guest?: (busy: boolean) => ReactNode
 }) {
   const { notify } = useApp()
-  const [register, show] = useState(false)
+  const [register, show] = useState(signup)
   const [wait, tick] = useState(0)
   useEffect(() => {
     if (wait > 0) {
@@ -423,15 +565,15 @@ export function LoginForm({
             />
           </label>
           <label>
-            {admin ? '员工密码' : '密码'}
+            密码
             <span className="secret">
               <input
                 name="password"
                 required
-                minLength={admin ? 12 : 10}
+                minLength={10}
                 type={visible ? 'text' : 'password'}
                 autoComplete={admin ? 'off' : register ? 'new-password' : 'current-password'}
-                placeholder={admin ? '至少 12 个字符' : '至少 10 个字符'}
+                placeholder="至少 10 个字符"
               />
               <button
                 type="button"
@@ -481,7 +623,12 @@ export function LoginForm({
           {register && (
             <label>
               {features.invite_required ? '邀请码（必填）' : '邀请码（选填）'}
-              <input name="invite" required={features.invite_required} autoComplete="off" />
+              <input
+                name="invite"
+                defaultValue={invite}
+                required={features.invite_required}
+                autoComplete="off"
+              />
             </label>
           )}
           {error && (
@@ -518,6 +665,12 @@ export function LoginForm({
             </button>
           )}
           {!admin && guest?.(busy)}
+          {!admin && (
+            <a className="access-home" href="#/site">
+              <ArrowLeft />
+              返回官网
+            </a>
+          )}
           <p className="foot">
             <LockKeyhole />
             {admin ? '请勿在共享设备上登录' : '网页登录不占用设备名额'}
@@ -528,12 +681,12 @@ export function LoginForm({
     </div>
   )
 }
-export function useGo(menu: Screen[]) {
+export function useGo(menu: Screen[], initial?: string) {
   const { api } = useApp()
   const [index, set] = useState(() =>
     Math.max(
       0,
-      menu.findIndex(([name]) => name === api.session.section('menu')),
+      menu.findIndex(([name]) => name === (initial ?? api.session.section('menu'))),
     ),
   )
   const name = menu[index]?.[0]
@@ -663,4 +816,50 @@ export function VerifyIdentity({ purpose, close }: { purpose: 'email' | 'reset';
       </form>
     </Modal>
   )
+}
+
+export function useQuery<T>(path: string, input: unknown) {
+  const { api, revision } = useApp()
+  const [cache, set] = useState<{ key: string; value: T }>()
+  const [error, fail] = useState('')
+  const [time, stamp] = useState(0)
+  const [refresh, again] = useState(0)
+  const [loading, wait] = useState(true)
+  const raw = JSON.stringify(input),
+    key = path + ' ' + raw
+  const data = cache?.key === key ? cache.value : undefined
+  useEffect(() => {
+    let alive = true
+    wait(true)
+    fail('')
+    api
+      .request<T>(path, JSON.parse(raw))
+      .then((res) => {
+        if (alive) {
+          set({ key, value: res })
+          stamp(Date.now())
+        }
+      })
+      .catch((e) => {
+        if (alive) fail(describe(e))
+      })
+      .finally(() => {
+        if (alive) wait(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [api, path, raw, revision, refresh])
+  const message = error ? (
+    <div role="alert" className="stale">
+      {error}
+      {time > 0 && data ? ' · 上次成功 ' + new Date(time).toLocaleTimeString() : ''}{' '}
+      <button onClick={() => again((i) => i + 1)}>重试</button>
+    </div>
+  ) : !data && loading ? (
+    <p role="status" className="caption">
+      正在加载…
+    </p>
+  ) : null
+  return { data, loading, message }
 }

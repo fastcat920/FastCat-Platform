@@ -107,6 +107,15 @@ func (w Worker) RunCloud(ctx context.Context, now int64) (bool, error) {
 		return true, w.save(ctx, t, "review", "seal_mismatch", "", now)
 	}
 	if t.create {
+		if t.owner != "bootstrap" {
+			var allowed bool
+			if err := w.DB.QueryRow(ctx, `SELECT EXISTS(SELECT FROM staff WHERE id=$1 AND enabled AND (role IN ('manager','ops') OR 'ops'=ANY(extra_roles)))`, t.owner).Scan(&allowed); err != nil {
+				return true, err
+			}
+			if !allowed {
+				return true, w.save(ctx, t, "expired", "permission_revoked", "", now)
+			}
+		}
 		if t.Deadline <= now || t.Spec.Expires != 0 && t.Spec.Expires <= now {
 			return true, w.save(ctx, t, "expired", "quote_expired", "", now)
 		}

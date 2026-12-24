@@ -174,12 +174,22 @@ func (n *Node) handle(ctx context.Context, c *quic.Conn) {
 	defer c.CloseWithError(0, "closed")
 	defer func() { n.mu.Lock(); delete(n.open, c); n.mu.Unlock() }()
 	var grant api.Claims
+	var probe api.ProbePermit
+	var permit []byte
 	id, e := protocol.Accept(ctx, c, func(ctx context.Context, token []byte, hash [32]byte) (protocol.Identity, error) {
+		if api.IsProbe(token) {
+			p, err := api.VerifyProbe(token, n.Public, n.Remote.Agent, time.Now())
+			if err != nil || p.Key != hex.EncodeToString(hash[:]) || n.AcceptLine == nil || !n.AcceptLine(p.PolicyID()) || !n.Available() {
+				return protocol.Identity{}, api.Denied
+			}
+			probe, permit = p, token
+			return protocol.Identity{Subject: "diagnostics", Device: p.Key, Line: p.Line, Expires: time.Unix(p.Expires, 0)}, nil
+		}
 		g, e := api.Verify(token, n.Public, n.Remote.Agent, hex.EncodeToString(hash[:]), time.Now())
 		if e != nil {
 			return protocol.Identity{}, e
 		}
-		if n.AcceptLine != nil && !n.AcceptLine(g.Line) {
+		if n.AcceptLine != nil && !n.AcceptLine(g.PolicyID()) {
 			return protocol.Identity{}, api.Denied
 		}
 		if e = n.register(ctx, c, g); e != nil {
@@ -197,6 +207,11 @@ func (n *Node) handle(ctx context.Context, c *quic.Conn) {
 	defer done()
 	onClose := context.AfterFunc(c.Context(), stop)
 	defer onClose()
+	if permit != nil {
+		// Never enter the arbitrary target stream handler for a check.
+		n.diagnose(lifetime, c, probe, permit)
+		return
+	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer func() { stop(); c.CloseWithError(0, "end") }()
@@ -216,7 +231,7 @@ func (n *Node) pipe(ctx context.Context, c *quic.Conn, s *quic.Stream, g api.Cla
 	if e != nil {
 		return
 	}
-	remote, e := n.Dial(ctx, g.Line, network, target)
+	remote, e := n.Dial(ctx, g.PolicyID(), network, target)
 	if e != nil {
 		_, _ = s.Write([]byte{0})
 		return
@@ -243,7 +258,7 @@ func (n *Node) pipe(ctx context.Context, c *quic.Conn, s *quic.Stream, g api.Cla
 		if up == 0 && down == 0 {
 			return
 		}
-		if err := n.Meter.Record(g.ID, up, down); err != nil {
+		if err := n.Meter.record(g.ID, g.Entrance, up, down); err != nil {
 			n.mu.Lock()
 			n.failed = err
 			n.mu.Unlock()

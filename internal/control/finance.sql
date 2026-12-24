@@ -3,6 +3,7 @@ CREATE TABLE IF NOT EXISTS coupon_batches (
  approved_digest text NOT NULL, request_hash text NOT NULL,
  recipients integer NOT NULL CHECK (recipients > 0)
 );
+ALTER TABLE coupon_batches ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS coupon_recipients (
  batch_id text NOT NULL REFERENCES coupon_batches, account_id text NOT NULL REFERENCES accounts,
  coupon_id text NOT NULL UNIQUE REFERENCES coupons, PRIMARY KEY (batch_id,account_id)

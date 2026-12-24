@@ -10,6 +10,15 @@ import (
 )
 
 func move(q *request, tx pgx.Tx, uid, pocket string, change int64, event, ref string) error {
+	return moveWithCarry(q, tx, uid, pocket, change, 0, event, ref)
+}
+
+// carried_balance is the subset of the ordinary balance funded by exchanges,
+// new promotional gift cards or transferred commission. Its later use is not another commissionable sale.
+func moveWithCarry(q *request, tx pgx.Tx, uid, pocket string, change, carried int64, event, ref string) error {
+	if carried != 0 && (pocket != "balance" || carried < min(change, 0) || carried > max(change, 0)) {
+		return bad
+	}
 	if change == 0 {
 		return nil
 	}
@@ -17,7 +26,13 @@ func move(q *request, tx pgx.Tx, uid, pocket string, change int64, event, ref st
 		return bad
 	}
 	var after int64
-	e := tx.QueryRow(q, "UPDATE accounts SET "+pocket+"="+pocket+"+$1 WHERE id=$2 AND "+pocket+"+$1>=0 RETURNING "+pocket, change, uid).Scan(&after)
+	var e error
+	if pocket == "balance" {
+		e = tx.QueryRow(q, `UPDATE accounts SET balance=balance+$1,carried_balance=carried_balance+$3
+ WHERE id=$2 AND carried_balance+$3>=0 AND balance+$1>=carried_balance+$3 RETURNING balance`, change, uid, carried).Scan(&after)
+	} else {
+		e = tx.QueryRow(q, "UPDATE accounts SET commission=commission+$1 WHERE id=$2 AND commission+$1>=0 RETURNING commission", change, uid).Scan(&after)
+	}
 	if errors.Is(e, pgx.ErrNoRows) {
 		return api.Error{Code: "insufficient_balance"}
 	}
@@ -45,10 +60,22 @@ func recordOnce(q *request, tx pgx.Tx, action, key string, value any) (bool, err
 }
 func (s *Server) wallet(q *request) (any, error) {
 	var v api.Wallet
-	e := s.DB.QueryRow(q, `SELECT a.balance,a.commission,a.invite_code,
+	var custom bool
+	e := s.DB.QueryRow(q, `SELECT a.balance,a.commission,CASE WHEN a.promoter_disabled THEN '' ELSE a.invite_code END,
+ (SELECT coalesce(sum(net),0) FROM referral_rewards WHERE payee=a.id AND settled=0),a.commission_debt,a.promoter_disabled,
+ CASE WHEN a.referral_override THEN a.all_orders ELSE r.all_orders END,r.options,a.referral_override,
  (SELECT count(*) FROM accounts c WHERE c.inviter=a.id),
- (SELECT count(*) FROM accounts c WHERE c.inviter=a.id AND EXISTS (SELECT 1 FROM orders o WHERE o.account_id=c.id AND o.status='paid' AND o.quote->>'action'='purchase')),
- a.member_bp,a.referral_bp FROM accounts a WHERE a.id=$1`, q.account).Scan(&v.Balance, &v.Commission, &v.Code, &v.Invited, &v.Valid, &v.MemberBP, &v.ReferralBP)
+ (SELECT count(*) FROM accounts c WHERE c.inviter=a.id AND `+validInvitation+`),
+ a.member_bp,CASE WHEN a.referral_override THEN a.referral_bp ELSE r.bp END FROM accounts a CROSS JOIN referral_policy r WHERE a.id=$1`, q.account).Scan(&v.Balance, &v.Commission, &v.Code, &v.Pending, &v.Debt, &v.Disabled, &v.All, &v.Policy, &custom, &v.Invited, &v.Valid, &v.MemberBP, &v.ReferralBP)
+	if v.Policy != nil {
+		v.Policy.CouponID = 0
+		if custom {
+			v.Policy.Kinds = nil
+		}
+	}
+	if v.Disabled {
+		v.ReferralBP = 0
+	}
 	return v, e
 }
 func (s *Server) ledger(q *request) (any, error) {
@@ -64,40 +91,8 @@ func (s *Server) issueGift(q *request) (any, error) {
 		return nil, bad
 	}
 	v.Code = id()
-	_, e := s.DB.Exec(q, "INSERT INTO gifts(hash,amount,expires) VALUES($1,$2,$3)", api.Hash([]byte(v.Code)), v.Amount, v.Until)
+	_, e := s.DB.Exec(q, "INSERT INTO gifts(hash,amount,expires,suffix,created_by,created_at) VALUES($1,$2,$3,$4,$5,$6)", api.Hash([]byte(v.Code)), v.Amount, v.Until, v.Code[len(v.Code)-4:], q.staff.ID, time.Now().Unix())
 	return v, e
-}
-func (s *Server) redeemGift(q *request) (any, error) {
-	var v api.Code
-	if q.decode(&v) != nil || len(v.Code) != 48 {
-		return nil, bad
-	}
-	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
-		if err := lockAccount(q, tx, q.account); err != nil {
-			return err
-		}
-		hash := api.Hash([]byte(v.Code))
-		var amount int64
-		var owner string
-		err := tx.QueryRow(q, "SELECT amount,COALESCE(owner,'') FROM gifts WHERE hash=$1 AND expires>$2 FOR UPDATE", hash, time.Now().Unix()).Scan(&amount, &owner)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return pricing.Unavailable
-		}
-		if err != nil {
-			return err
-		}
-		if owner == q.account {
-			return nil
-		}
-		if owner != "" {
-			return pricing.Unavailable
-		}
-		if _, err = tx.Exec(q, "UPDATE gifts SET owner=$1 WHERE hash=$2", q.account, hash); err != nil {
-			return err
-		}
-		return move(q, tx, q.account, "balance", amount, "gift", hash)
-	})
-	return api.Result{OK: true}, e
 }
 func (s *Server) transfer(q *request) (any, error) {
 	var v api.Movement
@@ -112,10 +107,17 @@ func (s *Server) transfer(q *request) (any, error) {
 		if done || e != nil {
 			return e
 		}
+		policy, e := referralOptions(q, tx)
+		if e != nil {
+			return e
+		}
+		if policy.NoTransfer {
+			return api.Error{Code: "transfer_disabled"}
+		}
 		if e = move(q, tx, q.account, "commission", -v.Amount, "transfer", v.Key); e != nil {
 			return e
 		}
-		return move(q, tx, q.account, "balance", v.Amount, "transfer", v.Key)
+		return moveWithCarry(q, tx, q.account, "balance", v.Amount, v.Amount, "transfer", v.Key)
 	})
 	return api.Result{OK: true}, e
 }
@@ -132,11 +134,21 @@ func (s *Server) withdraw(q *request) (any, error) {
 		if done || e != nil {
 			return e
 		}
+		policy, e := referralOptions(q, tx)
+		if e != nil {
+			return e
+		}
+		if policy.NoWithdrawal {
+			return api.Error{Code: "withdrawal_disabled"}
+		}
+		if v.Amount < policy.MinWithdrawal {
+			return api.Error{Code: "withdrawal_minimum"}
+		}
 		oid := id()
 		if e = move(q, tx, q.account, "commission", -v.Amount, "withdraw", oid); e != nil {
 			return e
 		}
-		_, e = tx.Exec(q, `INSERT INTO withdrawals VALUES($1,$2,$3,$4,$5,$6,$7,'requested',$8)`, oid, q.account, v.Key, digest(v), v.Amount, v.Method, v.Destination, time.Now().Unix())
+		_, e = tx.Exec(q, `INSERT INTO withdrawals(id,account_id,op_key,request_hash,amount,method,destination,status,created) VALUES($1,$2,$3,$4,$5,$6,$7,'requested',$8)`, oid, q.account, v.Key, digest(v), v.Amount, v.Method, v.Destination, time.Now().Unix())
 		return e
 	})
 	return api.Result{OK: true}, e
@@ -150,7 +162,7 @@ func (s *Server) withdrawalList(q *request) (any, error) {
 }
 func (s *Server) decide(q *request) (any, error) {
 	var d api.Decision
-	if q.decode(&d) != nil {
+	if q.decode(&d) != nil || d.Amount < 1 || len(d.Reason) > 600 || (!d.Approve && strings.TrimSpace(d.Reason) == "") {
 		return nil, bad
 	}
 	state := "declined"
@@ -158,24 +170,46 @@ func (s *Server) decide(q *request) (any, error) {
 		state = "approved"
 	}
 	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
-		var uid, old string
+		var uid, old, reviewer, prior string
 		var amount int64
 		oid := q.r.PathValue("id")
-		if e := tx.QueryRow(q, "SELECT account_id,amount,status FROM withdrawals WHERE id=$1 FOR UPDATE", oid).Scan(&uid, &amount, &old); e != nil {
+		if e := tx.QueryRow(q, "SELECT account_id,amount,status,reviewer,reason FROM withdrawals WHERE id=$1 FOR UPDATE", oid).Scan(&uid, &amount, &old, &reviewer, &prior); e != nil {
+			if errors.Is(e, pgx.ErrNoRows) {
+				return conflict
+			}
 			return e
 		}
-		if old == state {
+		if amount != d.Amount {
+			return conflict
+		}
+		d.Reason = strings.TrimSpace(d.Reason)
+		if old == state && reviewer == q.staff.ID && prior == d.Reason {
 			return nil
 		}
 		if old != "requested" {
 			return conflict
+		}
+		var debt int64
+		if e := tx.QueryRow(q, "SELECT commission_debt FROM accounts WHERE id=$1 FOR UPDATE", uid).Scan(&debt); e != nil {
+			return e
+		}
+		if debt > 0 && d.Approve {
+			return api.Error{Code: "commission_debt"}
 		}
 		if !d.Approve {
 			if e := move(q, tx, uid, "commission", amount, "withdrawal_return", oid); e != nil {
 				return e
 			}
 		}
-		_, e := tx.Exec(q, "UPDATE withdrawals SET status=$2 WHERE id=$1", oid, state)
+		if !d.Approve {
+			if e := offsetDebt(q, tx, uid, "return", oid, time.Now().Unix()); e != nil {
+				return e
+			}
+		}
+		if _, e := tx.Exec(q, "UPDATE withdrawals SET status=$2,decision_at=$3,reviewer=$4,reason=$5 WHERE id=$1", oid, state, time.Now().Unix(), q.staff.ID, d.Reason); e != nil {
+			return e
+		}
+		_, e := tx.Exec(q, "UPDATE audit_events SET target=$2,reason=$3 WHERE id=$1", q.auditID, oid, d.Reason)
 		return e
 	})
 	return api.Result{OK: true}, e

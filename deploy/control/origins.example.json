@@ -1,0 +1,8 @@
+{
+  "website": "https://www.example.invalid",
+  "member": "https://member.example.invalid",
+  "admin": "https://console.example.invalid",
+  "api": "https://api.example.invalid",
+  "agent": "https://agent.example.invalid",
+  "payment": "https://pay.example.invalid"
+}

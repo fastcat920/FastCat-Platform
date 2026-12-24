@@ -47,7 +47,7 @@ func (s *Server) requestChallenge(q *request) (any, error) {
 	if q.decode(&v) != nil || email(v.Email) == "" || len(v.Password) > 72 {
 		return nil, bad
 	}
-	if s.Mailer == nil {
+	if !s.mailEnabled(q, s.DB) {
 		return nil, api.Error{Code: "mail_disabled"}
 	}
 	if !s.throttle(q.r, "verification", 10) {
@@ -175,7 +175,7 @@ func (s *Server) completeChallenge(q *request) (any, error) {
 // Workers claim a timed lease. A retry uses the same key and short code.
 // A stale delivery can never activate a superseded request.
 func (s *Server) DispatchVerification(ctx context.Context) (bool, error) {
-	if s.Mailer == nil {
+	if !s.mailEnabled(ctx, s.DB) {
 		return false, nil
 	}
 	var nonce, uid string
@@ -191,13 +191,35 @@ func (s *Server) DispatchVerification(ctx context.Context) (bool, error) {
 		return false, e
 	}
 	m.Code = s.verificationCode(uid, m.Purpose, m.Recipient, nonce)
-	if err := s.Mailer.Send(ctx, api.Hash([]byte(nonce)), m); err != nil {
+	if err := s.sendMail(ctx, api.Hash([]byte(nonce)), m); err != nil {
 		return true, err
 	}
 	_, e = s.DB.Exec(ctx, "UPDATE identity_challenges SET delivered=true WHERE nonce=$1", nonce)
 	return true, e
 }
 func (s *Server) RunMail(ctx context.Context) {
+	go func() {
+		var next time.Time
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case t := <-ticker.C:
+				if !t.Before(next) {
+					next = t.Add(time.Minute)
+					if err := s.queueReminders(ctx); err != nil && ctx.Err() == nil {
+						log.Printf("mail reminders deferred (%T)", err)
+					}
+					_, _ = s.DB.Exec(ctx, "DELETE FROM member_messages WHERE created<now()-interval '1 day'")
+				}
+				if e := s.dispatchMemberMessage(ctx); e != nil && ctx.Err() == nil {
+					log.Printf("member notification deferred (%T)", e)
+				}
+			}
+		}
+	}()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {

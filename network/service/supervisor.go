@@ -82,6 +82,13 @@ func (s *Supervisor) Reconcile(parent context.Context) (api.Observation, error) 
 			o.Applied = s.last.Revision
 			if h.Port != 0 {
 				st := &api.ServiceStats{}
+				if o.Applied == o.Desired {
+					st.Links = s.current.links
+				}
+				if h.Role == "exit" {
+					st.Diagnostics = 1
+					st.SharedLanding = true
+				}
 				if o.Healthy && h.Role != "outlet" {
 					st.ProbeMS = max(1, time.Since(start).Milliseconds())
 				}
@@ -92,7 +99,11 @@ func (s *Supervisor) Reconcile(parent context.Context) (api.Observation, error) 
 					st.Dropped = c.Dropped
 				}
 				if node := s.current.node; node != nil {
-					st.Active = node.Active()
+					sessions := node.Sessions()
+					st.Sessions = &sessions
+					for _, b := range sessions {
+						st.Active += b.Active
+					}
 				}
 				o.Stats = st
 			}
@@ -124,7 +135,7 @@ func (s *Supervisor) Reconcile(parent context.Context) (api.Observation, error) 
 			return report()
 		}
 	}
-	if _, e = h.policies(spec); e != nil {
+	if _, e = h.policies(nil, spec); e != nil {
 		return report()
 	}
 	old := s.last
@@ -177,6 +188,9 @@ func (s *Supervisor) Reconcile(parent context.Context) (api.Observation, error) 
 	if e != nil {
 		o.Reason = "listen"
 	} else if e = s.check(parent, next); e != nil {
+		if h.Port != 0 && len(next.links) > 0 {
+			o.Stats = &api.ServiceStats{Links: next.links}
+		}
 		o.Reason = "probe"
 		if errors.Is(e, policy.ErrOutlet) {
 			o.Reason = "upstream"

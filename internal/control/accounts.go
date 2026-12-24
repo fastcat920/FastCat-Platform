@@ -38,7 +38,7 @@ func (s *Server) account(q *request) (any, error) {
 		return nil, e
 	}
 	uid := id()
-	_, e = s.DB.Exec(q, "INSERT INTO accounts(id,email,secret,plan_id,expires) VALUES($1,$2,$3,$4,$5)", uid, email(a.Email), hash, a.Plan, a.Expires)
+	_, e = s.DB.Exec(q, "INSERT INTO accounts(id,email,secret,plan_id,expires,registered_at) VALUES($1,$2,$3,$4,$5,extract(epoch FROM now())::bigint)", uid, email(a.Email), hash, a.Plan, a.Expires)
 	return map[string]string{"id": uid}, e
 }
 func (s *Server) agent(q *request) (any, error) {
@@ -62,6 +62,9 @@ func (s *Server) line(q *request) (any, error) {
 		return nil, bad
 	}
 	e = pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		if e := lockPlan(q, tx); e != nil {
+			return e
+		}
 		var scope string
 		if err := tx.QueryRow(q, "SELECT scope FROM agents WHERE id=$1 AND enabled AND NOT EXISTS(SELECT 1 FROM machine_services WHERE agent_id=$1) FOR SHARE", v.Agent).Scan(&scope); err != nil {
 			return err
@@ -159,7 +162,13 @@ func enrollLocked(q *request, tx pgx.Tx, uid string, hash []byte, name string, p
 		if e := tx.QueryRow(q, "SELECT count(*) FROM devices WHERE account_id=$1 AND NOT revoked", uid).Scan(&occupied); e != nil {
 			return e
 		}
-		if occupied >= slots {
+		// A pending downgrade must not gain more devices before payment.
+		var limit int
+		if e := tx.QueryRow(q, `SELECT coalesce(min(p.device_limit),$2::int) FROM orders o JOIN plans p ON p.id=o.quote->>'plan'
+         WHERE o.account_id=$1 AND o.status='pending' AND o.quote->>'action'='purchase' AND o.expires>$3`, uid, slots, time.Now().Unix()).Scan(&limit); e != nil {
+			return e
+		}
+		if occupied >= min(slots, limit) {
 			return api.Error{Code: "device_limit"}
 		}
 		session.Device = id()
@@ -176,6 +185,9 @@ func enrollLocked(q *request, tx pgx.Tx, uid string, hash []byte, name string, p
 			return e
 		}
 	}
+	if _, err = tx.Exec(q, "UPDATE devices SET platform=coalesce(nullif($2,''),platform),last_seen=$3 WHERE id=$1", session.Device, reportedPlatform(q), time.Now().Unix()); err != nil {
+		return err
+	}
 	session.Token = id()
 	session.Expires = time.Now().Add(30 * 24 * time.Hour).Unix()
 	_, err = tx.Exec(q, "INSERT INTO sessions(digest,device_id,expires) VALUES($1,$2,$3)", api.Hash([]byte(session.Token)), session.Device, session.Expires)
@@ -191,11 +203,11 @@ func (s *Server) logout(q *request) (any, error) {
 }
 func (s *Server) profile(q *request) (any, error) {
 	var a api.Account
-	e := s.DB.QueryRow(q, `SELECT a.id,a.email,a.plan_id,a.expires,a.used,p.quota,p.device_limit,a.period,a.reset_at,coalesce(translate(encode(a.avatar,'base64'),chr(10),''),'') FROM accounts a JOIN plans p ON p.id=a.plan_id WHERE a.id=$1`, q.account).Scan(&a.ID, &a.Email, &a.Plan, &a.Expires, &a.Used, &a.Quota, &a.Devices, &a.Period, &a.ResetAt, &a.Avatar)
+	e := s.DB.QueryRow(q, `SELECT a.id,a.email,a.plan_id,a.expires,a.used,(p.quota+a.bonus_bytes),p.device_limit,a.period,a.reset_at,p.name,coalesce(translate(encode(a.avatar,'base64'),chr(10),''),'') FROM accounts a JOIN plans p ON p.id=a.plan_id WHERE a.id=$1`, q.account).Scan(&a.ID, &a.Email, &a.Plan, &a.Expires, &a.Used, &a.Quota, &a.Devices, &a.Period, &a.ResetAt, &a.PlanName, &a.Avatar)
 	return a, e
 }
 func (s *Server) devices(q *request) (any, error) {
-	rows, e := s.DB.Query(q, "SELECT id,name,id=$1 FROM devices WHERE account_id=$2 AND NOT revoked ORDER BY name,id", q.device, q.account)
+	rows, e := s.DB.Query(q, "SELECT id,name,id=$1,platform,last_seen FROM devices WHERE account_id=$2 AND NOT revoked ORDER BY name,id", q.device, q.account)
 	if e != nil {
 		return nil, e
 	}
@@ -225,4 +237,13 @@ func revokeRegistration(q *request, tx pgx.Tx, uid, device string) error {
 	}
 	_, e = tx.Exec(q, "UPDATE sessions SET revoked=true WHERE device_id=$1", device)
 	return e
+}
+
+// Self-reported display information never participates in device identity or access.
+func reportedPlatform(q *request) string {
+	switch v := q.r.Header.Get("X-FCP-Platform"); v {
+	case "android", "ios", "macos", "tvos", "windows", "linux":
+		return v
+	}
+	return ""
 }

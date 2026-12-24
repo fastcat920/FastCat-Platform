@@ -70,8 +70,10 @@ func (c *Connection) acquire(ctx context.Context, failed *link, probe bool) (*li
 			dial, cancel := context.WithTimeout(ctx, c.timeout())
 			c.growing = true
 			c.cancelGrowth = cancel
+			c.workers.Add(1)
 			c.mu.Unlock()
 			extra, _ := cl.probe(dial, primary.Line, roots, "")
+			c.workers.Done()
 			cancel()
 			c.mu.Lock()
 			c.growing = false

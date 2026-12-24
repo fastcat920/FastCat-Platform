@@ -10,9 +10,11 @@ import (
 	"golang.org/x/net/idna"
 	"net"
 	"net/netip"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -38,13 +40,20 @@ type Rule struct {
 	Action   string `json:"action"`
 }
 type compiled struct {
+	geoKey string
+	geo    *geoSet
 	Rule
-	prefix netip.Prefix
+	prefix  netip.Prefix
+	mode    string
+	pattern *regexp.Regexp
+	dns     Resolver
 }
 type Resolver interface {
 	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
 }
 type Engine struct {
+	active   atomic.Pointer[Engine]
+	pending  bool
 	rules    []compiled
 	fallback string
 	resolver Resolver
@@ -81,7 +90,13 @@ func New(c Config, outlets map[string]transit.DialTarget, local []netip.Prefix) 
 		}
 		e.outlets["exit:"+id] = d
 	}
-	valid := func(s string) bool { return s == "deny" || s == "direct" || e.outlets[s] != nil }
+	valid := func(s string) bool {
+		if strings.HasPrefix(s, "proxy:") || strings.HasPrefix(s, "bundle:") {
+			e.pending = true
+			return len(s) > 6
+		}
+		return s == "deny" || s == "direct" || e.outlets[s] != nil
+	}
 	if !valid(c.Default) || len(c.Rules) > 4096 {
 		return nil, ErrPolicy
 	}
@@ -96,6 +111,18 @@ func New(c Config, outlets map[string]transit.DialTarget, local []netip.Prefix) 
 	}
 	seen := map[int]bool{}
 	for _, r := range c.Rules {
+		item := compiled{}
+		if server, ok := strings.CutPrefix(r.Action, "dns:"); ok {
+			if r.Domain == "" || r.Prefix != "" || r.Network != "" || r.From != 0 {
+				return nil, ErrPolicy
+			}
+			d, err := New(Config{Default: "direct", DNS: server}, nil, local)
+			if err != nil || server == "" {
+				return nil, ErrPolicy
+			}
+			item.dns = d.resolver
+			r.Action = "direct"
+		}
 		if r.Priority < 1 || seen[r.Priority] || !valid(r.Action) || r.Network != "" && r.Network != "tcp" && r.Network != "udp" || r.From == 0 && r.To > 0 || r.To != 0 && r.To < r.From {
 			return nil, ErrPolicy
 		}
@@ -105,13 +132,42 @@ func New(c Config, outlets map[string]transit.DialTarget, local []netip.Prefix) 
 		seen[r.Priority] = true
 		var err error
 		if r.Domain != "" {
-			r.Domain, err = domain(r.Domain)
+			if mode, value, ok := strings.Cut(r.Domain, ":"); ok {
+				if value == "" {
+					return nil, ErrPolicy
+				}
+				item.mode = mode
+				switch mode {
+				case "geosite":
+					if !geoName.MatchString(r.Domain) {
+						return nil, ErrPolicy
+					}
+					item.geoKey = r.Domain
+					e.pending = true
+				case "regexp":
+					item.pattern, err = regexp.Compile(value)
+				case "keyword":
+					r.Domain = strings.ToLower(value)
+				case "full":
+					r.Domain, err = domain(value)
+				default:
+					return nil, ErrPolicy
+				}
+			} else {
+				r.Domain, err = domain(r.Domain)
+			}
 			if err != nil {
 				return nil, ErrPolicy
 			}
 		}
-		item := compiled{Rule: r}
-		if r.Prefix != "" {
+		item.Rule = r
+		if strings.HasPrefix(r.Prefix, "geoip:") {
+			if !geoName.MatchString(r.Prefix) || item.geoKey != "" {
+				return nil, ErrPolicy
+			}
+			item.geoKey = r.Prefix
+			e.pending = true
+		} else if r.Prefix != "" {
 			item.prefix, err = netip.ParsePrefix(r.Prefix)
 			if err != nil || item.prefix != item.prefix.Masked() || item.prefix.Addr().Is4In6() {
 				return nil, ErrPolicy
@@ -154,13 +210,35 @@ func (e *Engine) allowed(a netip.Addr) bool {
 	}
 	return true
 }
+func (r compiled) matches(host string) bool {
+	if r.Domain == "" {
+		return true
+	}
+	if host == "" {
+		return false
+	}
+	switch r.mode {
+	case "geosite":
+		return r.geo != nil && r.geo.domain(host)
+	case "regexp":
+		return r.pattern.MatchString(host)
+	case "keyword":
+		return strings.Contains(host, r.Domain)
+	case "full":
+		return host == r.Domain
+	}
+	return host == r.Domain || strings.HasSuffix(host, "."+r.Domain)
+}
 func (e *Engine) decision(network, host string, ip netip.Addr, port uint16) Decision {
 	d := Decision{Action: e.fallback, Address: netip.AddrPortFrom(ip, port).String()}
 	for _, r := range e.rules {
 		if r.Network != "" && r.Network != network || r.From != 0 && (port < r.From || port > r.To) {
 			continue
 		}
-		if r.Domain != "" && host != r.Domain && !strings.HasSuffix(host, "."+r.Domain) {
+		if r.dns != nil || !r.matches(host) {
+			continue
+		}
+		if r.geo != nil && r.Prefix != "" && !r.geo.ip(ip) {
 			continue
 		}
 		if r.prefix.IsValid() && !r.prefix.Contains(ip) {
@@ -173,6 +251,12 @@ func (e *Engine) decision(network, host string, ip netip.Addr, port uint16) Deci
 	return d
 }
 func (e *Engine) Resolve(ctx context.Context, network, target string) ([]Decision, error) {
+	if x := e.active.Load(); x != nil {
+		return x.Resolve(ctx, network, target)
+	}
+	if e.pending {
+		return nil, ErrOutlet
+	}
 	h, p, err := net.SplitHostPort(target)
 	v, pe := strconv.ParseUint(p, 10, 16)
 	if err != nil || h == "" || pe != nil || v == 0 || network != "tcp" && network != "udp" {
@@ -190,7 +274,14 @@ func (e *Engine) Resolve(ctx context.Context, network, target string) ([]Decisio
 		h = normalized
 		timeout, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
-		ips, err = e.resolver.LookupNetIP(timeout, "ip", h+".")
+		resolver := e.resolver
+		for _, r := range e.rules {
+			if r.dns != nil && r.matches(h) {
+				resolver = r.dns
+				break
+			}
+		}
+		ips, err = resolver.LookupNetIP(timeout, "ip", h+".")
 		if err != nil || len(ips) == 0 {
 			return nil, ErrDNS
 		}
@@ -212,10 +303,33 @@ func (e *Engine) Resolve(ctx context.Context, network, target string) ([]Decisio
 	return out, nil
 }
 
+type traceKey struct{}
+
+// TraceEgress observes the real dial decision for a single request. Never run
+// a second DNS lookup for diagnostics or export the resolved address. The
+// transport may finish a dial concurrently with a request timeout.
+func TraceEgress(ctx context.Context) (context.Context, func() string) {
+	var route atomic.Value
+	return context.WithValue(ctx, traceKey{}, &route), func() string {
+		action, _ := route.Load().(string)
+		return action
+	}
+}
+
 func (e *Engine) Dial(ctx context.Context, line, network, target string) (net.Conn, error) {
+	if x := e.active.Load(); x != nil {
+		return x.Dial(ctx, line, network, target)
+	}
+	if e.pending {
+		return nil, ErrOutlet
+	}
 	list, err := e.Resolve(ctx, network, target)
 	if err != nil {
 		return nil, err
+	}
+	// Retries below are confined to this action.
+	if trace, ok := ctx.Value(traceKey{}).(*atomic.Value); ok {
+		trace.Store(list[0].Action)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()

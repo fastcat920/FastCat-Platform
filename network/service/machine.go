@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fastcat.local/platform/api"
@@ -29,9 +30,11 @@ type Machine struct {
 	replay         time.Time
 }
 type child struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-	slot   api.ServiceSlot
+	cancel    context.CancelFunc
+	done      chan struct{}
+	slot      api.ServiceSlot
+	version   int
+	listening atomic.Bool
 }
 
 func (m *Machine) Close() {
@@ -60,6 +63,16 @@ func (m *Machine) Sync(ctx context.Context) error {
 		return ErrConfig
 	}
 	info := m.sampler.Sample()
+	info.ForwardStatus = map[string]int{}
+	for id, c := range m.children {
+		if c.version > 0 {
+			v := c.version
+			if !c.listening.Load() {
+				v = -v
+			}
+			info.ForwardStatus[id] = v
+		}
+	}
 	info.Receipt = m.receipt()
 	var state api.MachineLease
 	if e := h.Remote.Do(ctx, "POST", "/v1/agent/heartbeat", info, &state); e != nil {
@@ -90,11 +103,36 @@ func (m *Machine) Sync(ctx context.Context) error {
 			want[slot.ID] = slot
 		}
 	}
+	rules := map[string]api.ForwardRule{}
+	for _, r := range state.Forwards {
+		if !state.Enabled || !r.Enabled || !serviceName.MatchString(r.ID) || want[r.ID].ID != "" || r.Port < 1024 || r.Port > 65535 || r.Protocol != "tcp" && r.Protocol != "udp" {
+			continue
+		}
+		conflict := false
+		for _, slot := range want {
+			if slot.Transport == r.Protocol && slot.Port == r.Port {
+				conflict = true
+				break
+			}
+		}
+		if conflict {
+			continue
+		}
+		rules[r.ID] = r
+		want[r.ID] = api.ServiceSlot{ID: r.ID, Role: "forward", Transport: r.Protocol, Port: r.Port}
+	}
 	if err := writeListeners(h.StateDir, want); err != nil {
 		return err
 	}
 	if m.children == nil {
 		m.children = map[string]*child{}
+	}
+	for id, r := range rules {
+		if c := m.children[id]; c != nil && c.version != r.Version {
+			c.cancel()
+			<-c.done
+			delete(m.children, id)
+		}
 	}
 	m.stop(want)
 	for id, slot := range want {
@@ -109,9 +147,16 @@ func (m *Machine) Sync(ctx context.Context) error {
 		}
 		session, cancel := context.WithCancel(ctx)
 		c := &child{cancel: cancel, done: make(chan struct{}), slot: slot}
+		rule := rules[id]
+		c.version = rule.Version
 		m.children[id] = c
 		go func() {
 			defer close(c.done)
+			if slot.Role == "forward" {
+				defer c.listening.Store(false)
+				serveForward(session, rule, &c.listening)
+				return
+			}
 			if e := m.runService(session, slot); e != nil && session.Err() == nil {
 				log.Printf("service %s sync failed (%T)", slot.ID, e)
 			}

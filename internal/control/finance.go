@@ -20,7 +20,7 @@ func (s *Server) refund(q *request) (any, error) {
 		var total, balance, already int64
 		var kind string
 		// Same locking order as checkout, including simultaneous partial refunds.
-		if e := tx.QueryRow(q, `SELECT a.id,a.balance FROM accounts a JOIN orders o ON o.account_id=a.id
+		if e := tx.QueryRow(q, `SELECT a.id,a.balance-a.carried_balance FROM accounts a JOIN orders o ON o.account_id=a.id
    WHERE o.id=$1 AND o.status='paid' AND o.payment_ref=$2 FOR UPDATE OF a`, r.Order, r.Payment).Scan(&q.account, &balance); e != nil {
 			return e
 		}
@@ -41,6 +41,20 @@ func (s *Server) refund(q *request) (any, error) {
 		if r.Amount > total-already {
 			return conflict
 		}
+		// An unpaid exchange can no longer rely on the refunded source.
+		// Release its holds as one transaction before accepting a new quote.
+		if kind == "purchase" {
+			var held string
+			err := tx.QueryRow(q, "SELECT reserved_by FROM order_periods WHERE order_id=$1 AND reserved_by IS NOT NULL LIMIT 1", r.Order).Scan(&held)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if held != "" {
+				if err = releaseOrder(q, tx, held, "cancelled", now); err != nil {
+					return err
+				}
+			}
+		}
 		// An authenticated refund already happened outside the platform. Never
 		// destroy an intervening renewal or create a negative pocket on its behalf.
 		state := "review"
@@ -51,12 +65,18 @@ func (s *Server) refund(q *request) (any, error) {
 			state = "debited"
 		}
 		_, e = tx.Exec(q, "INSERT INTO refunds(reference,order_id,amount,created,state) VALUES($1,$2,$3,$4,$5)", r.Reference, r.Order, r.Amount, now, state)
+		if e == nil && kind == "purchase" {
+			return adjustReferral(q, tx, r.Order, r.Reference, already+r.Amount, now)
+		}
 		return e
 	})
 	return api.Result{OK: true}, err
 }
 func (s *Server) refundQueue(q *request) (any, error) {
-	rows, e := s.DB.Query(q, `SELECT r.reference,r.order_id,o.quote->>'action',r.amount,r.created,r.state FROM refunds r JOIN orders o ON o.id=r.order_id
+	rows, e := s.DB.Query(q, `SELECT (SELECT sum(so.amount) FROM refunds so WHERE so.order_id=r.order_id),coalesce(r.reason,''),r.reference,r.order_id,o.quote->>'action',r.amount,r.created,r.state,coalesce(o.order_no,o.id),
+ coalesce((SELECT coalesce(target.order_no,target.id) FROM order_periods t JOIN orders target ON target.id=t.consumed_by
+ WHERE t.order_id=r.order_id AND coalesce((target.quote->>'credit')::bigint,0)+coalesce((target.quote->>'returned')::bigint,0)>0 LIMIT 1),'')
+ FROM refunds r JOIN orders o ON o.id=r.order_id
  ORDER BY CASE WHEN r.state='review' THEN r.created END ASC NULLS LAST,r.created DESC,r.reference LIMIT 200`)
 	if e != nil {
 		return nil, e
@@ -116,9 +136,12 @@ func (s *Server) resolveRefund(q *request) (any, error) {
 
 // Compare only real cash movements. Internal wallet orders, promotional
 // savings and pre-migration receipts with no provider ID are not cash entries.
+const statementChannel = `$3='' OR $3=CASE WHEN starts_with(o.payment_ref,'internal-manual-') THEN '@manual'
+ ELSE coalesce((SELECT c.channel FROM epay_orders e JOIN epay_settings c ON c.revision=e.revision WHERE e.order_id=o.id),'@external') END`
+
 func (s *Server) reconcile(q *request) (any, error) {
 	var in api.CashStatement
-	if q.decode(&in) != nil || in.From < 0 || in.Until <= in.From || in.Until > 253402300799 || in.Until-in.From > 31*86400 || in.Currency != "CNY" || in.Entries == nil || len(in.Entries) > 10000 {
+	if q.decode(&in) != nil || len(in.Channel) > 128 || in.From < 0 || in.Until <= in.From || in.Until > 253402300799 || in.Until-in.From > 31*86400 || in.Currency != "CNY" || in.Entries == nil || len(in.Entries) > 10000 {
 		return nil, bad
 	}
 	r := api.Reconciliation{Items: []api.Variance{}}
@@ -142,24 +165,37 @@ func (s *Server) reconcile(q *request) (any, error) {
 		}
 	}
 	err := pgx.BeginTxFunc(q, s.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		cursor, e := tx.Query(q, `SELECT 'payment' AS kind,payment_ref AS ref,id AS oid,(quote->>'payable')::bigint FROM orders
-   WHERE status='paid' AND payment_ref IS NOT NULL AND paid>=$1 AND paid<$2 AND (quote->>'payable')::bigint>0
-   UNION ALL SELECT 'refund',reference,order_id,amount FROM refunds WHERE created>=$1 AND created<$2 ORDER BY 1,2 LIMIT 10001`, in.From, in.Until)
+		cursor, e := tx.Query(q, `SELECT 'payment' AS kind,payment_ref AS ref,id AS oid,(quote->>'payable')::bigint,coalesce(order_no,id) FROM orders o
+   WHERE status='paid' AND payment_ref IS NOT NULL AND paid>=$1 AND paid<$2 AND (quote->>'payable')::bigint>0 AND (`+statementChannel+`)
+   UNION ALL SELECT 'refund',r.reference,r.order_id,r.amount,coalesce(o.order_no,o.id) FROM refunds r JOIN orders o ON o.id=r.order_id WHERE r.created>=$1 AND r.created<$2 AND (`+statementChannel+`) ORDER BY 1,2 LIMIT 10001`, in.From, in.Until, in.Channel)
 		if e != nil {
 			return e
 		}
-		items, e := pgx.CollectRows(cursor, pgx.RowToStructByPos[api.CashRow])
+		type entry struct {
+			api.CashRow
+			number string
+		}
+		items, e := pgx.CollectRows(cursor, func(row pgx.CollectableRow) (entry, error) {
+			var x entry
+			e := row.Scan(&x.Kind, &x.Reference, &x.Order, &x.Amount, &x.number)
+			return x, e
+		})
 		if e != nil {
 			return e
 		}
 		if len(items) > 10000 {
 			return api.Error{Code: "statement_too_large"}
 		}
-		for _, x := range items {
+		for _, local := range items {
+			x := local.CashRow
+			x.Order = local.number
 			if x.Kind == "refund" {
 				r.Refunds += x.Amount
 			} else {
 				r.Payments += x.Amount
+				if strings.HasPrefix(x.Reference, "internal-manual-") {
+					r.Manual += x.Amount
+				}
 			}
 			key := x.Kind + "/" + x.Reference
 			remote, ok := rows[key]
@@ -167,7 +203,7 @@ func (s *Server) reconcile(q *request) (any, error) {
 			switch {
 			case !ok:
 				diff(x, "merchant_missing", x.Amount, 0)
-			case remote.Order != x.Order:
+			case remote.Order != x.Order && remote.Order != local.Order:
 				diff(x, "order", x.Amount, remote.Amount)
 			case remote.Amount != x.Amount:
 				diff(x, "amount", x.Amount, remote.Amount)

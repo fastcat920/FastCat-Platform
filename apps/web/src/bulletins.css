@@ -1,0 +1,109 @@
+.bulletinStrip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--primary);
+  min-width: 0;
+}
+.bulletinStrip.urgent,
+.bulletinLevel.urgent {
+  color: light-dark(#b42318, #ffaaa3);
+  background: light-dark(#fff1ef, #49212a);
+}
+.bulletinStrip button,
+.bulletinRows button {
+  border: none;
+  background: none;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 10px;
+  min-width: 0;
+}
+.bulletinStrip button {
+  color: inherit;
+}
+.bulletinStrip button:first-child {
+  flex: 1;
+}
+.bulletinStrip button:first-child:hover {
+  background: transparent;
+  text-decoration: underline;
+}
+.bulletinStrip strong,
+.bulletinRows strong {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.bulletinStrip svg,
+.bulletinRows svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+.bulletinRows button {
+  border-radius: 0;
+  width: 100%;
+  padding: 16px 4px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 400;
+}
+.bulletinRows small,
+.bulletinDetail small {
+  color: var(--quiet);
+  font-size: 13px;
+}
+.bulletinRows svg,
+.bulletinRows button:hover {
+  color: var(--primary);
+}
+.bulletinLevel {
+  display: inline-block;
+  line-height: 1.8;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--primary);
+  padding-inline: 7px;
+  background: var(--bg2);
+}
+.bulletinDot {
+  display: inline-block;
+  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  background: var(--primary);
+  vertical-align: middle;
+  margin-right: 8px;
+}
+.bulletinDetail {
+  overflow-wrap: anywhere;
+  line-height: 1.75;
+  padding-block: 16px;
+}
+.bulletinDetail h2 {
+  font-size: 22px;
+  line-height: 1.4;
+  margin-block: 12px;
+}
+.bulletinDetail .reading {
+  margin-block: 18px;
+}
+@media (max-width: 620px) {
+  .bulletinStrip button span,
+  .bulletinRows small {
+    display: none;
+  }
+  .bulletinStrip button {
+    padding-inline: 3px;
+  }
+  .bulletinRows strong {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -25,7 +24,7 @@ CREATE TABLE IF NOT EXISTS release_history(
 CREATE TABLE IF NOT EXISTS release_builds(
  deployment text NOT NULL, platform text NOT NULL, build bigint NOT NULL, stamp text NOT NULL,
  PRIMARY KEY(deployment,platform,build)
-);`
+);` + downloadSchema + releaseAnalyticsSchema
 
 // ConfigurePublic pins the same public key as the native apps. The control
 // service does not generate or store a release signing key.
@@ -49,6 +48,10 @@ func (s *Server) ConfigurePublic(b remote.Bootstrap) error {
 }
 
 func (s *Server) publicationRoutes(m *http.ServeMux) {
+	s.releaseRoutes(m)
+	s.downloadWake = make(chan struct{}, 1)
+	m.HandleFunc("GET /v1/public/downloads", s.wrap(s.publicDownloads, "public"))
+	m.HandleFunc("GET /v1/admin/releases/downloads", s.wrap(s.downloadStatus, "admin"))
 	m.HandleFunc("GET /v1/admin/releases", s.wrap(s.registry, "admin"))
 	m.HandleFunc("POST /v1/admin/releases/preview", s.wrap(s.previewPublication, "admin"))
 	m.HandleFunc("POST /v1/admin/releases", s.wrap(s.commitPublication, "admin"))
@@ -148,6 +151,7 @@ func (s *Server) publication(q *request, commit bool) (any, error) {
 	if e != nil {
 		return nil, api.Error{Code: "untrusted_publication"}
 	}
+	changed := false
 	next := review(d)
 	if commit && in.Digest != next.Digest {
 		return nil, conflict
@@ -174,8 +178,7 @@ func (s *Server) publication(q *request, commit bool) (any, error) {
 			return conflict
 		}
 		for _, r := range d.Releases {
-			data, _ := json.Marshal([]any{r.Version, r.Artifacts})
-			stamp := api.Hash(data)
+			stamp := fileStamp(r)
 			var latest int64
 			var old string
 			e = tx.QueryRow(q, "SELECT build,stamp FROM release_builds WHERE deployment=$1 AND platform=$2 ORDER BY build DESC LIMIT 1", d.Deployment, r.Platform).Scan(&latest, &old)
@@ -198,8 +201,40 @@ func (s *Server) publication(q *request, commit bool) (any, error) {
 		if _, e = tx.Exec(q, "INSERT INTO release_history(deployment,revision,digest,raw,actor,summary) VALUES($1,$2,$3,$4,$5,$6)", d.Deployment, d.Revision, next.Digest, raw, q.staff.ID, next); e != nil {
 			return e
 		}
+		// Withdrawing a platform also withdraws previous web approvals. Reducing
+		// the rollout for the same build may expose only an older full build.
+		keep := []string{}
+		for _, r := range d.Releases {
+			keep = append(keep, r.Platform)
+			// Keep the newest signed full release as proof of a verified
+			// immutable build. Do not refresh its check time or a failed job.
+			if r.Rollout == 10000 {
+				if _, e = tx.Exec(q, "UPDATE release_checks SET revision=$4 WHERE deployment=$1 AND platform=$2 AND build=$3 AND status='ok'", d.Deployment, r.Platform, r.Build, d.Revision); e != nil {
+					return e
+				}
+			} else {
+				if _, e = tx.Exec(q, "DELETE FROM release_checks WHERE deployment=$1 AND platform=$2 AND build=$3", d.Deployment, r.Platform, r.Build); e != nil {
+					return e
+				}
+			}
+		}
+		if _, e = tx.Exec(q, "DELETE FROM release_checks WHERE deployment=$1 AND NOT(platform=ANY($2::text[]))", d.Deployment, keep); e != nil {
+			return e
+		}
+		// An older in-flight candidate must not become a new fallback
+		// after a different revision has already been published.
+		if _, e = tx.Exec(q, "UPDATE release_checks SET worker='', lease=0 WHERE deployment=$1 AND worker<>''", d.Deployment); e != nil {
+			return e
+		}
+		changed = true
 		_, e = tx.Exec(q, "INSERT INTO notices(id,topic,ref,audience,created) VALUES($1,'publication',$2,'publisher',$3)", id(), next.Digest, next.Published)
 		return e
 	})
+	if changed && e == nil {
+		select {
+		case s.downloadWake <- struct{}{}:
+		default:
+		}
+	}
 	return next, e
 }

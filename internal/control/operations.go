@@ -78,6 +78,44 @@ func (s *Server) observe(q *request) (any, error) {
 	if o.Stats != nil && (o.Stats.Active < 0 || o.Stats.Active > 1000000 || o.Stats.ProbeMS < 0 || o.Stats.ProbeMS > 120000) {
 		return nil, bad
 	}
+	if st := o.Stats; st != nil {
+		if st.Diagnostics < 0 || st.Diagnostics > 1 || len(st.Links) > 8 {
+			return nil, bad
+		}
+		if st.Sessions != nil {
+			sessions := *st.Sessions
+			// During a rolling change the exit may still be draining
+			// sessions from several older sets of up to eight entrances.
+			if len(sessions) > 512 {
+				return nil, bad
+			}
+			var total int64
+			seen := map[string]bool{}
+			for _, s := range sessions {
+				key := s.Line + "\x00" + s.ID
+				if (s.Line != "" && !shortName.MatchString(s.Line)) || (s.ID != "" && !shortName.MatchString(s.ID)) || seen[key] || s.Active < 1 || s.Active > 512 || s.RTT < 0 || s.RTT > 120000 {
+					return nil, bad
+				}
+				seen[key] = true
+				total += s.Active
+			}
+			if total != st.Active || total > 512 {
+				return nil, bad
+			}
+		}
+		peers := map[string]bool{}
+		for _, l := range st.Links {
+			if l.Peer == "" || len(l.Peer) > 253 || peers[l.Peer] || l.MS < 1 || l.MS > 120000 {
+				return nil, bad
+			}
+			peers[l.Peer] = true
+			switch l.State {
+			case "ok", "dns", "timeout", "unreachable", "certificate", "address":
+			default:
+				return nil, bad
+			}
+		}
+	}
 	switch o.Reason {
 	case "ok", "config", "listen", "identity", "upstream", "probe", "rollback", "offline", "state", "meter":
 	default:

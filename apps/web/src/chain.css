@@ -1,0 +1,210 @@
+.adminShell .createList button {
+  gap: 13px;
+  text-align: left;
+  white-space: normal;
+}
+.createList button svg {
+  color: var(--primary);
+  flex: none;
+}
+.createList small {
+  color: var(--quiet);
+  display: block;
+  font-size: 12px;
+  margin-top: 3px;
+}
+.chainGraph,
+.chainSegment,
+.chainLink {
+  display: inline-flex;
+  align-items: center;
+}
+.chainGraph {
+  max-width: 100%;
+  flex-wrap: wrap;
+  gap: 5px 0;
+  text-align: left;
+  vertical-align: middle;
+}
+.chainSegment {
+  flex: none;
+}
+.chainLink {
+  flex-direction: column;
+  font-size: 11px;
+  color: var(--quiet);
+  gap: 1px;
+  min-width: 36px;
+}
+.chainLink svg {
+  width: 15px;
+  height: 15px;
+}
+.chainHost {
+  --accent: var(--primary);
+  display: grid;
+  gap: 1px;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 33%, var(--surface));
+}
+.chainHost strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 12ch;
+}
+.chainHost[data-role='tunnel'] {
+  --accent: var(--ok);
+}
+.chainHost[data-role='exit'] {
+  --accent: var(--warn);
+}
+.chainHost[data-role='outlet'] {
+  --accent: var(--quiet);
+}
+.adminShell .recordGrid table[aria-label='节点列表'] td[data-title='节点'] {
+  width: 15%;
+  min-width: 128px;
+}
+.adminShell .recordGrid .chainName {
+  padding: 0;
+  text-align: left;
+}
+.adminShell .recordGrid .chainView {
+  padding: 0;
+  background: transparent;
+  border: none;
+  max-width: 100%;
+  justify-content: flex-start;
+}
+.chainView:hover strong {
+  text-decoration: underline;
+}
+.recordGrid td[data-title='链路拓扑'] {
+  min-width: 310px;
+  width: 42%;
+}
+.recordGrid td[data-title='链路拓扑'] .chainGraph {
+  flex-wrap: nowrap;
+}
+.recordGrid td[data-title='状态'] small {
+  white-space: nowrap;
+}
+.adminShell dialog.sidePanel:has(.routeEditor) {
+  width: min(696px, 100vw);
+  max-width: 100vw;
+}
+.sidePanel:has(.routeEditor) .modal > header h2 {
+  flex: 1;
+  font-size: 18px;
+}
+.sidePanel:has(.routeEditor) .modal > header > .icon {
+  margin: 0;
+}
+.adminShell .chainActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.adminShell .chainActions button {
+  white-space: nowrap;
+  font-size: 14px;
+  padding-inline: 11px;
+}
+.adminShell .routeEditor .routeStepTitle {
+  margin: 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+@media (max-width: 560px) {
+  .sidePanel:has(.routeEditor) .modal > header {
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .sidePanel:has(.routeEditor) .modal > header h2 {
+    font-size: 16px;
+  }
+  .adminShell .chainActions button {
+    padding-inline: 7px;
+    font-size: 13px;
+  }
+}
+
+.recordGrid .chainID {
+  max-width: 20ch;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.recordGrid table[aria-label='节点列表'] td[data-title='路由'] {
+  min-width: 76px;
+}
+
+.chainRelay {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.chainRelay + .chainRelay {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.chainRelayOrder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chainRelayOrder strong {
+  margin-right: auto;
+}
+.adminShell .chainRelayOrder button {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 6px;
+}
+.chainAddHop {
+  justify-self: start;
+}
+
+.chainDomain {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.adminShell :is(.recordGrid, .noticeChoice) .nodeToggle {
+  appearance: none;
+  width: 34px;
+  min-width: 34px;
+  height: 20px;
+  border-radius: 12px;
+  border: 0;
+  padding: 3px;
+  background: var(--quiet);
+  cursor: pointer;
+}
+.nodeToggle::before {
+  content: '';
+  display: block;
+  width: 14px;
+  height: 14px;
+  background: white;
+  border-radius: 50%;
+}
+.adminShell :is(.recordGrid, .noticeChoice) .nodeToggle:checked {
+  background: #2563eb;
+}
+.nodeToggle:checked::before {
+  transform: translateX(14px);
+}
+.nodeToggle:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

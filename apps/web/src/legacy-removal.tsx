@@ -112,7 +112,7 @@ function RemovalReview({ target, close, pick }: Props & { pick: (id: string) => 
             {!!v.peers.length && (
               <p>还有实例在使用该服务，请先调整它们的配置。涉及 {v.peers.join('、')}。</p>
             )}
-            {v.cloud && <p>请先到「云资源」解除与该实例的关联。云服务器会保留。</p>}
+            {v.cloud && <p>请先在服务器详情中解除云主机关联。云服务器会保留。</p>}
             {!line && allowed && (
               <p>
                 请确认流量已全部上报。删除后旧凭证立即失效，历史账单保留。服务器上的程序需手动卸载，云服务器不受影响。

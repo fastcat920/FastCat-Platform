@@ -41,6 +41,15 @@ SELECT json_build_object('accounts',(SELECT count(*) FROM accounts),
  'orders',(SELECT count(*) FROM orders),'ledger',(SELECT count(*) FROM money_ledger),
  'releases',(SELECT count(*) FROM release_history),'batches',(SELECT count(*) FROM usage_batches),
  'tickets',(SELECT count(*) FROM support_tickets),'jobs',(SELECT count(*) FROM resource_jobs),
- 'audit',(SELECT count(*) FROM audit_events));
+ 'audit',(SELECT count(*) FROM audit_events),
+ 'plan_lines',(SELECT count(*) FROM plan_lines),
+ 'lines',(SELECT count(*) FROM lines),
+ 'assets',(SELECT count(*) FROM resource_jobs),
+ 'devices',(SELECT count(*) FROM devices),
+ 'balance_cents',(SELECT coalesce(sum(balance),0) FROM accounts),
+ 'commission_cents',(SELECT coalesce(sum(commission),0) FROM accounts),
+ 'traffic_bytes',(SELECT coalesce(sum(up+down),0) FROM usage_batches));
 COMMIT;
 SQL
+# Use the identical query used when exporting the source snapshot.
+{ printf 'BEGIN READ ONLY;\n%s\nCOMMIT;\n' "$FCP_INVENTORY_SQL"; } | psql -XqtA -v ON_ERROR_STOP=1

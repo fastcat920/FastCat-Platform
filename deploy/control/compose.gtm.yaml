@@ -1,0 +1,8 @@
+# Optional DNS origin behind an operator-managed UDP + TCP DNS listener.
+services:
+  api:
+    environment:
+      FCP_GTM_LISTEN: "0.0.0.0:5353"
+    ports:
+      - "127.0.0.1:${FCP_GTM_PORT:?}:5353/udp"
+      - "127.0.0.1:${FCP_GTM_PORT:?}:5353/tcp"

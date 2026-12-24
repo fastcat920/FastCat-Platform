@@ -1,0 +1,226 @@
+.adminShell .recordGrid .annLink {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--primary);
+  text-align: left;
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.annEdit {
+  min-width: 0;
+}
+.annEdit textarea {
+  resize: vertical;
+  line-height: 1.65;
+  min-height: 116px;
+}
+.annEdit .annKinds {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.annKinds button {
+  padding: 10px 4px;
+  min-width: 0;
+  gap: 6px;
+}
+.annKinds button[aria-pressed='true'] {
+  border-color: var(--primary);
+  background: var(--bg2);
+  color: var(--primary);
+}
+.annType {
+  background: var(--bg2);
+  color: var(--quiet);
+  padding: 4px 9px;
+  border-radius: 6px;
+  display: inline-flex;
+  white-space: nowrap;
+}
+.annType.important {
+  color: var(--primary);
+}
+.annType.urgent {
+  color: light-dark(#b42318, #ffaaa3);
+  background: light-dark(#ffecea, #49212a);
+}
+.annType.marketing {
+  color: light-dark(#137258, #75e8bb);
+  background: light-dark(#e0f8ef, #173a38);
+}
+.annSummary,
+.annStamp small,
+.annAdvanced small {
+  color: var(--quiet);
+  font-size: 13px;
+  line-height: 1.65;
+  display: block;
+}
+.annSummary span {
+  color: var(--primary);
+}
+.annAdvanced {
+  border-block: 1px solid var(--border);
+  padding: 0;
+}
+.annAdvanced > summary {
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 0;
+}
+.annAdvanced[open] > summary svg {
+  transform: rotate(180deg);
+}
+.annAdvanced > .stack {
+  padding-bottom: 15px;
+}
+.annEdit .annChoices,
+.annEdit .annFooter {
+  display: flex;
+  gap: 10px 18px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.annEdit .annChoices label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-direction: row;
+  margin: 4px 0;
+}
+.annEdit .annChoices input[type='checkbox']:not(.nodeToggle) {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+}
+.annEdit .annFooter {
+  justify-content: flex-end;
+  gap: 8px;
+}
+.annEdit .annFooter > :first-child {
+  margin-right: auto;
+}
+.annEdit [role='alert'] {
+  color: light-dark(#b42318, #ffaaa3);
+}
+@media (max-width: 520px) {
+  .annEdit .annKinds {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .annEdit .annFooter button {
+    padding-inline: 9px;
+  }
+  .annEdit input {
+    min-width: 0;
+  }
+}
+
+.annDeliveryHint {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.annSubscription {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.annSubscription input {
+  width: auto;
+}
+
+.annTargets,
+.annPickBody {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.annPick {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.annAdvanced .annPick summary {
+  display: flex;
+  align-items: center;
+  padding: 11px 13px;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+}
+.annPick summary span {
+  margin-left: auto;
+  color: var(--quiet);
+  font-size: 13px;
+}
+.annPickBody {
+  padding: 0 12px 12px;
+}
+.annEdit .annTargetList {
+  display: grid;
+  gap: 4px;
+  max-height: 216px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.annEdit .annTargetList label {
+  justify-content: flex-start;
+  padding: 4px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.annTargetList input {
+  flex: none;
+}
+.annRange {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.annRange label,
+.annRange input {
+  min-width: 0;
+  width: 100%;
+}
+.annEstimate {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+.annEstimate > div {
+  flex: 1 1 220px;
+  line-height: 1.6;
+}
+.annEstimate > div small {
+  display: block;
+}
+.annDeliveryHint {
+  margin-top: -6px;
+}
+
+.annAdvanced .annTargets .annPick {
+  background: var(--card);
+  padding: 0;
+  margin: 0;
+}
+.annPick[open] > summary svg {
+  transform: rotate(180deg);
+}
+.annAdvanced .annTargets {
+  padding: 0;
+  margin: 0;
+  gap: 9px;
+}
+.annTargets .annPick .annPickBody {
+  gap: 9px;
+}

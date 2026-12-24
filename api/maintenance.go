@@ -6,6 +6,7 @@ type MaintenanceInput struct {
 	Machines []string `json:"machines"`
 }
 type MaintenanceTarget struct {
+	Address  string   `json:"address,omitempty"`
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
 	Version  int64    `json:"version"`

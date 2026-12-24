@@ -81,6 +81,16 @@ func (s *Server) operateChat(q *request, op string) (any, error) {
 	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		now := time.Now().Unix()
 		if op == "claim" {
+			// Use the same lock order as role changes. A stale claim cannot
+			// put a conversation back on an employee who just lost access.
+			var allowed bool
+			if e := tx.QueryRow(q, `SELECT enabled AND (role IN ('manager','support') OR 'support'=ANY(extra_roles))
+                  FROM staff WHERE id=$1 FOR SHARE`, q.staff.ID).Scan(&allowed); e != nil {
+				return e
+			}
+			if !allowed {
+				return forbidden
+			}
 			tag, e := tx.Exec(q, `UPDATE support_threads SET assigned=$1 WHERE id=$2 AND NOT closed AND latest>0
       AND (assigned IS NULL OR assigned=$1) AND (account_id IS NOT NULL OR guest_until>$3)
       AND EXISTS (SELECT 1 FROM staff WHERE id=$1 AND enabled)`, q.staff.ID, thread, now)
@@ -95,9 +105,6 @@ func (s *Server) operateChat(q *request, op string) (any, error) {
 		t, e := threadFor(q, tx, thread)
 		if e != nil {
 			return e
-		}
-		if op == "close" && t.Ticket != "" {
-			return conflict
 		}
 		if op == "release" || op == "close" {
 			if _, e = tx.Exec(q, "DELETE FROM support_permissions WHERE thread_id=$1", thread); e != nil {
@@ -124,9 +131,9 @@ func (s *Server) operateChat(q *request, op string) (any, error) {
 		switch op {
 		case "diagnose":
 			var r api.ServiceReport
-			e = tx.QueryRow(q, `SELECT p.name,a.expires,p.quota,a.used,(SELECT count(*) FROM devices WHERE account_id=a.id AND NOT revoked),
-    p.device_limit,(SELECT count(*) FROM plan_lines WHERE plan_id=p.id),
-    (SELECT count(*) FROM plan_lines u JOIN available_lines l ON l.id=u.line_id WHERE u.plan_id=p.id),
+			e = tx.QueryRow(q, `SELECT p.name,a.expires,(p.quota+a.bonus_bytes),a.used,(SELECT count(*) FROM devices WHERE account_id=a.id AND NOT revoked),
+    p.device_limit,(SELECT count(*) FROM authorized_account_lines WHERE account_id=a.id),
+    (SELECT count(*) FROM authorized_account_lines u JOIN available_lines l ON l.id=u.line_id WHERE u.account_id=a.id),
     coalesce((SELECT status FROM orders WHERE account_id=a.id ORDER BY created DESC,id LIMIT 1),'none')
     FROM accounts a JOIN plans p ON p.id=a.plan_id WHERE a.id=$1`, account).Scan(&r.Plan, &r.Expires, &r.Quota, &r.Used, &r.Devices, &r.Limit, &r.Lines, &r.Available, &r.LastOrder)
 			result = r

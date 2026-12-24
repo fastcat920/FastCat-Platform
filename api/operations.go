@@ -29,8 +29,23 @@ type Path struct {
 	Group    string   `json:"group"`
 }
 type Group struct {
+	Name  string   `json:"name,omitempty"`
 	ID    string   `json:"id"`
 	Lines []string `json:"lines"`
+}
+
+// SelectableGroups omits the implicit one-line groups written by older
+// deployments. An explicit group may have only one entitled member left.
+// Do not mutate shared snapshots or infer membership from a name prefix.
+func (n Network) SelectableGroups() []Group {
+	var groups []Group
+	for _, g := range n.Groups {
+		if len(g.Lines) == 1 && g.ID == g.Lines[0] {
+			continue
+		}
+		groups = append(groups, g)
+	}
+	return groups
 }
 
 type HopHealth struct {

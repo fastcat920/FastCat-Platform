@@ -17,11 +17,12 @@ type LineSettings struct {
 
 type ManagedLine struct {
 	LineSettings
-	ID         string `json:"id"`
-	Address    string `json:"address"`
-	ServerName string `json:"server_name"`
-	Agent      string `json:"agent"`
-	Available  bool   `json:"available"`
+	Inherited  []string `json:"inherited,omitempty"`
+	ID         string   `json:"id"`
+	Address    string   `json:"address"`
+	ServerName string   `json:"server_name"`
+	Agent      string   `json:"agent"`
+	Available  bool     `json:"available"`
 }
 
 // LegacyRemoval is the current impact of retiring one single-role resource.
@@ -79,11 +80,26 @@ type ApplyDeployment struct {
 	Digest string `json:"digest"`
 }
 type MemberFilter struct {
-	Query string `json:"query"`
-	State string `json:"state"`
-	After string `json:"after"`
+	Identity string `json:"identity,omitempty"`
+	Since    int64  `json:"since,omitempty"`
+	Before   int64  `json:"before,omitempty"`
+	Open     bool   `json:"open,omitempty"`
+	Plan     string `json:"plan,omitempty"`
+	From     int64  `json:"from,omitempty"`
+	Until    int64  `json:"until,omitempty"`
+	Query    string `json:"query"`
+	State    string `json:"state"`
+	After    string `json:"after"`
 }
 type MemberInfo struct {
+	Number    int64  `json:"member_no"`
+	Admin     bool   `json:"is_admin"`
+	Employee  bool   `json:"is_staff"`
+	Access    string `json:"access,omitempty"`
+	Usage     int64  `json:"usage"`
+	Quota     int64  `json:"quota"`
+	Limit     int    `json:"limit"`
+	PlanName  string `json:"plan_name"`
 	ID        string `json:"id"`
 	Email     string `json:"email"`
 	Plan      string `json:"plan"`
@@ -126,8 +142,13 @@ type Registration struct {
 	Name         string `json:"name"`
 	SessionUntil int64  `json:"session_until"`
 	Revoked      bool   `json:"revoked"`
+	Platform     string `json:"platform,omitempty"`
+	LastSeen     int64  `json:"last_seen,omitempty"`
 }
 type RecentOrder struct {
+	Kind    string `json:"kind,omitempty"`
+	Final   int64  `json:"final"`
+	Number  string `json:"order_no,omitempty"`
 	ID      string `json:"id"`
 	Created int64  `json:"created"`
 	Payable int64  `json:"payable"`

@@ -33,3 +33,25 @@ type Registry struct {
 	Serving    bool          `json:"serving"`
 	Entries    []Publication `json:"entries"`
 }
+
+// WebDownload contains only the verified, full-release files of one platform.
+type WebDownload struct {
+	Platform  string        `json:"platform"`
+	Version   string        `json:"version"`
+	Build     int64         `json:"build"`
+	Artifacts []WebArtifact `json:"artifacts"`
+}
+type WebArtifact struct {
+	Arch   string `json:"arch"`
+	Format string `json:"format"`
+	URL    string `json:"url"`
+	Size   int64  `json:"size,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
+}
+type WebCheck struct {
+	Platform      string `json:"platform"`
+	Status        string `json:"status"`
+	Checked       int64  `json:"checked"`
+	PublicVersion string `json:"public_version"`
+	PublicBuild   int64  `json:"public_build"`
+}

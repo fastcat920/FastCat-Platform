@@ -19,6 +19,7 @@ import (
 var supportSchema string
 
 func (s *Server) supportRoutes(m *http.ServeMux) {
+	s.assistantRoutes(m)
 	m.HandleFunc("POST /v1/support/guest", s.wrap(s.guest, "login"))
 	m.HandleFunc("POST /v1/support/link", s.wrap(s.linkThread, "user"))
 	m.HandleFunc("POST /v1/support/open", s.wrap(s.openThread, "chat"))
@@ -31,7 +32,6 @@ func (s *Server) supportRoutes(m *http.ServeMux) {
 		m.HandleFunc("POST "+prefix+"read", s.wrap(s.readMessages, scope))
 		m.HandleFunc("GET "+prefix+"files/{id}", s.wrap(s.photo, scope))
 	}
-	m.HandleFunc("POST /v1/admin/support/ticket", s.wrap(s.changeTicket, "admin"))
 	m.HandleFunc("POST /v1/admin/support/draft", s.wrap(s.draft, "admin"))
 	m.HandleFunc("GET /v1/admin/support", s.wrap(s.queue, "admin"))
 	for _, op := range []string{"claim", "close", "release", "diagnose", "refresh"} {
@@ -101,16 +101,15 @@ func (s *Server) linkThread(q *request) (any, error) {
 const threadSQL = `SELECT t.id,t.account_id IS NOT NULL,coalesce(a.email,''),coalesce(t.assigned,''),coalesce(f.name,''),t.closed,t.latest,
  t.member_seen,t.staff_seen,
  (SELECT count(*) FROM support_messages m WHERE m.thread_id=t.id AND m.from_staff<>$1 AND m.seq>CASE WHEN $1 THEN t.staff_seen ELSE t.member_seen END),
- coalesce(d.expires,0),coalesce(x.expires,0),coalesce(x.request_id,''),coalesce(x.session_digest,''),coalesce(k.id,''),coalesce(k.topic,''),coalesce(k.urgent,false)
+ coalesce(d.expires,0),coalesce(x.expires,0),coalesce(x.request_id,''),coalesce(x.session_digest,'')
  FROM support_threads t LEFT JOIN accounts a ON t.account_id=a.id LEFT JOIN staff f ON f.id=t.assigned
- LEFT JOIN support_tickets k ON k.thread_id=t.id AND k.resolved IS NULL
  LEFT JOIN support_permissions d ON t.id=d.thread_id AND d.scope='diagnose' AND d.staff_id=t.assigned AND d.expires>$2
  LEFT JOIN support_permissions x ON t.id=x.thread_id AND x.scope='refresh' AND x.staff_id=t.assigned AND x.expires>$2 `
 
 func readThread(r pgx.Row, q *request) (api.Thread, error) {
 	var v api.Thread
 	var mail, owner, session string
-	e := r.Scan(&v.ID, &v.Member, &mail, &owner, &v.Owner, &v.Closed, &v.Latest, &v.Seen, &v.PeerSeen, &v.Unread, &v.DiagnoseUntil, &v.RefreshUntil, &v.RefreshID, &session, &v.Ticket, &v.Topic, &v.Urgent)
+	e := r.Scan(&v.ID, &v.Member, &mail, &owner, &v.Owner, &v.Closed, &v.Latest, &v.Seen, &v.PeerSeen, &v.Unread, &v.DiagnoseUntil, &v.RefreshUntil, &v.RefreshID, &session)
 	if e != nil {
 		return v, e
 	}
@@ -177,8 +176,11 @@ func (s *Server) threadStatus(q *request) (any, error) {
 	return t, e
 }
 func (s *Server) queue(q *request) (any, error) {
+	if _, err := s.DB.Exec(q, "UPDATE staff SET desk_seen=$2 WHERE id=$1 AND enabled AND desk_seen<$2::bigint-20", q.staff.ID, time.Now().Unix()); err != nil {
+		return nil, err
+	}
 	rows, e := s.DB.Query(q, threadSQL+` WHERE t.latest>0 AND NOT t.closed AND (t.assigned IS NULL OR t.assigned=$3)
- AND (t.account_id IS NOT NULL OR t.guest_until>$2) ORDER BY coalesce(k.urgent,false) DESC,t.assigned IS NULL DESC,t.latest DESC,t.id LIMIT 150`, true, time.Now().Unix(), q.staff.ID)
+ AND (t.account_id IS NOT NULL OR t.guest_until>$2) ORDER BY t.assigned IS NULL DESC, CASE WHEN t.assigned IS NULL THEN t.latest END ASC,t.latest DESC,t.id LIMIT 150`, true, time.Now().Unix(), q.staff.ID)
 	if e != nil {
 		return nil, e
 	}
@@ -240,6 +242,15 @@ func (s *Server) readMessages(q *request) (any, error) {
 		if e == nil && tag.RowsAffected() != 1 {
 			return bad
 		}
+		if e != nil {
+			return e
+		}
+		if q.visitor != "" {
+			return nil
+		}
+		_, e = tx.Exec(q, `UPDATE notification_messages m SET read_at=$3,received=CASE WHEN received=0 THEN $3 ELSE received END FROM notification_events n
+ WHERE n.id=m.event_id AND m.resource=$1 AND m.read_at=0 AND m.visible AND (n.fields->>'seq')::bigint<=$2 AND
+ ((m.audience='user' AND n.kind='support.reply' AND m.recipient=$4) OR (m.audience='support' AND m.recipient=(SELECT account_id FROM staff WHERE id=$5)))`, in.Thread, in.Seq, time.Now().Unix(), q.account, q.staff.ID)
 		return e
 	})
 	return api.Result{OK: true}, e
@@ -325,7 +336,10 @@ func (s *Server) sendMessage(q *request) (any, error) {
 			return e
 		}
 		_, e = tx.Exec(q, "INSERT INTO notices(id,topic,ref,audience,created) VALUES($1,'message',$2,$3,$4)", id(), strconv.FormatInt(v.Seq, 10), recipient, now)
-		return e
+		if e != nil {
+			return e
+		}
+		return enqueueConversation(q, tx, t.ID, v.Seq, staff, in.Text, now)
 	})
 	return v, e
 }

@@ -43,6 +43,11 @@ type Connection struct {
 	refreshing, growing, closed bool
 	cancelRefresh, cancelGrowth context.CancelFunc
 	stats                       Stats
+	// Native signing keys must outlive all asynchronous transport work.
+	workers  sync.WaitGroup
+	repair   recovery
+	snapshot networkSnapshot
+	poll     *networkCheck
 }
 type link struct {
 	*Selection
@@ -95,6 +100,12 @@ func (c *Connection) valid() error {
 	if c.closed {
 		return errClosed
 	}
+	if c.repair.fatal != nil {
+		return c.repair.fatal
+	}
+	if !c.repair.until.IsZero() && !time.Now().Before(c.repair.until) {
+		return ErrUnavailable
+	}
 	if !c.validUntil.IsZero() && !time.Now().Before(c.validUntil) {
 		return api.Error{Code: "config_expired"}
 	}
@@ -107,6 +118,7 @@ func (c *Connection) ApplyEndpoint(base string, expires time.Time) {
 		return
 	}
 	if c.API.Base != base {
+		c.repair.retry = time.Time{}
 		c.generation++
 		if len(c.links) > 0 {
 			c.links[0].renew = time.Time{}
@@ -120,6 +132,7 @@ func (c *Connection) ApplyEndpoint(base string, expires time.Time) {
 	}
 	c.API.Base = base
 	c.validUntil = expires
+	c.repair.signal()
 	c.wake()
 }
 
@@ -154,33 +167,42 @@ func (c *Connection) removeAll() {
 		c.cancelGrowth()
 	}
 }
-func (c *Connection) choose(ctx context.Context, cl Client, failed *link) (*Selection, *x509.CertPool, error) {
+func (c *Connection) choose(ctx context.Context, cl Client, line, group string, failed api.Line, recovering bool) (*Selection, *x509.CertPool, networkSnapshot, error) {
+	var snapshot networkSnapshot
 	n, err := cl.Network(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, snapshot, err
 	}
-	lines := Members(n, c.Group)
-	if c.Line != "" {
-		lines = slices.DeleteFunc(lines, func(l api.Line) bool { return l.ID != c.Line })
-	}
-	if failed != nil && len(lines) > 1 {
-		lines = slices.DeleteFunc(lines, func(l api.Line) bool { return l.ID == failed.Line.ID })
-	}
+	snapshot = displaySnapshot(n, cl.Base)
+	lines := candidates(n, line, group, failed)
 	if len(lines) == 0 {
-		return nil, nil, ErrUnavailable
+		return nil, nil, snapshot, SelectionError(n, line, group)
 	}
 	roots := c.Roots
 	if roots == nil {
 		roots, err = Trust(n.Trust).Pool()
 		if err != nil {
-			return nil, nil, api.Error{Code: "invalid_trust"}
+			return nil, nil, snapshot, api.Error{Code: "invalid_trust"}
 		}
 		if roots == nil {
 			roots = c.FallbackRoots
 		}
 	}
-	next, err := cl.Choose(ctx, lines, roots, "", c.timeout())
-	return next, roots, err
+	next, err := cl.choose(ctx, lines, roots, "", c.timeout(), recovering)
+	if errors.Is(err, ErrUnavailable) && next != nil && len(next.Results) > 0 {
+		// Propagate an explicit rejection of the device, even if it happens
+		// between the authorized network read and the grant request.
+		code := next.Results[0].Status
+		if (code == "unauthorized" || code == "no_access") && !slices.ContainsFunc(next.Results, func(r Result) bool { return r.Status != code }) {
+			err = api.Error{Code: code}
+		}
+	}
+	// A completed round with no usable member is terminal for an explicit
+	// group. A control-plane timeout (no snapshot) still uses normal backoff.
+	if group != "" && errors.Is(err, ErrUnavailable) && ctx.Err() == nil {
+		err = api.Error{Code: "group_unreachable"}
+	}
+	return next, roots, snapshot, err
 }
 
 // A single leader performs control I/O outside the lock. Waiters and the
@@ -213,17 +235,37 @@ func (c *Connection) refresh(ctx context.Context, failed *link) (*link, error) {
 				continue
 			}
 		}
+		if time.Now().Before(c.repair.retry) {
+			c.mu.Unlock()
+			return nil, ErrUnavailable
+		}
 		if old != failed {
 			failed = nil
 		}
-		cl, gen := c.API, c.generation
+		if old != nil && (failed != nil || old.Conn.Context().Err() != nil && time.Now().Before(old.Expires)) {
+			c.repair.failed = old.Line
+			// A cancelled opener must not prevent the independent watcher
+			// from retrying a timed-out path.
+			old.renew = time.Time{}
+		}
+		avoid := c.repair.failed
+		recovering := c.repair.cancel != nil && (!old.live() || old.renew.IsZero())
+		// A single-entrance line skipped after its first failure can be
+		// healthy again by the next retry, even if the others are still down.
+		if c.repair.delay > 0 {
+			avoid = api.Line{}
+		}
+		cl, gen, line, group := c.API, c.generation, c.Line, c.Group
 		call, cancel := context.WithCancel(ctx)
 		c.refreshing = true
 		c.cancelRefresh = cancel
+		c.workers.Add(1)
 		c.mu.Unlock()
-		next, roots, err := c.choose(call, cl, failed)
+		next, roots, snapshot, err := c.choose(call, cl, line, group, avoid, recovering)
+		c.workers.Done()
 		cancel()
 		c.mu.Lock()
+		c.repair.signal()
 		c.refreshing = false
 		c.cancelRefresh = nil
 		c.wake()
@@ -237,7 +279,11 @@ func (c *Connection) refresh(ctx context.Context, failed *link) (*link, error) {
 			next.Close()
 			continue
 		}
+		if snapshot.view.Version != "" {
+			c.snapshot = snapshot
+		}
 		if err == nil && ctx.Err() == nil {
+			c.repair.clear()
 			c.removeAll()
 			next.renew = next.Expires.Add(-time.Until(next.Expires) / 4)
 			active := &link{Selection: next}
@@ -252,13 +298,15 @@ func (c *Connection) refresh(ctx context.Context, failed *link) (*link, error) {
 			c.mu.Unlock()
 			return nil, ctx.Err()
 		}
-		var denial api.Error
-		if errors.As(err, &denial) || errors.Is(err, ErrUnavailable) {
-			c.removeAll()
-		} else if old != failed && old.live() && !old.renew.IsZero() {
+		if permanent(err) {
+			c.rejectLocked(err)
+		} else if old != failed && old.live() && !old.renew.IsZero() && !errors.Is(err, ErrUnavailable) {
 			old.renew = time.Now().Add(min(time.Until(old.Expires)/2, 30*time.Second))
 			c.mu.Unlock()
 			return old, nil
+		} else {
+			c.removeAll()
+			c.repair.backoff()
 		}
 		c.mu.Unlock()
 		return nil, err
@@ -311,22 +359,22 @@ func (c *Connection) OpenProbe(ctx context.Context, network, target string) (*pr
 }
 func (c *Connection) Close() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.closed = true
+	if c.poll != nil {
+		c.poll.cancel()
+	}
+	if c.repair.cancel != nil {
+		c.repair.cancel()
+	}
 	if c.cancelRefresh != nil {
 		c.cancelRefresh()
 	}
 	if c.cancelGrowth != nil {
 		c.cancelGrowth()
 	}
-	for _, l := range c.links {
-		l.stop()
-		l.Close()
-	}
-	for _, l := range c.draining {
-		l.Close()
-	}
-	c.links = nil
-	c.draining = nil
+	c.dropLinks()
 	c.wake()
+	c.mu.Unlock()
+	// All positive Adds happen while holding mu, after checking closed.
+	c.workers.Wait()
 }

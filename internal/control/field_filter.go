@@ -1,0 +1,126 @@
+package control
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+type filterCondition struct {
+	Field string `json:"field"`
+	Op    string `json:"op"`
+	Value string `json:"value"`
+	End   int64  `json:"end,omitempty"`
+}
+type filterColumn struct{ expr, kind string }
+
+var memberFilterFields = map[string]filterColumn{
+	"email":   {"a.email", "text"},
+	"id":      {"a.member_no", "number"},
+	"account": {"a.id", "text"},
+	"state":   {"CASE WHEN a.closed_at>0 THEN 'closed' WHEN a.suspended THEN 'suspended' WHEN a.expires<=$4 THEN 'expired' ELSE 'active' END", "choice"},
+	"plan":    {"a.plan_id", "choice"},
+	"group":   {"coalesce((SELECT g.name FROM access_groups g JOIN account_access u ON u.group_id=g.id WHERE u.account_id=a.id),'跟随套餐')", "text"},
+	"admin":   {"EXISTS(SELECT FROM staff s WHERE s.account_id=a.id AND s.enabled AND s.role='manager')", "bool"},
+	"staff":   {"EXISTS(SELECT FROM staff s WHERE s.account_id=a.id AND s.enabled AND s.employee)", "bool"},
+	"user":    {"NOT EXISTS(SELECT FROM staff s WHERE s.account_id=a.id AND s.enabled)", "bool"},
+	"quota":   {"p.quota+a.bonus_bytes", "gb"}, "used": {"a.used", "gb"}, "remaining": {"greatest(p.quota+a.bonus_bytes-a.used,0)", "gb"},
+	"devices":    {"SELECT count(*) FROM devices d WHERE d.account_id=a.id AND NOT d.revoked", "number"},
+	"limit":      {"p.device_limit", "number"},
+	"registered": {"a.registered_at", "date"}, "expires": {"a.expires", "date"},
+}
+var orderFilterFields = map[string]filterColumn{
+	"promotion": {"(o.quote->>'promotion_id')::bigint", "number"},
+	"number":    {"coalesce(o.order_no,o.id)", "text"}, "id": {"o.id", "text"}, "email": {"a.email", "text"}, "member": {"a.member_no", "number"},
+	"merchant": {"coalesce(ep.merchant_number,'')", "text"}, "reference": {"coalesce(o.payment_ref,'')", "text"},
+	"plan":   {"coalesce(nullif(o.quote->>'plan_name',''),p.name,'')", "text"},
+	"action": {"CASE WHEN o.quote->>'action'='purchase' THEN coalesce(o.quote->>'kind','legacy') ELSE o.quote->>'action' END", "choice"},
+	"state":  {"o.status", "choice"}, "refunded": {"EXISTS(SELECT FROM refunds r WHERE r.order_id=o.id)", "bool"},
+	"months":     {"(o.quote->>'months')::bigint", "number"},
+	"amount":     {"(o.quote->>'final')::bigint", "money"},
+	"payable":    {"CASE WHEN o.status='paid' THEN (o.quote->>'payable')::bigint END", "money"},
+	"commission": {"SELECT coalesce(sum(net),0) FROM referral_rewards m WHERE m.settled>0 AND m.order_id=o.id", "money"},
+	"created":    {"o.created", "date"}, "paid": {"o.paid", "date"},
+}
+var numericFilter = regexp.MustCompile("^[0-9]{1,20}([.][0-9]{1,9})?$")
+
+// Identifiers are selected only from server constants. Bind all user values
+// before the window functions and cursor limit, including range endpoints.
+func filterSQL(fields map[string]filterColumn, conditions []filterCondition, args []any) (string, []any, error) {
+	if len(conditions) > 20 {
+		return "", nil, bad
+	}
+	var sql strings.Builder
+	bind := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
+	for _, c := range conditions {
+		col, ok := fields[c.Field]
+		val := strings.TrimSpace(c.Value)
+		if !ok || val == "" || len(val) > 320 || strings.ContainsRune(val, 0) {
+			return "", nil, bad
+		}
+		op := c.Op
+		expr := "(" + col.expr + ")"
+		switch op {
+		case "=", "!=":
+		case ">", ">=", "<", "<=":
+			if col.kind == "choice" || col.kind == "text" || col.kind == "bool" {
+				return "", nil, bad
+			}
+		case "contains":
+			if col.kind != "text" {
+				return "", nil, bad
+			}
+			sql.WriteString(" AND strpos(lower(" + expr + "),lower(" + bind(val) + "::text))>0")
+			continue
+		default:
+			return "", nil, bad
+		}
+		var param string
+		switch col.kind {
+		case "text", "choice":
+			param = bind(val) + "::text"
+		case "bool":
+			if val != "true" && val != "false" {
+				return "", nil, bad
+			}
+			param = bind(val == "true") + "::boolean"
+		case "number", "money", "gb":
+			if !numericFilter.MatchString(val) {
+				return "", nil, bad
+			}
+			param = bind(val) + "::text::numeric"
+			if col.kind == "money" {
+				param += "*100"
+			} else if col.kind == "gb" {
+				param += "*1073741824"
+			}
+		case "date":
+			start, e := strconv.ParseInt(val, 10, 64)
+			if e != nil || start < 0 || c.End <= start || c.End-start > 26*3600 {
+				return "", nil, bad
+			}
+			switch op {
+			case "=", "!=":
+				not := ""
+				if op == "!=" {
+					not = "NOT "
+				}
+				sql.WriteString(" AND " + not + "(" + expr + ">=" + bind(start) + " AND " + expr + "<" + bind(c.End) + ")")
+				continue
+			case ">":
+				op = ">="
+				param = bind(c.End)
+			case "<=":
+				op = "<"
+				param = bind(c.End)
+			default:
+				param = bind(start)
+			}
+		default:
+			return "", nil, bad
+		}
+		sql.WriteString(" AND " + expr + op + param)
+	}
+	return sql.String(), args, nil
+}

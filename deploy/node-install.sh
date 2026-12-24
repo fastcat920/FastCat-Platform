@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 [[ $EUID == 0 && $(uname -s) == Linux && -d /run/systemd/system ]] || { echo '仅支持使用 systemd 的 Linux，请用 root 运行';exit 1; }
-for tool in curl timeout sha256sum runuser useradd systemctl install getent;do command -v "$tool" >/dev/null || { echo "缺少 $tool";exit 1; };done
+for tool in curl timeout sha256sum runuser useradd systemctl install getent id stat cmp awk find flock;do command -v "$tool" >/dev/null || { echo "缺少 $tool";exit 1; };done
 case $(uname -m) in
  x86_64|amd64) arch=amd64; expected=@AMD64@;;
  aarch64|arm64) arch=arm64; expected=@ARM64@;;
@@ -15,8 +15,11 @@ base="$FCP_API/agent-dist/$arch"
 export FCP_NODE_BASE="$base"
 export FCP_MANAGED=0
 if [[ ${2:-} == managed ]]; then export FCP_MANAGED=1; fi
-read -rs token || [[ -n ${token:-} ]]
+read -rsp '请粘贴本次单次凭证并按回车（输入不回显）  ' token || [[ -n ${token:-} ]]
+[[ ! -t 0 ]] || printf '\n' >&2
 [[ $token =~ ^[a-f0-9]{48}$ ]] || { echo '凭证格式无效';exit 1; }
+exec 9>/run/fastcat-node-install.lock
+flock -n 9 || { echo '另一项安装正在执行，请稍后重试。' >&2; exit 1; }
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
@@ -36,7 +39,7 @@ cat >agent.sh <<'INSTALL'
 @INSTALL@
 INSTALL
 if [[ -f /opt/fastcat/state.json && ! -e /var/lib/fastcat/identity.json && -f /opt/fastcat/download ]];then
- cmp release.pub /opt/fastcat/release.pub
+ sh agent.sh --check-retry release.pub
  ./fastcat status -public-key release.pub >/dev/null
  install -m 0755 ./fastcat /opt/fastcat/fastcat
  if [[ $FCP_MANAGED == 1 ]]; then
@@ -46,8 +49,6 @@ if [[ -f /opt/fastcat/state.json && ! -e /var/lib/fastcat/identity.json && -f /o
  fi
  systemctl enable --now fastcat-agent.service
 else
- [[ ! -e /opt/fastcat && ! -e /var/lib/fastcat && ! -e /usr/local/sbin/fcp-node && ! -e /etc/systemd/system/fastcat-agent.service ]] || { echo '发现已有安装，未覆盖。请先检查 fcp-node status';exit 1; }
- if getent passwd fastcat >/dev/null;then echo '已有同名系统账号，请先核实';exit 1;fi
  ./fastcat install -stage -dir "$tmp/verified" -public-key release.pub -file agent -manifest agent.json
  printf '%s\n' "$token" | sh agent.sh ./fastcat ./release.pub ./agent ./agent.json
 fi

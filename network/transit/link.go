@@ -202,3 +202,23 @@ func (p Peer) ServeTunnel(ctx context.Context, l net.Listener, target string) er
 		Duplex(ctx, PacketConn{c}, u, 90*time.Second, true)
 	})
 }
+
+// ServeRelay authenticates both adjacent services. Keep packet framing so
+// intermediate hops never accept a target address from the wire.
+func (p Peer) ServeRelay(ctx context.Context, l net.Listener, target string, next Peer) error {
+	if fixedEndpoint(target) != nil || next.Name == p.Name {
+		l.Close()
+		return ErrLink
+	}
+	if _, err := next.config(Tunnel, false); err != nil {
+		l.Close()
+		return err
+	}
+	return p.Serve(ctx, Tunnel, l, func(ctx context.Context, c net.Conn) {
+		upstream, err := next.Dial(ctx, Tunnel, target)
+		if err != nil {
+			return
+		}
+		Duplex(ctx, PacketConn{c}, PacketConn{upstream}, 90*time.Second, true)
+	})
+}

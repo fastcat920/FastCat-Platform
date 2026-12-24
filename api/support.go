@@ -1,9 +1,6 @@
 package api
 
 type Thread struct {
-	Ticket        string `json:"ticket"`
-	Topic         string `json:"topic"`
-	Urgent        bool   `json:"urgent"`
 	ID            string `json:"id"`
 	Member        bool   `json:"member"`
 	Label         string `json:"label"`
@@ -70,13 +67,6 @@ type ServiceReport struct {
 	LastOrder string `json:"last_order"`
 }
 
-type TicketUpdate struct {
-	Thread string `json:"thread"`
-	Key    string `json:"key"`
-	Ticket string `json:"ticket,omitempty"`
-	Topic  string `json:"topic,omitempty"`
-	Urgent bool   `json:"urgent,omitempty"`
-}
 type DraftRequest struct {
 	Thread   string `json:"thread"`
 	Article  string `json:"article"`

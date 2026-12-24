@@ -1,0 +1,376 @@
+.fleetOverview {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+  border-block: 1px solid var(--border);
+  margin: 0;
+  padding: 16px 0;
+  font-variant-numeric: tabular-nums;
+}
+.fleetOverview dt,
+.fleetRates span,
+.fleetFold span,
+.fleetBand,
+.fleetRates,
+.fleetTools,
+.fleetIdentity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.fleetOverview dt,
+.fleetRates span,
+.fleetOnline {
+  font-size: 13px;
+  color: var(--quiet);
+}
+.fleetOverview dd {
+  margin: 5px 0 0;
+  font-size: clamp(15px, 1.22vw, 18px);
+  font-weight: 600;
+  line-height: 1.4;
+}
+.fleetOverview dd small {
+  margin-left: 6px;
+  font-size: 12px;
+}
+.fleetOverview svg,
+.fleetRates svg,
+.fleetFold svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.serverSection {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  container-type: inline-size;
+}
+.serverSection + .serverSection {
+  margin-top: 16px;
+}
+.fleetBand {
+  background: var(--faint);
+  border-radius: 9px;
+  padding: 10px 12px;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.fleetBand:has([aria-expanded='true']) {
+  border-radius: 9px 9px 0 0;
+}
+.adminShell .fleetFold {
+  justify-content: start;
+  gap: 16px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  min-height: 32px;
+  min-width: 0;
+}
+.fleetFold strong {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.fleetOnline {
+  white-space: nowrap;
+  font-weight: 400;
+}
+.fleetRates {
+  gap: 24px;
+  margin-left: 12px;
+}
+.fleetRates span {
+  white-space: nowrap;
+}
+.fleetRates b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.fleetTools {
+  margin-left: auto;
+}
+.adminShell .fleetTools button {
+  background: transparent;
+  border-color: transparent;
+  padding: 4px 6px;
+  min-height: 30px;
+  font-size: 13px;
+}
+.adminShell .fleetTools button:hover {
+  background: var(--bg2);
+}
+.adminShell .serverSection .recordGrid {
+  margin: 0;
+  border-radius: 0 0 9px 9px;
+  scrollbar-width: thin;
+}
+.adminShell .serverSection .recordGrid :is(th, td) {
+  padding: 10px 6px;
+  white-space: nowrap;
+}
+.adminShell .serverSection .recordGrid th {
+  border-radius: 0;
+  background: var(--surface);
+  font-size: 12px;
+}
+.adminShell .serverSection .recordGrid :is(th, td):first-child {
+  position: sticky;
+  left: 0;
+  min-width: 0;
+  z-index: 1;
+  background: var(--surface);
+  box-shadow: 6px 0 8px -7px #11224255;
+}
+.adminShell .serverSection .recordGrid tr:hover td:first-child {
+  background: var(--bg);
+}
+.adminShell .serverSection .recordGrid .fleetIdentity .itemName {
+  padding: 0 2px;
+  white-space: normal;
+  max-width: 132px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.fleetIdentity input,
+.fleetBand input {
+  flex: none;
+  margin: 0;
+}
+.adminShell .serverSection .recordGrid .hostState {
+  white-space: nowrap;
+  color: var(--quiet);
+}
+.adminShell .serverSection .hostState[data-state='在线'] {
+  color: var(--ok);
+}
+.adminShell .serverSection .hostState:is([data-state='离线'], [data-state='服务异常']),
+.serverSection .resourceBars[data-level='high'] span:last-child {
+  color: var(--error);
+}
+.serverSection .resourceBars[data-level='warn'] span:last-child {
+  color: var(--warn);
+}
+.serverSection .resourceBars {
+  min-width: 0;
+}
+.adminShell .fleetSwitch {
+  appearance: none;
+  display: block;
+  cursor: pointer;
+  width: 32px;
+  height: 18px;
+  border: 0;
+  background: var(--quiet);
+  border-radius: 10px;
+  padding: 3px;
+  margin: 0;
+}
+.fleetSwitch::before {
+  display: block;
+  content: '';
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: white;
+}
+.adminShell .fleetSwitch:checked {
+  background: #216be0;
+}
+.fleetSwitch:checked::before {
+  transform: translateX(14px);
+}
+.fleetSwitch:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.fleetSwitch:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+@media (max-width: 1240px) {
+  .fleetOverview {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 580px) {
+  .fleetOverview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width:800px) {
+  .fleetBand {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .fleetRates {
+    order: 4;
+    width: 100%;
+    margin: 0;
+    gap: 6px 18px;
+    flex-wrap: wrap;
+  }
+  .fleetFold {
+    flex: 1;
+  }
+  .adminShell .fleetFold {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .fleetRates span {
+    font-size: 12px;
+    gap: 3px;
+  }
+}
+.poolManager .poolRecord {
+  display: grid;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+.poolRecord .poolCaption {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.poolCaption .itemName {
+  padding: 0;
+  font-size: 15px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.poolCaption small {
+  margin-left: auto;
+}
+.poolRecord summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--primary);
+  margin-bottom: 6px;
+}
+.poolRecord .operatorActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.poolRecord .operatorActions small {
+  flex: 1;
+  min-width: 0;
+}
+.poolRecord .poolTokens {
+  margin-block: 6px;
+}
+.poolRecord .hop {
+  background: var(--faint);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.poolRecord .hop small {
+  display: block;
+}
+.poolManager > .operatorActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.fleetDesktop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fleetCompact {
+  display: none;
+}
+.fleetToolbar .networkTools {
+  padding: 0;
+}
+.fleetColumns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.fleetColumns .check {
+  margin: 0;
+}
+.fleetSections {
+  min-width: 0;
+}
+.adminShell .serverSection .recordGrid :is(th, td):first-child {
+  padding-inline-start: 10px;
+}
+.adminShell .serverSection .recordGrid .pinned {
+  padding-inline: 2px;
+  min-width: 0;
+  width: auto;
+}
+.adminShell .serverSection .recordGrid .rowOptions > button {
+  padding-inline: 5px;
+}
+.adminShell .serverSection .recordGrid .fleetIdentity .itemName {
+  min-width: 0;
+}
+.adminShell .serverSection .recordGrid td[data-title='公网地址'],
+.adminShell .serverSection .recordGrid td[data-title='服务器版本'],
+.adminShell .serverSection .recordGrid td[data-title='用途'] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.serverSection td[data-title='上传'] > div,
+.serverSection td[data-title='下载'] > div {
+  white-space: normal;
+}
+.serverSection .resourceBars > div {
+  grid-template-columns: minmax(26px, 1fr) auto;
+  gap: 4px;
+}
+.serverSection .resourceBars > div span {
+  min-width: 28px;
+}
+@media (max-width: 1120px) {
+  .fleetDesktop {
+    display: none;
+  }
+  .fleetCompact {
+    display: block;
+  }
+  .fleetCompact .networkTools {
+    display: contents;
+  }
+  .adminShell .fleetCompact .optionList button.icon {
+    width: 100%;
+    background: transparent;
+    height: auto;
+  }
+  .fleetCompact .optionList .icon:after {
+    content: attr(aria-label);
+  }
+  .adminShell .fleetCompact .createOptions > button {
+    color: var(--ink);
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+}
+@media (max-width: 480px) {
+  .adminShell .sectionTools:has(.fleetToolbar) button:not(.optionList button) {
+    padding-inline: 6px;
+    gap: 3px;
+  }
+  .adminShell .sectionTools:has(.fleetToolbar) :is(.listFilter, .fleetToolbar > button) svg {
+    display: none;
+  }
+}
+@media (max-width: 360px) {
+  .adminShell .sectionTools:has(.fleetToolbar) button:not(.optionList button) {
+    font-size: 12px;
+    padding-inline: 4px;
+  }
+  .adminShell .sectionTools:has(.fleetToolbar) .createOptions > button svg {
+    display: none;
+  }
+}

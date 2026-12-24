@@ -20,6 +20,9 @@ type Endpoint struct {
 	Peer    string `json:"peer,omitempty"`
 }
 type Spec struct {
+	// On a relay, Endpoint.Peer always authenticates the *previous* service.
+	// With no next peer the final hop emits UDP to the exit.
+	NextPeer       string                   `json:"next_peer,omitempty"`
 	ProbeName      string                   `json:"probe_name,omitempty"`
 	Role           string                   `json:"role"`
 	Listen         string                   `json:"listen"`
@@ -55,6 +58,9 @@ func Parse(raw []byte) (Spec, error) {
 		return s, ErrConfig
 	}
 	if s.Role != "exit" && s.Role != "outlet" && len(s.Policies) > 0 {
+		return s, ErrConfig
+	}
+	if s.NextPeer != "" && (s.Role != "tunnel" || s.NextPeer == s.Endpoint.Peer || len(s.NextPeer) > 253 || !strings.HasSuffix(s.NextPeer, ".tunnel.agents.fastcat.invalid")) {
 		return s, ErrConfig
 	}
 	if len(s.Endpoint.Peer) > 253 || s.Endpoint.Address == s.Listen {

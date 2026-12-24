@@ -1,0 +1,43 @@
+.adminShell .staffBell {
+  position: relative;
+}
+.staffBell b {
+  position: absolute;
+  top: -2px;
+  right: -5px;
+  background: var(--primary);
+  color: var(--bg);
+  border-radius: 12px;
+  font-size: 10px;
+  padding: 2px 5px;
+}
+.adminShell .staffBell svg {
+  width: 17px;
+  height: 17px;
+}
+.adminShell .deskList .stack > button[aria-label='值班设置'] {
+  height: auto;
+  white-space: normal;
+  line-height: 1.4;
+  padding: 9px 4px;
+}
+.adminShell .inboxMessage span {
+  white-space: pre-line;
+}
+.adminShell .inboxMessage {
+  max-width: 100%;
+  width: 100%;
+}
+.adminShell .railTools .actions {
+  gap: 2px;
+}
+.adminShell .railTools .actions button.icon {
+  width: 32px;
+  min-width: 0;
+}
+.adminShell .inboxOptions label {
+  flex-flow: row wrap;
+}
+.adminShell .inboxOptions input[type='checkbox'] {
+  width: 17px;
+}

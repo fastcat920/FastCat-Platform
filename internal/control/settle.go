@@ -5,9 +5,13 @@ import (
 	"errors"
 	"fastcat.local/platform/api"
 	"fastcat.local/platform/internal/pricing"
+
 	"github.com/jackc/pgx/v5"
 	"time"
 )
+
+// Only the unused part of extra traffic survives a billing boundary.
+const carryTraffic = "greatest(0,bonus_bytes-greatest(0,used-(SELECT quota FROM plans WHERE id=accounts.plan_id)))"
 
 // shift keeps the time of day and clamps the billing day at month end.
 func shift(at int64, months int) int64 {
@@ -36,7 +40,10 @@ func settle(q *request, tx pgx.Tx, o *api.Order, ref string, now int64) error {
 			return e
 		}
 	case "reset":
-		tag, e := tx.Exec(q, "UPDATE accounts SET period=period+1,used=0 WHERE id=$1 AND plan_id=$2 AND expires>$3", q.account, quote.Plan, now)
+		if e := noteReset(q, tx, now); e != nil {
+			return e
+		}
+		tag, e := tx.Exec(q, "UPDATE accounts SET period=period+1,bonus_bytes="+carryTraffic+",used=0 WHERE id=$1 AND plan_id=$2 AND expires>$3", q.account, quote.Plan, now)
 		if e != nil {
 			return e
 		}
@@ -44,43 +51,55 @@ func settle(q *request, tx pgx.Tx, o *api.Order, ref string, now int64) error {
 			return conflict
 		}
 	case "purchase":
-		var plan, inviter string
+		var plan string
 		var expiry, reset int64
-		if e := tx.QueryRow(q, "SELECT plan_id,expires,reset_at,COALESCE(inviter,'') FROM accounts WHERE id=$1", q.account).Scan(&plan, &expiry, &reset, &inviter); e != nil {
+		if e := tx.QueryRow(q, "SELECT plan_id,expires,reset_at FROM accounts WHERE id=$1", q.account).Scan(&plan, &expiry, &reset); e != nil {
 			return e
 		}
 		renewal := plan == quote.Plan && expiry > now
 		if !renewal {
+			// A prior gift, free trial, or legacy pending order can replace
+			// a plan without a credit reservation. Retire its remaining slices.
+			if quote.Change == nil {
+				if _, e := tx.Exec(q, `UPDATE order_periods t SET consumed_by=$1
+ FROM orders source WHERE source.id=t.order_id AND source.account_id=$2 AND t.ends>$3
+ AND t.reserved_by IS NULL AND t.consumed_by IS NULL`, o.ID, q.account, now); e != nil {
+					return e
+				}
+			}
 			expiry = now
 			reset = 0
 		}
 		if reset == 0 {
 			reset = shift(now, 1)
 		}
+		if e := consumePeriods(q, tx, *o); e != nil {
+			return e
+		}
+		if renewal && quote.ResetOnRenew {
+			if e := noteReset(q, tx, now); e != nil {
+				return e
+			}
+		}
+		if e := insertPeriods(q, tx, o.ID, expiry, quote.Months); e != nil {
+			return e
+		}
 		expiry = shift(expiry, quote.Months)
+		o.ServiceUntil = expiry
 		_, e := tx.Exec(q, `UPDATE accounts SET plan_id=$2,expires=$3,reset_at=$4,
-    period=CASE WHEN $5 THEN period ELSE period+1 END,used=CASE WHEN $5 THEN used ELSE 0 END WHERE id=$1`, q.account, quote.Plan, expiry, reset, renewal)
+    period=CASE WHEN $5 THEN period ELSE period+1 END,bonus_bytes=CASE WHEN $5 THEN bonus_bytes ELSE `+carryTraffic+` END,used=CASE WHEN $5 THEN used ELSE 0 END WHERE id=$1`, q.account, quote.Plan, expiry, reset, renewal && !quote.ResetOnRenew)
 		if e != nil {
 			return e
 		}
-		if inviter != "" && quote.Final > 0 {
-			var bp int64
-			var every, first bool
-			e = tx.QueryRow(q, `SELECT referral_bp,all_orders,NOT EXISTS(SELECT 1 FROM orders WHERE account_id=$1 AND status='paid' AND quote->>'action'='purchase')
-   FROM accounts WHERE id=$2 FOR UPDATE`, q.account, inviter).Scan(&bp, &every, &first)
-			if e != nil {
+		if quote.Returned > 0 {
+			if e = moveWithCarry(q, tx, q.account, "balance", quote.Returned, quote.Returned, "change_return", o.ID); e != nil {
 				return e
-			}
-			if every || first {
-				if e = move(q, tx, inviter, "commission", pricing.Rate(quote.Final, bp), "referral", o.ID); e != nil {
-					return e
-				}
 			}
 		}
 	default:
 		return bad
 	}
-	tag, e := tx.Exec(q, "UPDATE orders SET status='paid',paid=$1,payment_ref=$2 WHERE id=$3 AND status='pending'", now, ref, o.ID)
+	tag, e := tx.Exec(q, "UPDATE orders SET status='paid',paid=$1,payment_ref=$2,service_until=$4 WHERE id=$3 AND status='pending'", now, ref, o.ID, o.ServiceUntil)
 	if e != nil {
 		return e
 	}
@@ -89,7 +108,18 @@ func settle(q *request, tx pgx.Tx, o *api.Order, ref string, now int64) error {
 	}
 	o.State = "paid"
 	o.Paid = now
-	return nil
+	if err := recordReward(q, tx, o, now); err != nil {
+		return err
+	}
+	if e := fulfilPromotion(q, tx, o, now); e != nil {
+		return e
+	}
+	if quote.Kind == "first" && quote.Final > 0 {
+		if err := autoCoupons(q, tx, q.account, "first", now); err != nil {
+			return err
+		}
+	}
+	return applyBenefits(q, tx, q.account, now)
 }
 func releaseOrder(q *request, tx pgx.Tx, oid, reason string, now int64) error {
 	if e := lockAccount(q, tx, q.account); e != nil {
@@ -105,14 +135,20 @@ func releaseOrder(q *request, tx pgx.Tx, oid, reason string, now int64) error {
 	if o.State != "pending" || reason == "expired" && o.Expires > now {
 		return conflict
 	}
-	if e = move(q, tx, q.account, "balance", o.Quote.Balance, "release", oid); e != nil {
+	if e = moveWithCarry(q, tx, q.account, "balance", o.Quote.Balance, o.Quote.Reused, "release", oid); e != nil {
 		return e
 	}
 	if _, e = tx.Exec(q, "UPDATE coupons SET reserved=NULL WHERE reserved=$1", oid); e != nil {
 		return e
 	}
+	if _, e = tx.Exec(q, "UPDATE order_periods SET reserved_by=NULL WHERE reserved_by=$1", oid); e != nil {
+		return e
+	}
 	_, e = tx.Exec(q, "UPDATE orders SET status=$1 WHERE id=$2", reason, oid)
-	return e
+	if e != nil {
+		return e
+	}
+	return applyBenefits(q, tx, q.account, now)
 }
 func (s *Server) cancelOrder(q *request) (any, error) {
 	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error { return releaseOrder(q, tx, q.r.PathValue("id"), "cancelled", time.Now().Unix()) })
@@ -133,7 +169,7 @@ func (s *Server) advance(q *request) (any, error) {
 		}
 		var used, quota, expires, reset, period int64
 		var product api.Product
-		if e = tx.QueryRow(q, `SELECT a.used,p.quota,a.expires,a.reset_at,a.period,r.config FROM accounts a JOIN plans p ON a.plan_id=p.id JOIN products r ON a.plan_id=r.plan_id WHERE a.id=$1`, q.account).Scan(&used, &quota, &expires, &reset, &period, &product); e != nil {
+		if e = tx.QueryRow(q, `SELECT a.used,(p.quota+a.bonus_bytes),a.expires,a.reset_at,a.period,r.config FROM accounts a JOIN plans p ON a.plan_id=p.id JOIN products r ON a.plan_id=r.plan_id WHERE a.id=$1`, q.account).Scan(&used, &quota, &expires, &reset, &period, &product); e != nil {
 			return e
 		}
 		if in.Period != period {
@@ -143,7 +179,14 @@ func (s *Server) advance(q *request) (any, error) {
 		if !product.Advance || used < quota-quota/10 || reset <= now || expires < shift(reset, 1) {
 			return pricing.Unavailable
 		}
-		_, e = tx.Exec(q, "UPDATE accounts SET used=0,period=period+1,expires=$1,reset_at=$2 WHERE id=$3", expires-(reset-now), shift(now, 1), q.account)
+		if e = advancePeriods(q, tx, now, reset); e != nil {
+			return e
+		}
+		next, e := nextReset(q, tx, q.account, now)
+		if e != nil {
+			return e
+		}
+		_, e = tx.Exec(q, "UPDATE accounts SET bonus_bytes="+carryTraffic+",used=0,period=period+1,expires=$1,reset_at=$2 WHERE id=$3", expires-(reset-now), next, q.account)
 		return e
 	})
 	return api.Result{OK: true}, e
@@ -174,6 +217,15 @@ func (s *Server) Maintain(ctx context.Context, now int64) error {
 		return e
 	}
 	if _, e := s.DB.Exec(ctx, "DELETE FROM web_sessions WHERE expires<=$1", now); e != nil {
+		return e
+	}
+	if e := s.settleRewards(ctx, now); e != nil {
+		return e
+	}
+	if e := s.scheduledGifts(ctx, now); e != nil {
+		return e
+	}
+	if e := s.expiryCoupons(ctx, now); e != nil {
 		return e
 	}
 	rows, e := s.DB.Query(ctx, "SELECT account_id,id FROM orders WHERE status='pending' AND expires<=$1 ORDER BY expires LIMIT 250", now)
@@ -208,10 +260,13 @@ func (s *Server) Maintain(ctx context.Context, now int64) error {
 		for _, d := range data {
 			var elapsed int64
 			for d.At <= now {
-				d.At = shift(d.At, 1)
+				d.At, e = nextReset(ctx, tx, d.ID, d.At)
+				if e != nil {
+					return e
+				}
 				elapsed++
 			}
-			if _, e = tx.Exec(ctx, "UPDATE accounts SET period=period+$1,reset_at=$2,used=0 WHERE id=$3", elapsed, d.At, d.ID); e != nil {
+			if _, e = tx.Exec(ctx, "UPDATE accounts SET period=period+$1,reset_at=$2,bonus_bytes="+carryTraffic+",used=0 WHERE id=$3", elapsed, d.At, d.ID); e != nil {
 				return e
 			}
 		}

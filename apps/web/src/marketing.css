@@ -1,0 +1,130 @@
+.adminShell .marketSummary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 26px;
+  align-items: baseline;
+  color: var(--quiet);
+  font-variant-numeric: tabular-nums;
+}
+.marketSummary strong {
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 600;
+  margin-inline-start: 5px;
+}
+.marketFields {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.marketFields legend {
+  font-weight: 600;
+  padding: 0 0 10px;
+  color: var(--ink);
+}
+.marketFields + .marketFields {
+  border-top: 1px solid var(--border);
+  padding-block-start: 14px;
+}
+.marketFields .marketChoices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+}
+.marketChoices label {
+  font-size: 14px;
+}
+.marketColumns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.marketColumns label,
+.marketFields label {
+  min-width: 0;
+}
+.marketFields input:not([type='checkbox']),
+.marketFields select {
+  min-width: 0;
+  max-width: 100%;
+}
+.marketFields small {
+  color: var(--quiet);
+}
+@media (max-width: 680px) {
+  .adminShell .sectionTools:has(.marketTools) {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .adminShell .marketTools {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .adminShell .marketTools button {
+    font-size: 13px;
+    padding-inline: 9px;
+  }
+  .adminShell .marketTools svg {
+    display: none;
+  }
+  .marketColumns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.marketFields .marketChoices {
+  margin-top: 6px;
+}
+.marketFields .marketChoices .check {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.adminShell button.marketLink {
+  background: transparent;
+  border: none;
+  padding: 0;
+  min-height: 0;
+  text-align: left;
+  color: var(--primary);
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.adminShell button.marketLink:hover {
+  text-decoration: underline;
+}
+
+.adminShell
+  .recordGrid
+  table:is(
+    [aria-label='优惠券列表'],
+    [aria-label='优惠活动列表'],
+    [aria-label='礼品卡列表'],
+    [aria-label='邀请返佣列表']
+  )
+  td:first-child {
+  width: 6%;
+  white-space: nowrap;
+}
+.adminShell
+  .recordGrid
+  table:is([aria-label='优惠券列表'], [aria-label='优惠活动列表'], [aria-label='礼品卡列表'])
+  td:nth-child(2) {
+  width: 16%;
+}
+
+.recordGrid table[aria-label='礼品卡明细'] td:first-child {
+  width: 14%;
+}
+.recordGrid table[aria-label='礼品卡明细'] td:not(:nth-child(3)) {
+  white-space: nowrap;
+}
+.recordGrid table[aria-label='礼品卡明细'] td:nth-child(3) {
+  min-width: 180px;
+}

@@ -78,6 +78,11 @@ func DialPeer(ctx context.Context, addr, serverName string, roots *x509.CertPool
 		return nil, ErrNoEndpoint
 	}
 	return racing.First(ctx, addrs, 180*time.Millisecond, func(ctx context.Context, target string) (*quic.Conn, error) {
-		return quic.DialAddr(ctx, target, &tls.Config{ServerName: serverName, RootCAs: roots, MinVersion: tls.VersionTLS13, NextProtos: []string{ALPN}}, config())
+		// QUIC PING/ACK validates a quiet path without opening a billable
+		// stream or sending application data to a third-party probe target.
+		settings := config()
+		settings.KeepAlivePeriod = 5 * time.Second
+		settings.MaxIdleTimeout = 15 * time.Second
+		return quic.DialAddr(ctx, target, &tls.Config{ServerName: serverName, RootCAs: roots, MinVersion: tls.VersionTLS13, NextProtos: []string{ALPN}}, settings)
 	}, func(c *quic.Conn) { _ = c.CloseWithError(0, "unused") })
 }

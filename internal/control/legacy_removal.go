@@ -70,7 +70,7 @@ func (s *Server) legacyRemoval(q *request, kind string) (any, error) {
 }
 
 func inspectLegacyLine(q *request, tx pgx.Tx, p *api.LegacyRemoval) error {
-	e := tx.QueryRow(q, `SELECT l.name,l.revision,l.enabled,(SELECT count(*) FROM plan_lines WHERE line_id=l.id)
+	e := tx.QueryRow(q, `SELECT l.name,l.revision,l.enabled,(SELECT count(*) FROM effective_plan_lines WHERE line_id=l.id)
     FROM lines l JOIN agents a ON a.id=l.agent_id
     WHERE l.id=$1 AND l.retired_at IS NULL AND a.scope<>'host'
     AND NOT EXISTS(SELECT 1 FROM machine_services m WHERE m.agent_id=l.agent_id)

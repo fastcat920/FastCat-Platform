@@ -53,13 +53,15 @@ type Artifact struct {
 	SHA256 string `json:"sha256,omitempty"`
 }
 type Release struct {
-	Platform      string     `json:"platform"`
-	Version       string     `json:"version"`
-	Build         int64      `json:"build"`
-	RequiredBelow int64      `json:"required_below,omitempty"`
-	Rollout       int        `json:"rollout_bps"`
-	Notes         string     `json:"notes"`
-	Artifacts     []Artifact `json:"artifacts"`
+	Desktop       *DesktopPolicy          `json:"desktop,omitempty"`
+	Proofs        map[string]DesktopProof `json:"proofs,omitempty"`
+	Platform      string                  `json:"platform"`
+	Version       string                  `json:"version"`
+	Build         int64                   `json:"build"`
+	RequiredBelow int64                   `json:"required_below,omitempty"`
+	Rollout       int                     `json:"rollout_bps"`
+	Notes         string                  `json:"notes"`
+	Artifacts     []Artifact              `json:"artifacts"`
 }
 type Document struct {
 	Format     string    `json:"format"`
@@ -155,9 +157,18 @@ func (d Document) Validate() error {
 	if d.Format != Format || !slug.MatchString(d.Deployment) || d.Revision < 1 || d.Issued < 1 || d.Expires <= d.Issued || d.Expires-d.Issued > 30*86400 || !secure(d.API, true) || !urls(d.Sites) || !secure(d.Privacy, false) || !secure(d.Terms, false) || d.Features.Latency != "number" && d.Features.Latency != "icon" || d.Releases == nil || len(d.Releases) > len(formats) {
 		return ErrInvalid
 	}
-	seen := map[string]bool{}
+	// Installer authorization is confined to the authenticated panel release path.
 	for _, v := range d.Releases {
-		if seen[v.Platform] || !version.MatchString(v.Version) || v.Build < 1 || v.RequiredBelow < 0 || v.RequiredBelow > v.Build || v.Rollout < 0 || v.Rollout > 10000 || v.RequiredBelow > 0 && v.Rollout != 10000 || len(v.Notes) > 8192 || len(v.Artifacts) == 0 || len(v.Artifacts) > 4 {
+		if v.Desktop != nil || v.Proofs != nil {
+			return ErrInvalid
+		}
+	}
+	return validateReleases(d.Releases)
+}
+func validateReleases(releases []Release) error {
+	seen := map[string]bool{}
+	for _, v := range releases {
+		if !v.Desktop.valid(v) || seen[v.Platform] || !version.MatchString(v.Version) || v.Build < 1 || v.RequiredBelow < 0 || v.RequiredBelow > v.Build || v.Rollout < 0 || v.Rollout > 10000 || v.RequiredBelow > 0 && v.Rollout != 10000 || len(v.Notes) > 8192 || len(v.Artifacts) == 0 || len(v.Artifacts) > 4 {
 			return ErrInvalid
 		}
 		seen[v.Platform] = true
@@ -203,6 +214,7 @@ func (b Bootstrap) authenticate(raw []byte) (Document, error) {
 	}
 	return d, nil
 }
+
 func (b Bootstrap) Verify(raw []byte, now time.Time) (Document, error) {
 	d, e := b.authenticate(raw)
 	if e != nil {

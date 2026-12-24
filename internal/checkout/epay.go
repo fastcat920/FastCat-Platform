@@ -29,6 +29,8 @@ var (
 	refPattern    = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 )
 
+func ValidMerchantNumber(v string) bool { return orderPattern.MatchString(v) }
+
 func (c *EPay) Validate() bool {
 	c.URL = strings.TrimSuffix(strings.TrimRight(c.URL, "/"), "/submit.php")
 	c.Origin = strings.TrimRight(c.Origin, "/")
@@ -84,7 +86,7 @@ func (c EPay) Verify(v url.Values) (int64, bool) {
 	if err != nil || !hmac.Equal(expected, sig) || !strings.EqualFold(v.Get("sign_type"), "MD5") ||
 		v.Get("pid") != c.PID || v.Get("trade_status") != "TRADE_SUCCESS" ||
 		c.Type != "" && v.Get("type") != c.Type ||
-		!orderPattern.MatchString(v.Get("out_trade_no")) || !refPattern.MatchString(v.Get("trade_no")) ||
+		!ValidMerchantNumber(v.Get("out_trade_no")) || !refPattern.MatchString(v.Get("trade_no")) ||
 		strings.HasPrefix(v.Get("trade_no"), "internal-") ||
 		v.Has("currency") && v.Get("currency") != "CNY" || !amountPattern.MatchString(v.Get("money")) {
 		return 0, false

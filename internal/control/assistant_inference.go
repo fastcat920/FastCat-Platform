@@ -1,0 +1,217 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"fastcat.local/platform/api"
+	"fastcat.local/platform/internal/supportai"
+	"github.com/jackc/pgx/v5"
+)
+
+var aiDisabled = api.Error{Code: "ai_disabled"}
+var aiFailed = api.Error{Code: "ai_failed"}
+
+func (s *Server) aiSource(q *request) (any, error) {
+	var in struct {
+		URL, Ref string
+		Paths    []string
+	}
+	if q.decode(&in) != nil || !supportai.PublicURL(in.URL, false) {
+		return nil, api.Error{Code: "ai_url"}
+	}
+	if !s.throttle(q.r, "source-"+q.staff.ID, 15) {
+		return nil, api.Error{Code: "retry_later"}
+	}
+	if in.Paths != nil {
+		result, err := supportai.GitHub(q, s.AssistantTransport, in.URL, in.Ref, in.Paths)
+		if err != nil || !aiText(result["body"], 1, 200000) {
+			return nil, api.Error{Code: "ai_github"}
+		}
+		return result, nil
+	}
+	name, body, e := supportai.Website(q, s.AssistantTransport, in.URL)
+	if e != nil || !aiText(body, 1, 200000) {
+		return nil, api.Error{Code: "ai_source"}
+	}
+	return map[string]string{"name": name, "body": body}, nil
+}
+
+type aiConnection struct {
+	supportai.Connection
+	id, kind                   string
+	revision, providerRevision int64
+}
+
+func (s *Server) aiConnect(q *request, model, provider string) (aiConnection, error) {
+	var c aiConnection
+	var sealed []byte
+	e := s.DB.QueryRow(q, `SELECT p.id,p.name,p.protocol,p.endpoint,p.secret,p.revision,
+ coalesce(m.kind,''),coalesce(m.model,''),coalesce(m.max_tokens,0),coalesce(m.revision,0)
+ FROM support_ai_providers p LEFT JOIN support_ai_models m ON m.provider=p.id AND m.id=$1 AND m.enabled
+ WHERE p.enabled AND (($1<>'' AND m.id=$1) OR ($1='' AND p.id=$2))`, model, provider).Scan(
+		&c.id, &c.Provider, &c.Protocol, &c.Endpoint, &sealed, &c.providerRevision, &c.kind, &c.Model, &c.MaxTokens, &c.revision)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return c, aiDisabled
+	}
+	if e != nil {
+		return c, e
+	}
+	key, e := s.aiCipher().Open(nil, nil, sealed, aiBinding(c.id, c.Protocol, c.Endpoint))
+	if e != nil {
+		return c, api.Error{Code: "ai_key"}
+	}
+	c.Key = string(key)
+	c.Transport = s.AssistantTransport
+	return c, nil
+}
+
+func (s *Server) aiLog(q *request, c aiConnection, purpose string, started time.Time, used supportai.Usage, err error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(q), time.Second)
+	defer cancel()
+	_, _ = s.DB.Exec(ctx, `INSERT INTO support_ai_usage(provider,model,purpose,success,input_tokens,output_tokens,duration,at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, c.Provider, c.Model, purpose, err == nil, used.Input, used.Output, time.Since(started).Milliseconds(), started.Unix())
+}
+
+func (s *Server) aiDiscover(q *request) (any, error) {
+	var rec api.AIRecord
+	if q.decode(&rec) != nil || !shortName.MatchString(rec.ID) {
+		return nil, bad
+	}
+	if !s.throttle(q.r, "models-"+q.staff.ID, 12) {
+		return nil, api.Error{Code: "retry_later"}
+	}
+	c, e := s.aiConnect(q, "", rec.ID)
+	if e != nil {
+		return nil, e
+	}
+	if rec.Revision != c.providerRevision {
+		return nil, conflict
+	}
+	choices, e := c.Discover(q)
+	if e != nil {
+		return nil, api.Error{Code: "ai_discovery"}
+	}
+	return choices, nil
+}
+
+func (s *Server) aiTest(q *request) (any, error) {
+	var rec api.AIRecord
+	if q.decode(&rec) != nil || !shortName.MatchString(rec.ID) {
+		return nil, bad
+	}
+	if !s.throttle(q.r, "model-test-"+q.staff.ID, 20) {
+		return nil, api.Error{Code: "retry_later"}
+	}
+	c, e := s.aiConnect(q, rec.ID, "")
+	if e != nil {
+		return nil, e
+	}
+	if rec.Revision != c.revision {
+		return nil, conflict
+	}
+	start := time.Now()
+	var used supportai.Usage
+	if c.kind == "chat" {
+		c.MaxTokens = min(128, c.MaxTokens)
+		_, used, e = c.Complete(q, "This is a connection test.", "Reply with OK.")
+	} else {
+		_, used, e = c.Embed(q, []string{"FastCat"})
+	}
+	s.aiLog(q, c, "test", start, used, e)
+	if e != nil {
+		return nil, aiFailed
+	}
+	return map[string]int64{"duration": time.Since(start).Milliseconds()}, nil
+}
+
+// Checking a thread is separate from composing the prompt. Only the explicit
+// question and scoped knowledge are inputs. Never copy support_messages.
+func (s *Server) aiGenerate(q *request) (any, error) {
+	var in struct {
+		Agent, Question, Thread string
+		Revision                int64
+	}
+	draft := q.r.Pattern == "POST /v1/admin/support/ai/draft"
+	if q.decode(&in) != nil || draft != (in.Thread != "") || !shortName.MatchString(in.Agent) || in.Revision < 1 || !aiText(in.Question, 1, 1500) {
+		return nil, bad
+	}
+	if !s.throttle(q.r, "draft-"+q.staff.ID, 20) {
+		return nil, api.Error{Code: "retry_later"}
+	}
+	var a api.AIAgent
+	check := func() error {
+		return pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+			if draft {
+				if _, err := threadFor(q, tx, in.Thread); err != nil {
+					return err
+				}
+			}
+			return tx.QueryRow(q, aiAgentSelect+" WHERE a.id=$1 AND a.revision=$2 AND a.enabled", in.Agent, in.Revision).Scan(
+				&a.ID, &a.Revision, &a.Name, &a.Profession, &a.Description, &a.Instructions, &a.Model, &a.Fallback, &a.Scope, &a.Collections, &a.Detail, &a.Markdown, &a.Datetime, &a.Enabled)
+		})
+	}
+	if err := check(); err != nil {
+		return nil, err
+	}
+	selected := a.Collections
+	switch a.Scope {
+	case "none":
+		selected = []string{}
+	case "all":
+		selected = nil
+	case "selected":
+		if len(selected) == 0 {
+			return nil, conflict
+		}
+	}
+	ctx, cancel := context.WithTimeout(q, 17*time.Second)
+	defer cancel()
+	sources, e := s.aiMatches(ctx, q, in.Question, selected, 4, true)
+	if e != nil {
+		return nil, e
+	}
+	system, references := supportai.Prompt(a, sources)
+	purpose := "debug"
+	if draft {
+		purpose = "draft"
+	}
+	var last error = aiDisabled
+	for i, model := range []string{a.Model, a.Fallback} {
+		if model == "" || ctx.Err() != nil {
+			break
+		}
+		if i > 0 {
+			if err := check(); err != nil {
+				return nil, err
+			}
+		}
+		c, err := s.aiConnect(q, model, "")
+		if err != nil || c.kind != "chat" {
+			if err != nil && !errors.Is(err, aiDisabled) {
+				last = err
+			}
+			continue
+		}
+		call := ctx
+		stop := func() {}
+		if i == 0 && a.Fallback != "" {
+			call, stop = context.WithTimeout(ctx, 8*time.Second)
+		}
+		start := time.Now()
+		answer, used, err := c.Complete(call, system, references+"问题\n"+strings.TrimSpace(in.Question))
+		stop()
+		s.aiLog(q, c, purpose, start, used, err)
+		if err != nil {
+			last = aiFailed
+			continue
+		}
+		// A handoff or permission change during the network call invalidates the result.
+		if err = check(); err != nil {
+			return nil, err
+		}
+		return api.AIAnswer{Text: answer, Model: c.Model, Fallback: i > 0, Sources: sources}, nil
+	}
+	return nil, last
+}

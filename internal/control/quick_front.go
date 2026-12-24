@@ -83,7 +83,7 @@ func provisionFront(q *request, tx pgx.Tx, agent string, raw []byte) error {
 	if _, err = tx.Exec(q, "INSERT INTO plan_lines(plan_id,line_id) SELECT unnest($2::text[]),$1", agent, v.Plans); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(q, "INSERT INTO line_paths(line_id,group_id) VALUES($1,$1)", agent); err != nil {
+	if _, err = tx.Exec(q, "INSERT INTO line_paths(line_id,group_id) VALUES($1,'')", agent); err != nil {
 		return err
 	}
 	_, err = tx.Exec(q, "INSERT INTO path_hops(line_id,agent_id,pos,revision) VALUES($1,$1,0,1),($1,$2,1,$3)", agent, exit, rev+1)

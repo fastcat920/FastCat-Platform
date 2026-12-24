@@ -25,8 +25,13 @@ services:
       retries: 30
   api:
     <<: *runtime
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"]
     env_file: ["${FCP_STACK_DIR:?}/api.env"]
     networks: [database,entry]
+    volumes:
+      - "agents:/opt/fcp-agents:ro"
+    environment:
+      FCP_NODE_DIR: ${FCP_STACK_AGENT_ROOT:-}
     ports:
       - "127.0.0.1:${FCP_STACK_PORT:?}:8080"
     depends_on:
@@ -36,6 +41,18 @@ services:
       interval: 3s
       timeout: 4s
       retries: 20
+  agent-load:
+    profiles: [distribution]
+    image: ${FCP_STACK:?}-storage:${FCP_IMAGE_TAG:?}
+    pull_policy: never
+    entrypoint: ["/bin/sh", "-ec"]
+    network_mode: none
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 32
+    volumes:
+      - "agents:/opt/fcp-agents"
   worker:
     <<: *runtime
     command: ["/worker"]
@@ -48,3 +65,4 @@ networks:
   database: {internal: true}
 volumes:
   data: {}
+  agents: {}

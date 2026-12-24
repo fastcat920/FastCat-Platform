@@ -1,37 +1,43 @@
-# 控制台本地部署
+# 主站安装、分域、升级与回退
 
 用于单机隔离部署。一个环境包含 API、编译后的官网与管理台、后台任务和 PostgreSQL 17。控制台地址默认是 `http://127.0.0.1:18080/#/console`。只在主机回环开放 API 端口。任务进程和数据库均不发布端口。原生应用使用 HTTPS，手机上的回环地址指向手机本身。
 
 ## 准备
 
-从仓库根目录运行。需要 Go 1.26、Node.js 与 npm、Python 3、Docker、支持 `up --wait` 的 Compose 和匹配架构的 `postgres:17-alpine` 本地镜像。构建命令不会主动拉取数据库镜像。可将 `FCP_POSTGRES_IMAGE` 指向已验证并下载的 PostgreSQL 17 Alpine 镜像摘要。若 Docker 没有 Compose 插件，脚本也会查找 `build/tools/docker-compose` 和 PATH 中的 `docker-compose`。
+从仓库根目录运行。需要 Go 1.26、Node.js 与 npm、Python 3、Bash、tar、sha256sum 或 shasum、Docker、支持 `up --wait` 的 Compose 和匹配架构的 `postgres:17-alpine`、`php:8.4-cli-alpine` 本地镜像。首次构建前执行 `docker pull postgres:17-alpine` 和 `docker pull php:8.4-cli-alpine`。也可通过 `FCP_PHP_IMAGE` 指定已验证的 PHP CLI Alpine 镜像摘要。构建会离线检查云资源模块所需的 PHP 和扩展。可将 `FCP_POSTGRES_IMAGE` 指向已验证并下载的 PostgreSQL 17 Alpine 镜像摘要。若 Docker 没有 Compose 插件，脚本也会查找 `build/tools/docker-compose` 和 PATH 中的 `docker-compose`。
 
 先按[原生端配置](../../docs/native.md)生成引导文件。将同一份公开 `bootstrap.json` 交给部署机和所有客户端构建机。离线签名私钥保留在签名机。
+
+如需启用[桌面自动更新](../../docs/desktop-update.md)，在初始化前设置独立的 `FCP_UPDATE_PUBLIC_KEY`。已有站点使用 `bash tools/stack.sh update-key local-demo` 写入公钥，再按本页升级流程让 API 重新加载。公钥要和客户端内置值一致。
 
 ```sh
 umask 077
 export FCP_OSS_BOOTSTRAP="$PWD/.local/oss/bootstrap.json"
 export FCP_STACK_PORT=18080
-bash tools/stack.sh init local-demo
-bash tools/stack.sh build local-demo
-bash tools/stack.sh up local-demo
+# 如需同时开放服务器接入，在 install 前把 FCP_STACK_AGENT_DIR 设为已签名的双架构包目录。
+bash tools/stack.sh install local-demo
 bash tools/stack.sh status local-demo
 curl --fail http://127.0.0.1:18080/v1/ready
 bash tools/stack.sh manager local-demo
 ```
 
-1. `init` 校验公开引导文件，然后创建 `.local/stacks/local-demo`。目录权限为 0700，私密文件为 0600。重复初始化会失败，防止意外替换已有凭据。站点名须为 3 至 31 个小写字母、数字或短横线，以字母开头。
+`install` 依次完成 `init`、可选的 `agents`、`build`、`up`。仅用于首次部署，已有安装目录或同名数据卷时停止。分步执行时每一步都带同一个站点名。若安装中断，保留原目录和数据卷，从未成功的一步继续。
+
+1. `init` 校验公开引导文件，然后创建 `.local/stacks/local-demo`。顶层目录权限为 0700，私密文件为 0600。重复初始化会失败，防止意外替换已有凭据。站点名须为 3 至 31 个小写字母、数字或短横线，以字母开头。
 2. `build` 检查接口契约、打包网页，针对 Docker 宿主的 x64 或 ARM64 构建服务程序。数据库初始化脚本创建两个非超级用户。API 和任务进程使用不同凭据，平台容器为只读根文件系统，使用用户 65532 并移除 Linux capabilities。
 3. `up` 先等待数据库和 API 就绪，再应用[任务进程授权](worker.sql)并启动任务。`/v1/health` 检查进程，`/v1/ready` 还检查数据库。
 4. `manager` 在交互终端创建首位主管。打开 `/#/console`，以具名主管登录，创建运维、客服等员工。保持主管会话有效，执行 `bash tools/stack.sh retire-bootstrap local-demo`。脚本确认有效会话后移除初始令牌并重建 API。禁用最后一名主管会被拒绝。建议另外准备独立的主管账号并保管恢复信息。
-5. 在管理台创建套餐并配置价格、设备数和配额。按[主机部署](../README.md)签发一次性凭证、纳管落地与前置，再用具名命令行配置线路。需要开放注册时，把 `FCP_SIGNUP_PLAN` 设为已存在的计划 ID，并在已签名文档中开启注册。
+5. 在「会员业务 → 套餐管理」创建未上架套餐，配置价格、设备数和配额。在「网络管理 → 服务器」接入落地及可选前置，在「线路管理」部署、授权并诊断。确认授权后再上架。注册开关需与签名配置一致。在「系统设置 → 注册设置」开启赠送前，目标套餐要有启用的线路。
 6. 发布员在管理台预览并确认发布签名对象。原站提供 `/oss/fastcat.json`。使用该路径时，让引导文件内的 HTTPS 域名指向反向代理后的同一路径。如果使用独立 OSS，仍须由受控分发过程将相同字节复制到每个镜像并验签。内置发布台没有云桶写入权限。
 
 ## 运维
 
 - API 的预算和注册开关写入该环境 `api.env`，任务预算写入 `worker.env`，预算以分为单位。默认只发站内消息。任务进程默认只有内部网络，外部通知需要另行配置精确的出站访问权限。支付服务、云供应商和外部网络未在此模板中开通。
-- 升级前先备份数据库、环境目录及使用的镜像，记录 `current` 中的标签，验证恢复。部署新代码时重新运行 `build` 和 `up`。数据库变更要独立评估回退兼容性。重新构建不会自动回退数据库。`down` 保留命名数据卷，不能用重新初始化代替备份恢复。
+- 更新已有站点前，安全保存安装目录和现有镜像，记录 `current` 与 `previous`。单站点同一时间只执行一次维护命令。`bash tools/stack.sh upgrade local-demo` 先备份并实际恢复验证，再构建并切换 API 与任务进程。两项健康后才更换当前标签。`bash tools/stack.sh rollback local-demo` 也要先完成备份验证，再切回上次成功镜像。成功后保留切换前的标签，可再次切回。两条命令都保留原数据库容器和数据卷。
+- 单独 `build` 仅准备候选镜像，`up` 可能应用候选，二者不执行自动备份。切换若在部分容器启动后中断，检查 `status` 和容器日志。恢复正确配置后再次 `up`。若要恢复切换前的应用，先隔离未成功的 `candidate` 文件再 `up`，确认运行版本与 `current` 一致。勿将 `rollback` 当成撤销数据库变更的命令。回退前须验证旧二进制可读写当前表结构。涉及破坏性表变更时另定恢复方案。
+- `down` 只停止本环境并保留命名卷。官网与 API 更新不重启已接入服务器。Agent 升级请在服务器页选定小批机器，核实版本、连接和计量后再扩大。
 - 不要将 `*.env`、`.local`、原始转储、签名种子、临时邀请或完整 Compose 展开结果上传到仓库。数据库凭据与环境密钥需要安全备份。生产还需 TLS 终止、限流、高可用、密钥托管、监控、备份恢复和外网实测。
+- `bash tools/test-stack.sh` 创建随机临时环境。它检查启动、权限、具名登录、初始凭据停用、发布去重、HTTP 缓存验证和重建后持久化，最后仅回收本轮隔离实例、测试密钥与临时卷。
 
 ## 私有备份与恢复检查
 
@@ -42,7 +48,59 @@ id=$(bash tools/stack.sh backup local-demo)
 bash tools/stack.sh verify-backup local-demo "$id"
 ```
 
+- 新备份在同一只读快照中执行 `pg_dump` 和[业务表清单](inventory.sql)。恢复验证在独立库逐表核对行数和内容摘要，再校验业务总账。未包含逐表清单的旧格式备份不可作为自动升级的验证依据。先在当前版本重新备份。
 - 每次在 `.local/stacks/local-demo/backups` 创建独立目录。完整生成后会包含 fastcat.dump 和带 SHA-256、HMAC、时间、原镜像与引导摘要的 manifest.json。仅可使用命令完整返回的标识。失败生成的半成品没有清单，不能进入恢复验证。
 - 首次备份在本栈目录生成私有 backup.key。单独安全托管该密钥和安装配置，异地保存时使用加密介质和访问控制。转储本身包含敏感业务数据，当前命令没有对内容加密。HMAC 检测篡改的前提是校验密钥仍然可信。
 - 恢复时使用当前安装的存储镜像启动断网、只读容器，仅在内存临时卷恢复，结束自动回收。默认 1024 MiB，可按需要设置 `FCP_VERIFY_TMPFS_MB`。权限或标签、完整性、恢复、核账任意一项失败都应停止更新，保持原库运行。旧备份的跨主版本升级须另做恢复验证。
-- 恢复检查不覆盖运行中的库。生产恢复还需独立准备安装配置、应用和任务账号授权、镜像与证书，在新库恢复并复核备份时间点后的增量，按迁移验收清单批准切换。备份和检验命令不删除历史数据。
+- 恢复检查不覆盖运行中的库。生产恢复还需独立准备安装配置、应用和任务账号授权、镜像与证书，在新库恢复并复核备份时间点后的增量，按[迁移验收清单](../../docs/phase-6.md)批准切换。备份和检验命令不删除历史数据。
+
+## 接入与分发 Agent
+
+按[服务器部署说明](../README.md)在受控签名环境生成公开分发目录。生产环境请用现有的 Agent 发布密钥。分发目录之外保管本机签名材料。
+
+```sh
+bash tools/stack.sh agents local-demo /path/to/signed-agent-directory
+bash tools/stack.sh up local-demo
+curl --fail http://127.0.0.1:18080/agent-dist/managed/sha256
+```
+
+首次暂存前请独立核实分发目录的来源、安装脚本摘要和 `release.pub` 指纹。目录内的公钥本身无法证明分发来源。脚本只接受 `install.sh`、公钥和 amd64、arm64 双架构的一组文件。两份发布清单和二进制须通过核验。后续更新必须使用相同公钥和更高构建号。`up` 对传入分发卷的文件再次核对摘要。已有同名构建若内容不同，停止操作并排查存储差异。API 只读挂载。仅替换分发包不会把旧机器重新注册，也不会自动触发远端升级。
+
+## 独立域名与迁移
+
+同一站点可直接使用根地址、`/#/member` 与 `/#/console`。在「系统设置 → 平台设置」登记的地址用于生成链接。设置不会修改 DNS、申请证书、切换代理或更改已签名的客户端 API。更改前先完成域名、TLS 和入口验证。
+
+| 用途 | 配置键 | 域名提供的内容 |
+| --- | --- | --- |
+| 官网 | website | 网页、公开信息、商店和正式下载。访客在会员入口建立会话，登录后可接续 |
+| 会员 | member | 网页、登录、个人业务、会话和支付结果页 |
+| 管理 | admin | 网页、员工登录、管理接口和托管安装脚本摘要。可单独放到内网 |
+| 客户端 | api | 设备登录与会员业务、线路授权、健康检查和签名配置 |
+| 服务器 | agent | 安装包下载、注册和 Agent 通信 |
+| 支付 | payment | 支付通知、退款回执和用户返回。回跳只定位订单，金额及状态以核验后的服务端记录为准 |
+
+分域时，复制[域名配置示例](origins.example.json)，将占位值换成与平台设置一致的 HTTPS 源地址，不附加路径、查询参数或结尾斜杠。允许多个用途绑定同一域名，开放范围取并集。每个边缘进程只需要它所服务的用途。即使省略平台设置中的 Agent 地址而沿用 API 域名，也要在网关将 `agent` 绑定到该域名。不要让公开域名同时具有 `admin` 用途。
+
+```sh
+# 从仓库根目录执行，网页产物会编入 edge
+(cd apps/web && npm ci --ignore-scripts --no-fund --no-audit && npm run build)
+go build -tags web -trimpath -o build/edge ./cmd/edge
+build/edge -listen 127.0.0.1:8081 -origins /path/to/origins.json \
+  -upstream http://127.0.0.1:18080
+```
+
+- 在经批准的 TLS 终止代理后运行 edge，向 `127.0.0.1:8081` 传递原始 Host、路径、签名所用请求头和支付查询串。外层代理按已配置域名校验 TLS 主机与 Host，限制管理入口的来源。不要让公网直接到达上游端口。边缘进程没有数据库或签名凭据。
+- **迁出官网**时，独立主机运行 edge，只配置需要的入口，固定上游改为可验证证书的受控 HTTPS 地址，保持原 Host。上游须能处理所有相应接口，不能绕回本机边缘进程。会员入口保持原域名。会话保存在原始浏览器来源中，直接更换会员域名可能需要重新登录。
+- **迁出 API**时，携带同一套部署标识、授权签名种子、CA、支付和任务配置，先对新实例完成就绪检查。保留旧 API 和 Agent 地址，经代理更换上游。若修改对外 API 地址，先向受支持的客户端发布新的签名配置并保留旧域名的兼容期。已安装 Agent 仍需原注册地址可达。
+- **迁出数据库**时，在单独环境恢复备份，建立原数据库角色、对象所有权和任务权限。切换窗口暂停写入，收齐支付和用量回执，补齐尾差并比对库存、授权和流水。同步调整 API 与任务进程的 `FCP_DB`，新库使用受限私网及经过验证的 TLS。一次只允许一套写入方。内置 Compose 的备份和授权命令始终针对同栈数据库，换到外置库后需改用该库的备份、授权及恢复流程。
+- 各次变更分别验证登录、设备授权、既有订单、旧 Agent 心跳、实时收发与增量计费。若发现权限扩大、支付重复、流量偏差或下载校验失败，暂停扩大范围，保留已有交易。数据库恢复与跨系统回填参见[迁移演练](../../docs/phase-6.md)。
+
+## 下载发布
+
+管理后台在「版本发布」填写更新说明、版本、构建号与 HTTPS 地址，详见[面板发布流程](../../docs/distribution.md)。官网与会员中心读取 `GET /v1/public/downloads`，每 60 秒刷新，标签页从隐藏变为可见时也会刷新。直装包在发布时自动计算摘要，Apple 链接校验域名与路径，需要自行确认商店已上架。已由面板接管的平台暂停或撤回后，不会切回旧签名清单。
+
+以下核验流程适用于尚未由面板接管的旧签名清单。
+
+- 灰度与 TestFlight 不进入正式下载。候选版本未通过时保留仍有有效签名且通过校验的上一正式版本。若无可用记录，隐藏该下载。撤下平台清除该平台的公开核准记录。重发相同构建不能替换文件内容。
+- 主站启动、发布及定时检查会安排任务。成功后约 12 小时复核，失败后约 10 分钟再试，超过 24 小时未成功复核的记录不再提供。为实际下载预留带宽，直链需要允许服务端直接通过 HTTPS 读取，不能依赖登录、内网地址或重定向。多副本通过数据库租约协调。
+- Apple 渠道按分享链接中的商店 ID 与地区查验 [Apple Lookup API](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/LookupExamples.html)。链接未标地区时默认美国区。公开目录只核对可见版本和平台，不证明内部构建号、公证或设备安装成功。上线前还要在目标地区和实际设备复验。

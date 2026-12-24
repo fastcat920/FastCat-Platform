@@ -1,0 +1,431 @@
+.adminShell {
+  --rail: 220px;
+  --bg: #f5f6f9;
+  --bg2: #e5efff;
+  --faint: #eef1f5;
+  --ink: #1c2026;
+  --quiet: #636d7b;
+  --border: #e3e6eb;
+  --primary: #1263e5;
+  --ok: #108348;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.5;
+}
+@media (prefers-color-scheme: dark) {
+  .adminShell {
+    --bg: #0e1420;
+    --bg2: #193454;
+    --faint: #1c293d;
+    --surface: #151f30;
+    --ink: #eff3fa;
+    --quiet: #a5b3c7;
+    --border: #29384e;
+    --primary: #80baff;
+    --ok: #55d993;
+  }
+}
+.adminShell :is(button, select, input:not([type='checkbox'], [type='radio']), textarea) {
+  border-radius: 7px;
+}
+.adminShell
+  :where(button:not(.icon, .itemName), select, input:not([type='checkbox'], [type='radio']), textarea) {
+  min-height: 34px;
+  padding: 6px 12px;
+}
+.adminShell button.primary {
+  min-height: 36px;
+}
+.adminShell .card {
+  border-radius: 12px;
+  padding: 18px 20px;
+  box-shadow: 0 2px 6px #15234105;
+}
+.adminShell .card > header {
+  gap: 10px;
+}
+.adminShell .stack {
+  gap: 14px;
+}
+.adminShell :is(h1, h2, strong) {
+  letter-spacing: 0;
+  font-weight: 600;
+}
+.adminShell h2 {
+  font-size: 16px;
+}
+.adminShell .title h1 {
+  font-size: 18px;
+  margin-right: auto;
+}
+.adminShell .title {
+  gap: 10px;
+  justify-content: flex-start;
+}
+.adminShell .title .icon {
+  border: 0;
+  background: transparent;
+  width: 34px;
+  min-height: 34px;
+}
+.adminShell .title .icon:hover {
+  background: var(--bg2);
+}
+.adminShell nav button {
+  color: var(--ink);
+  font-weight: 400;
+  gap: 11px;
+}
+.adminShell nav button[aria-current] {
+  background: var(--bg2);
+  color: var(--primary);
+  font-weight: 600;
+}
+.adminShell nav button:hover {
+  color: var(--primary);
+}
+.adminShell nav button svg {
+  width: 17px;
+  height: 17px;
+}
+.adminShell .workbenchBar {
+  padding: 6px 14px 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.adminShell .networkTabs button {
+  border-radius: 0;
+  padding: 10px 12px;
+}
+.adminShell .operatorRow {
+  padding-block: 14px;
+}
+.adminShell .pill {
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+.adminShell :is(.routeTrack .hop, .machineSlot, .memberLog) {
+  border-radius: 8px;
+}
+.adminShell dialog:not(.sidePanel) {
+  border-radius: 14px;
+}
+@media (min-width: 701px) {
+  .adminShell aside {
+    padding: 0 10px 15px;
+    gap: 8px;
+  }
+  .adminShell aside .brand {
+    height: 60px;
+    flex: none;
+    margin: 0 10px;
+    font-size: 20px;
+  }
+  .adminShell aside .brand img {
+    width: 30px;
+    height: 30px;
+  }
+  .adminShell aside .caption {
+    margin: 0 12px 3px;
+    overflow-wrap: anywhere;
+  }
+  .adminShell nav {
+    gap: 3px;
+  }
+  .adminShell nav button,
+  .adminShell .exit {
+    padding: 10px 14px;
+    min-height: 40px;
+  }
+  .adminShell main {
+    --pad: clamp(14px, 1.6vw, 28px);
+    padding: 0 var(--pad) 42px;
+    max-width: none;
+  }
+  .adminShell .title {
+    background: var(--surface);
+    margin: 0 calc(-1 * var(--pad)) 18px;
+    padding: 0 var(--pad);
+    height: 60px;
+    border-bottom: 1px solid var(--border);
+  }
+  .adminShell.compactRail {
+    --rail: 68px;
+  }
+  .adminShell.compactRail aside :is(.caption, span) {
+    display: none;
+  }
+  .adminShell.compactRail .brand {
+    font-size: 0;
+    gap: 0;
+    margin: auto auto 0;
+    margin-top: 0;
+    justify-content: center;
+  }
+  .adminShell.compactRail aside button {
+    justify-content: center;
+  }
+}
+@media (min-width: 701px) and (max-width: 930px) {
+  .adminShell {
+    --rail: 166px;
+  }
+}
+.hostOverview,
+.hostTiles {
+  display: grid;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.hostOverview {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-bottom: 18px;
+}
+.hostOverview > div {
+  border-radius: 9px;
+  background: var(--faint);
+  padding: 12px 16px;
+  display: grid;
+  gap: 3px;
+}
+.hostOverview span,
+.hostOverview small {
+  font-size: 12px;
+  color: var(--quiet);
+}
+.hostOverview strong {
+  font-size: clamp(18px, 1.6vw, 24px);
+}
+.hostTools,
+.hostMode {
+  display: flex;
+  align-items: center;
+}
+.hostTools {
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.hostMode button {
+  padding: 6px 11px;
+  color: var(--quiet);
+}
+.hostMode svg {
+  width: 17px;
+  height: 17px;
+}
+.hostMode button:first-child {
+  border-radius: 7px 0 0 7px;
+}
+.hostMode button:last-child {
+  border-radius: 0 7px 7px 0;
+  margin-left: -1px;
+}
+.hostMode [aria-pressed='true'] {
+  position: relative;
+  z-index: 1;
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--bg2);
+}
+.hostTools .check {
+  gap: 6px;
+}
+.hostTools .check input {
+  margin: 0;
+}
+.hostTools .filterHosts {
+  flex: 1 1 640px;
+  gap: 8px;
+}
+.hostTools .filterHosts :is(input, select) {
+  padding: 6px 9px;
+  font-size: 13px;
+}
+.adminShell .machineCount {
+  justify-content: flex-start;
+  gap: 14px;
+  margin: 12px 0;
+}
+.hostTiles {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 275px), 1fr));
+  margin-top: 10px;
+}
+.hostTiles .machineRow {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface);
+  padding: 14px;
+  box-shadow: 0 2px 6px #15234108;
+}
+.hostTiles .machineRow:has(input:checked) {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--bg2) 30%, var(--surface));
+}
+.hostTiles .machineRow > div:nth-child(2) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  max-width: none;
+  flex-wrap: wrap;
+}
+.hostTiles .machineRow > div:nth-child(2) small {
+  margin: 0;
+}
+.hostTiles .hostTitle {
+  flex-wrap: wrap;
+}
+.hostTiles .itemName {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.hostBuild {
+  font-size: 11px;
+  color: var(--ok);
+  border: 1px solid color-mix(in srgb, var(--ok) 32%, transparent);
+  border-radius: 4px;
+  padding: 1px 5px;
+  margin-left: auto;
+}
+.hostState {
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.hostState:before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  border-radius: 50%;
+}
+.resourceBars {
+  display: grid;
+  gap: 7px;
+  color: var(--quiet);
+  font-size: 12px;
+}
+.resourceBars > div {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(48px, 1fr) 37px;
+  gap: 6px;
+}
+.resourceBars span:last-child {
+  text-align: right;
+  color: var(--ink);
+}
+.resourceBars meter {
+  width: 100%;
+  height: 7px;
+  appearance: none;
+  border: 0;
+  background: var(--faint);
+  border-radius: 5px;
+}
+.resourceBars meter::-webkit-meter-bar {
+  background: var(--faint);
+  border: 0;
+  height: 7px;
+}
+.resourceBars meter::-webkit-meter-optimum-value {
+  background: #20be69;
+  border-radius: 5px;
+}
+.resourceBars meter::-webkit-meter-suboptimum-value {
+  background: #f4ab34;
+  border-radius: 5px;
+}
+.resourceBars meter::-webkit-meter-even-less-good-value {
+  background: #eb5959;
+  border-radius: 5px;
+}
+.hostTiles .rowControls {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  flex-direction: row;
+  justify-content: flex-end;
+}
+.hostTiles .rowControls button {
+  font-size: 13px;
+  padding: 5px 10px;
+  min-height: 32px;
+}
+@media (max-width: 1050px) {
+  .hostOverview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 700px) {
+  .adminShell .railToggle {
+    display: none;
+  }
+  .adminShell main {
+    padding: 14px 10px 50px;
+  }
+  .adminShell aside {
+    padding-top: 10px;
+  }
+  .adminShell nav button {
+    padding: 8px 11px;
+    min-height: 38px;
+  }
+  .adminShell .card {
+    padding: 14px;
+  }
+  .adminShell .workbenchBar {
+    padding: 6px 8px 0;
+  }
+  .adminShell .networkTabs button {
+    padding: 9px 6px;
+  }
+  .hostOverview {
+    gap: 7px;
+  }
+  .hostOverview > div {
+    padding: 10px;
+  }
+  .hostOverview small {
+    font-size: 11px;
+  }
+  .adminShell .hostTiles .rowControls button {
+    min-height: 38px;
+  }
+}
+
+.memberRights label.check {
+  justify-content: space-between;
+  flex-direction: row-reverse;
+  margin: 0;
+}
+.memberRights input[role='switch'] {
+  appearance: none;
+  width: 40px;
+  height: 24px;
+  min-height: 0;
+  border-radius: 20px;
+  padding: 3px;
+  border: 0;
+  background: #8895aa;
+  cursor: pointer;
+}
+.memberRights input[role='switch']::before {
+  content: '';
+  display: block;
+  background: white;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+}
+.memberRights input[role='switch']:checked {background:#284ec9}
+.memberRights input[role='switch']:checked::before {transform:translateX(16px)}
+.memberRights input[role='switch']:disabled {opacity:.6;cursor:default}

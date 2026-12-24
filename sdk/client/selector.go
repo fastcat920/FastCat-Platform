@@ -66,6 +66,14 @@ func classify(e error) string {
 // Selected latency excludes the control API. Never treats a UDP write alone
 // as connectivity and never interprets a failed connection as a region.
 func (c Client) Choose(ctx context.Context, candidates []api.Line, roots *x509.CertPool, target string, timeout time.Duration) (*Selection, error) {
+	return c.choose(ctx, candidates, roots, target, timeout, false)
+}
+
+// Full diagnostics wait for every candidate. During repair one authorized
+// path suffices. Cancel remaining work and close late successful handshakes.
+func (c Client) choose(ctx context.Context, candidates []api.Line, roots *x509.CertPool, target string, timeout time.Duration, first bool) (*Selection, error) {
+	attempts, stop := context.WithCancel(ctx)
+	defer stop()
 	if timeout <= 0 {
 		timeout = 6 * time.Second
 	}
@@ -80,14 +88,21 @@ func (c Client) Choose(ctx context.Context, candidates []api.Line, roots *x509.C
 		wg.Go(func() {
 			select {
 			case slots <- struct{}{}:
-			case <-ctx.Done():
+			case <-attempts.Done():
 				out[i].report = Result{Line: l.ID, Status: "cancelled", Stage: "grant"}
 				return
 			}
 			defer func() { <-slots }()
-			deadline, cancel := context.WithTimeout(ctx, timeout)
+			if attempts.Err() != nil {
+				out[i].report = Result{Line: l.ID, Status: "cancelled", Stage: "grant"}
+				return
+			}
+			deadline, cancel := context.WithTimeout(attempts, timeout)
 			defer cancel()
 			out[i].conn, out[i].report = c.probe(deadline, l, roots, target)
+			if first && out[i].conn != nil && out[i].conn.Conn.Context().Err() == nil {
+				stop()
+			}
 		})
 	}
 	wg.Wait()
@@ -129,8 +144,10 @@ func Members(n api.Network, id string) []api.Line {
 		return n.Lines
 	}
 	ids := map[string]bool{}
+	found := false
 	for _, g := range n.Groups {
 		if g.ID == id {
+			found = true
 			for _, line := range g.Lines {
 				ids[line] = true
 			}
@@ -138,7 +155,9 @@ func Members(n api.Network, id string) []api.Line {
 	}
 	var out []api.Line
 	for _, l := range n.Lines {
-		if ids[l.ID] {
+		// An installed VPN profile may still name the former group. Keep
+		// it pinned to that exact authorized line, never to the whole list.
+		if ids[l.ID] || (!found && l.ID == id) {
 			out = append(out, l)
 		}
 	}
@@ -164,6 +183,20 @@ type destinationError struct{ error }
 
 func (e destinationError) Unwrap() error { return e.error }
 
+// Line selection and the list's latency measurements must follow the same
+// primary, GTM fallback and parallel-entry policy.
+func entranceOrder(l api.Line) ([]string, time.Duration) {
+	addresses := []string{l.Address}
+	delay := 500 * time.Millisecond
+	if options := l.Entrances; options != nil {
+		addresses = append(addresses, options.Fallback[:min(len(options.Fallback), 8)]...)
+		if options.Race {
+			delay = 0
+		}
+	}
+	return addresses, delay
+}
+
 // Physical entrances reach the same exit. Get a single grant for the selected
 // logical line; every connection still proves device possession on its own TLS session.
 func (c Client) openLine(ctx context.Context, l api.Line, roots *x509.CertPool, destination string) (*Selection, Result, error) {
@@ -173,23 +206,21 @@ func (c Client) openLine(ctx context.Context, l api.Line, roots *x509.CertPool, 
 		r.Status = classify(e)
 		return nil, r, e
 	}
-	options := l.Entrances
+	addresses, delay := entranceOrder(l)
 	l.Entrances = nil
-	addresses := []string{l.Address}
-	delay := 500 * time.Millisecond
-	if options != nil {
-		addresses = append(addresses, options.Fallback[:min(len(options.Fallback), 7)]...)
-		if options.Race {
-			delay = 0
-		}
-	}
 	start := time.Now()
 	r.Stage = "quic"
 	var downstream destinationError
 	selected, e := racing.First(ctx, addresses, delay, func(ctx context.Context, addr string) (*Selection, error) {
 		candidate := l
 		candidate.Address = addr
-		conn, err := protocol.Dial(ctx, addr, candidate.ServerName, roots, g.Token, c.Key)
+		token := g.Token
+		if len(g.Via) > 0 {
+			if proof, ok := g.Via[api.Hash([]byte(addr))]; ok {
+				token = proof
+			}
+		}
+		conn, err := protocol.Dial(ctx, addr, candidate.ServerName, roots, token, c.Key)
 		if err != nil {
 			return nil, err
 		}

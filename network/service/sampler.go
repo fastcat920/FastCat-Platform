@@ -44,6 +44,12 @@ func (s *Sampler) Sample() api.MachineInfo {
 	if runtime.GOOS != "linux" {
 		return info
 	}
+	readFields("/proc/uptime", func(f []string) {
+		if len(f) > 0 {
+			seconds, _, _ := strings.Cut(f[0], ".")
+			info.Uptime = max(0, decimal(seconds))
+		}
+	})
 	var ram, available, down, up int64
 	readFields("/proc/meminfo", func(f []string) {
 		if len(f) < 2 {

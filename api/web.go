@@ -1,6 +1,16 @@
 package api
 
+type PlanSummary struct {
+	Days   int64 `json:"days"`
+	Active bool  `json:"active"`
+	Renew  bool  `json:"renew"`
+	Soon   bool  `json:"soon"`
+	Reset  bool  `json:"reset"`
+}
 type WebOverview struct {
+	Marketing  MarketingInbox `json:"marketing"`
+	Summary    PlanSummary    `json:"summary"`
+	InviteURL  string         `json:"invite_url,omitempty"`
 	Account    Account        `json:"account"`
 	Wallet     Wallet         `json:"wallet"`
 	Store      []CatalogItem  `json:"store"`
@@ -9,6 +19,7 @@ type WebOverview struct {
 	CanAdvance bool           `json:"can_advance"`
 }
 type AccountLookup struct {
+	UseDefault bool `json:"use_default,omitempty"`
 	Account
 	Registered int   `json:"registered"`
 	Balance    int64 `json:"balance"`

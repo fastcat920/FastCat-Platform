@@ -68,7 +68,6 @@
 .operatorActions small {
   margin-right: auto;
 }
-.hostRow,
 .memberSearch,
 .personRow {
   display: grid;
@@ -112,7 +111,6 @@
   border-radius: 50%;
 }
 @media (max-width: 720px) {
-  .hostRow,
   .memberSearch,
   .personRow {
     grid-template-columns: minmax(0, 1fr);
@@ -122,9 +120,6 @@
   }
   .operatorRow .operatorActions small {
     flex-basis: 100%;
-  }
-  .hostRow button {
-    justify-self: start;
   }
   .routeTrack {
     flex-direction: column;

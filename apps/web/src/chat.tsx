@@ -1,20 +1,14 @@
-import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react'
+import { lazy, Suspense, useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import {
-  Headset,
-  Send,
-  ImagePlus,
-  CheckCheck,
-  X,
-  ArrowLeft,
-  ShieldCheck,
-  RefreshCw,
-} from 'lucide-react'
+import { Headset, Send, ImagePlus, CheckCheck, X, ArrowLeft, ShieldCheck, RefreshCw } from 'lucide-react'
 import { describe, Fault, key } from './api'
 import { at, bytes, label, now, Card, Empty, Line, Modal, useApp, useTask } from './ui'
 import type { Screen } from './ui'
+import { DutySettings } from './notification-desk'
+import { useSpace } from './workspace'
 import { timestamp } from './operators'
 import type {
+  Article,
   Thread,
   ChatMessage,
   ChatPhoto,
@@ -76,11 +70,22 @@ export function useUnread(menu: Screen[], tab: number, active: boolean) {
     ? menu
     : menu.map<Screen>((s, i) => (i === tab ? [s[0] + ' · ' + (n > 99 ? '99+' : n), s[1]] : s))
 }
-export function Visitor({ locked }: { locked: boolean }) {
-  const [open, toggle] = useState(false)
+export function Visitor({ locked, autoOpen = false }: { locked: boolean; autoOpen?: boolean }) {
+  const { features } = useApp()
+  const member = features.entry?.member
+  const [open, toggle] = useState(autoOpen)
+  function start() {
+    // Start guest chat on the member origin so login can prove ownership
+    // using the same tab-local key, without URL or cross-site storage tokens.
+    if (member && member !== location.origin) {
+      location.assign(member + '/#/login?chat=1&tab=help')
+      return
+    }
+    toggle(true)
+  }
   return (
     <>
-      <button type="button" disabled={locked} onClick={() => toggle(true)}>
+      <button type="button" disabled={locked} onClick={start}>
         <Headset />
         访客咨询
       </button>
@@ -119,47 +124,176 @@ export function Help({ guest = false }: { guest?: boolean }) {
   if (!value) return <Empty>正在打开会话…</Empty>
   return <Conversation id={value.id} key={value.id} />
 }
+type DraftBook = Map<string, { text: string; serial: string }>
 export function Desk() {
   const { api } = useApp()
+  const { target } = useSpace()
+  const [mode, filter] = useState(target.filter || '')
   const [chat, show] = useState('')
+  const drafts = useRef<DraftBook>(new Map())
   const { value, error, refetch } = useSync(
     useCallback(() => api.request<Thread[]>('/v1/admin/support'), [api]),
     4000,
-    !chat,
   )
   const { busy, run } = useTask()
-  if (chat) return <Conversation key={chat} id={chat} exit={() => show('')} />
+  const queue = value?.filter((x) =>
+    mode === 'waiting'
+      ? !x.assigned
+      : mode === 'mine'
+        ? x.mine
+        : mode === 'unread'
+          ? x.unread > 0
+          : mode === 'guest'
+            ? !x.member
+            : mode === 'member'
+              ? x.member
+              : true,
+  )
+  const first = value?.find((x) => !x.assigned)
+  const jumped = useRef('')
+  useEffect(() => {
+    if (!target.id || !value || jumped.current === target.id) return
+    const match = value.find((x) => x.id === target.id)
+    if (match) {
+      jumped.current = target.id
+      if (match.mine) show(match.id)
+      else filter('waiting')
+    }
+  }, [target.id, value])
+  function enter(x: Thread) {
+    run(async () => {
+      if (!x.mine) await api.request('/v1/admin/support/' + x.id + '/claim', {})
+      show(x.id)
+      refetch()
+    })
+  }
+  useEffect(() => {
+    if (!value) return
+    for (const id of drafts.current.keys()) {
+      if (!value.some((x) => x.id === id && x.mine) && chat !== id) drafts.current.delete(id)
+    }
+  }, [value])
   return (
-    <Card
-      title="接待队列"
-      extra={
-        <button type="button" onClick={refetch}>
-          <RefreshCw />
-          同步
-        </button>
-      }
-    >
-      {error && <Issue error={error} retry={refetch} />}
-      {value?.length === 0 && <Empty>当前没有待处理的会话</Empty>}
-      {value?.map((x) => (
-        <Line key={x.id} label={x.label} icon={Headset}>
-          {x.ticket && <small>{x.urgent ? '紧急工单' : '工单处理中'}</small>}
-          {x.unread > 0 && <span className="pill">{x.unread} 未读</span>}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
-                if (!x.mine) await api.request('/v1/admin/support/' + x.id + '/claim', {})
-                show(x.id)
-              })
-            }
-          >
-            {x.mine ? '继续接待' : '接单'}
-          </button>
-        </Line>
-      ))}
-    </Card>
+    <div className={'deskLayout' + (chat ? ' hasChat' : '')}>
+      <div className="deskList">
+        <Card
+          title="接待队列"
+          extra={
+            <button type="button" className="ghost" aria-label="同步会话" onClick={refetch}>
+              <RefreshCw />
+            </button>
+          }
+        >
+          <div className="stack">
+            <DutySettings />
+            <button
+              className="primary"
+              disabled={busy || !first || !!error}
+              onClick={() => first && enter(first)}
+            >
+              接待下一位
+            </button>
+            <select aria-label="会话分类" value={mode} onChange={(e) => filter(e.target.value)}>
+              <option value="">全部会话</option>
+              <option value="waiting">待接待</option>
+              <option value="mine">我的会话</option>
+              <option value="unread">未读</option>
+              <option value="guest">访客</option>
+              <option value="member">会员</option>
+            </select>
+            {error ? (
+              <Issue error={error} retry={refetch} />
+            ) : queue?.length === 0 ? (
+              <Empty>当前没有待处理的会话</Empty>
+            ) : (
+              queue?.map((x) => (
+                <div key={x.id} className="deskItem" aria-current={x.id === chat}>
+                  <strong>{x.label}</strong>
+                  <small>
+                    {timestamp(x.latest)}
+                    {x.unread > 0 ? ' · ' + x.unread + ' 未读' : ''}
+                  </small>
+                  <button disabled={busy || chat === x.id} onClick={() => enter(x)}>
+                    {chat === x.id ? '接待中' : x.mine ? '继续接待' : '接单'}
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </Card>
+      </div>
+      {chat ? (
+        <Conversation
+          key={chat}
+          id={chat}
+          drafts={drafts.current}
+          exit={(ended) => {
+            if (ended) drafts.current.delete(chat)
+            show('')
+            refetch()
+          }}
+        />
+      ) : (
+        <div className="deskHint">
+          <Empty>选择左侧会话，或按等待时间接待下一位</Empty>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ReplyPicker({ onDraft, close }: { onDraft: (text: string) => void; close: () => void }) {
+  const { api } = useApp()
+  const [q, find] = useState('')
+  const { value, error, refetch } = useSync(
+    useCallback(async () => {
+      const [replies, guides] = await Promise.all([
+        api.request<Article[]>('/v1/admin/support/replies'),
+        api.request<Article[]>('/v1/public/articles/web'),
+      ])
+      return [...replies, ...guides.filter((x) => x.kind === 'guide')].filter(
+        (x) => x.published && (!x.starts || x.starts <= now()),
+      )
+    }, [api]),
+    0,
+  )
+  const rows = value?.filter((x) =>
+    [x.title, x.category, x.body].join(' ').toLowerCase().includes(q.trim().toLowerCase()),
+  )
+  return (
+    <Modal title="插入回复" close={close}>
+      <div className="stack">
+        <input
+          type="search"
+          placeholder="搜索话术或已发布的指南"
+          aria-label="搜索回复"
+          value={q}
+          onChange={(e) => find(e.target.value)}
+        />
+        {error ? (
+          <Issue error={error} retry={refetch} />
+        ) : rows?.length === 0 ? (
+          <Empty>没有匹配的回复</Empty>
+        ) : (
+          rows?.map((x) => (
+            <div key={x.id}>
+              <small>
+                {x.kind === 'guide' ? '使用指南' : x.personal ? '个人回复' : '共享回复'} {x.category}
+              </small>
+              <Line
+                label={x.title}
+                onClick={() => {
+                  onDraft(x.body)
+                  close()
+                }}
+              >
+                填入草稿
+              </Line>
+            </div>
+          ))
+        )}
+      </div>
+    </Modal>
   )
 }
 
@@ -194,32 +328,28 @@ function encode(file: File): Promise<string> {
     reader.readAsDataURL(file)
   })
 }
+const AssistantDraft = lazy(() =>
+  import('./assistant-draft').then((m) => ({ default: m.AssistantDraft })),
+)
 function Assist({
+  current,
   t,
   base,
   changed,
   exit,
   onDraft,
 }: {
+  current: string
   t: Thread
   base: string
   changed: () => void
-  exit?: () => void
+  exit?: (ended?: boolean) => void
   onDraft: (text: string) => void
 }) {
   const { api, notify } = useApp()
+  const [draftOpen, openDraft] = useState(false)
   const [report, display] = useState<ServiceReport>()
   const [suggestions, pick] = useState<Suggestion[]>()
-  const [ticket, edit] = useState(false)
-  const [topic, setTopic] = useState('service')
-  const [urgent, setUrgent] = useState(false)
-  const [operationKey, renew] = useState(key)
-  const categories: Record<string, string> = {
-    billing: '订单问题',
-    service: '其他问题',
-    network: '网络问题',
-    account: '账号问题',
-  }
   const [confirm, ask] = useState(false)
   const { busy, run } = useTask()
   const canRead = t.diagnose_until > now(),
@@ -247,7 +377,6 @@ function Assist({
                 ? '等待客服接待'
                 : '发送消息后，客服会在这里回复。'}
         </small>
-        {t.ticket && <small>工单处理中 · {t.ticket.slice(0, 8)}</small>}
         {!t.member && <small>本页登录后将关联访客记录。请勿发送密码或验证码。</small>}
         {t.assigned && t.member && (
           <div className="actions">
@@ -291,13 +420,13 @@ function Assist({
       else if (op === 'refresh') {
         notify('刷新请求已交给授权设备')
         changed()
-      } else exit?.()
+      } else exit?.(true)
     })
   }
   return (
     <>
       <header>
-        <button type="button" className="ghost" onClick={exit}>
+        <button type="button" className="ghost" aria-label="返回接待队列" onClick={() => exit()}>
           <ArrowLeft />
           {t.label}
         </button>
@@ -305,7 +434,7 @@ function Assist({
           <button type="button" disabled={busy} onClick={() => operation('release')}>
             退回队列
           </button>
-          <button type="button" disabled={busy || !!t.ticket} onClick={() => operation('close')}>
+          <button type="button" disabled={busy} onClick={() => operation('close')}>
             结束会话
           </button>
         </div>
@@ -315,25 +444,26 @@ function Assist({
           type="button"
           disabled={busy}
           onClick={() =>
-            run(async () =>
-              pick(await api.request<Suggestion[]>(base + 'suggest', { thread: t.id })),
-            )
+            run(async () => pick(await api.request<Suggestion[]>(base + 'suggest', { thread: t.id })))
           }
         >
           推荐回复
         </button>
+        <button type="button" disabled={busy} onClick={() => openDraft(true)}>
+          AI 草稿
+        </button>
+        {draftOpen && (
+          <Suspense fallback={<small>正在加载…</small>}>
+            <AssistantDraft
+              thread={t.id}
+              onDraft={onDraft}
+              current={current}
+              close={() => openDraft(false)}
+            />
+          </Suspense>
+        )}
         {t.member && (
           <>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                renew(key())
-                edit(true)
-              }}
-            >
-              {t.ticket ? '解决工单' : '创建工单'}
-            </button>
             <button type="button" disabled={!canRead || busy} onClick={() => operation('diagnose')}>
               查看诊断
             </button>
@@ -347,67 +477,11 @@ function Assist({
           </>
         )}
       </div>
-      {t.ticket && (
-        <small>
-          {t.urgent ? '紧急工单' : '工单处理中'} · {categories[t.topic]} · {t.ticket.slice(0, 8)}
-        </small>
-      )}
-      {ticket && (
-        <Modal locked={busy} title={t.ticket ? '解决工单' : '创建工单'} close={() => edit(false)}>
-          <div className="stack">
-            {t.ticket ? (
-              <p>
-                确认已解决 {t.ticket.slice(0, 8)} 的{categories[t.topic]}？会话继续保留。
-              </p>
-            ) : (
-              <>
-                <label>
-                  问题分类
-                  <select value={topic} onChange={(e) => setTopic(e.target.value)}>
-                    {Object.entries(categories).map(([k, v]) => (
-                      <option key={k} value={k}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="batchConfirm">
-                  <input
-                    type="checkbox"
-                    checked={urgent}
-                    onChange={(e) => setUrgent(e.target.checked)}
-                  />
-                  紧急工单
-                </label>
-                <p className="caption">交接时工单跟随会话，接手的客服需要重新取得用户授权。</p>
-              </>
-            )}
-            <button
-              className="primary"
-              disabled={busy}
-              onClick={() =>
-                run(async () => {
-                  await api.request(base + 'ticket', {
-                    thread: t.id,
-                    key: operationKey,
-                    ...(t.ticket ? { ticket: t.ticket } : { topic, urgent }),
-                  })
-                  edit(false)
-                  changed()
-                  notify(t.ticket ? '工单已解决' : '已创建工单')
-                })
-              }
-            >
-              {t.ticket ? '确认解决' : '确认创建'}
-            </button>
-          </div>
-        </Modal>
-      )}
       {canRead && report && (
         <p className="summaryInfo">
-          {report.plan} · {at(report.expires)} · 已用 {bytes(report.used)} / {bytes(report.quota)} ·
-          设备 {report.devices} / {report.limit} · 可用线路 {report.available} / {report.lines} ·
-          最近订单 {report.last_order === 'none' ? '无' : label(report.last_order)}
+          {report.plan} · {at(report.expires)} · 已用 {bytes(report.used)} / {bytes(report.quota)} · 设备{' '}
+          {report.devices} / {report.limit} · 可用线路 {report.available} / {report.lines} · 最近订单{' '}
+          {report.last_order === 'none' ? '无' : label(report.last_order)}
         </p>
       )}
       {suggestions && (
@@ -454,15 +528,24 @@ function Assist({
     </>
   )
 }
-function Conversation({ id, exit }: { id: string; exit?: () => void }) {
+function Conversation({
+  id,
+  exit,
+  drafts,
+}: {
+  id: string
+  drafts?: DraftBook
+  exit?: (ended?: boolean) => void
+}) {
   const { api } = useApp()
   const base = exit ? '/v1/admin/support/' : '/v1/support/'
   const log = useRef<HTMLDivElement>(null)
   const seen = useRef(0)
   const saved = useRef<ChatMessage[]>([])
-  const [draft, type] = useState('')
+  const [draft, type] = useState(() => drafts?.get(id)?.text || '')
+  const [picker, pick] = useState(false)
   const [media, choose] = useState<File>()
-  const [serial, next] = useState(key)
+  const [serial, next] = useState(() => drafts?.get(id)?.serial || key())
   const [more, older] = useState(false)
   const [scroll, follow] = useState(true)
   const [past, history] = useState<ChatMessage[]>([])
@@ -481,12 +564,36 @@ function Conversation({ id, exit }: { id: string; exit?: () => void }) {
     2600,
   )
   const length = value?.messages.length
+  const ready = !!value && !error
+  useEffect(() => {
+    if (!ready) return
+    let alive = true
+    const send = (visible: boolean) => {
+      void api.request(base + 'presence', { thread: id, visible }).catch(() => {})
+    }
+    const sync = () => {
+      if (alive) send(!document.hidden && document.hasFocus() && scroll)
+    }
+    sync()
+    const timer = window.setInterval(sync, 20000)
+    document.addEventListener('visibilitychange', sync)
+    window.addEventListener('blur', sync)
+    window.addEventListener('focus', sync)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', sync)
+      window.removeEventListener('blur', sync)
+      window.removeEventListener('focus', sync)
+      send(false)
+    }
+  }, [ready, base, api, id, scroll])
   useLayoutEffect(() => {
     const e = log.current
     if (e && scroll) e.scrollTop = e.scrollHeight
   }, [length, scroll])
   useEffect(() => {
-    if (error || !value || !scroll || document.hidden) return
+    if (error || !value || !scroll || document.hidden || !document.hasFocus()) return
     const last = value.messages.at(-1)?.seq || 0
     if (!value.thread.unread || last <= seen.current) return
     seen.current = last
@@ -495,18 +602,23 @@ function Conversation({ id, exit }: { id: string; exit?: () => void }) {
     })
   }, [error, value, scroll, id, base, api])
   function write(x: string) {
+    const serial = key()
+    if (x) drafts?.set(id, { text: x, serial })
+    else drafts?.delete(id)
     type(x)
-    next(key())
+    next(serial)
   }
   function attach(x?: File) {
     choose(x)
-    next(key())
+    const serial = key()
+    if (draft) drafts?.set(id, { text: draft, serial })
+    next(serial)
   }
-  if (!value)
+  if (!value || (exit && error))
     return error ? (
       <div className="stack">
         {exit && (
-          <button type="button" onClick={exit}>
+          <button type="button" onClick={() => exit()}>
             返回队列
           </button>
         )}
@@ -518,112 +630,142 @@ function Conversation({ id, exit }: { id: string; exit?: () => void }) {
   return (
     <div className="talk">
       {error && <Issue error={error} retry={refetch} />}
-      <Assist t={value.thread} base={base} changed={refetch} onDraft={write} exit={exit} />
-      <div
-        ref={log}
-        className="feed"
-        role="log"
-        aria-label="聊天消息"
-        onScroll={(e) => {
-          const v = e.currentTarget
-          follow(v.scrollHeight - v.clientHeight - v.scrollTop < 30)
-        }}
-      >
-        {more && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
-                const before = (past[0] || value.messages[0])?.seq
-                const result = await api.request<ChatPage>(base + 'messages', {
-                  thread: id,
-                  before,
+      <section className="deskAssist">
+        <Assist
+          current={draft}
+          t={value.thread}
+          base={base}
+          changed={refetch}
+          onDraft={write}
+          exit={exit}
+        />
+        {exit && value.thread.member && value.thread.diagnose_until <= now() && (
+          <>
+            <small>会员同意后可查看诊断摘要。</small>
+            <button
+              onClick={() =>
+                write('为排查问题，请在会话中点击「授权客服诊断」。授权 5 分钟，可随时撤销。')
+              }
+            >
+              填入授权请求
+            </button>
+          </>
+        )}
+      </section>
+      <div className="deskChat">
+        {exit && (
+          <header>
+            <strong>{value.thread.label}</strong>
+            <button onClick={() => pick(true)}>插入回复</button>
+          </header>
+        )}
+        {picker && <ReplyPicker onDraft={write} close={() => pick(false)} />}
+        <div
+          ref={log}
+          className="feed"
+          role="log"
+          aria-label="聊天消息"
+          onScroll={(e) => {
+            const v = e.currentTarget
+            follow(v.scrollHeight - v.clientHeight - v.scrollTop < 30)
+          }}
+        >
+          {more && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  const before = (past[0] || value.messages[0])?.seq
+                  const result = await api.request<ChatPage>(base + 'messages', {
+                    thread: id,
+                    before,
+                  })
+                  const old = log.current?.scrollHeight || 0
+                  history((current) => result.messages.concat(current))
+                  older(result.more)
+                  requestAnimationFrame(() => {
+                    const e = log.current
+                    if (e) e.scrollTop += e.scrollHeight - old
+                  })
                 })
-                const old = log.current?.scrollHeight || 0
-                history((current) => result.messages.concat(current))
-                older(result.more)
-                requestAnimationFrame(() => {
-                  const e = log.current
-                  if (e) e.scrollTop += e.scrollHeight - old
-                })
-              })
-            }
-          >
-            加载更早消息
+              }
+            >
+              加载更早消息
+            </button>
+          )}
+          {past.length === 0 && length === 0 && <Empty>请描述遇到的问题</Empty>}
+          {[...past, ...value.messages].map((m) => {
+            const own = m.staff === !!exit
+            return (
+              <article key={m.seq} className={own ? 'sent' : ''}>
+                <small>
+                  {own ? '我' : m.name} · {timestamp(m.at)}
+                  {own && m.seq <= value.thread.peer_seen && <CheckCheck aria-label="已读" />}
+                </small>
+                <div className="bubble">
+                  {m.text}
+                  {m.file && <Picture file={m.file} base={base} />}
+                </div>
+              </article>
+            )
+          })}
+        </div>
+        {!scroll && (
+          <button type="button" onClick={() => follow(true)}>
+            查看最新消息
           </button>
         )}
-        {past.length === 0 && length === 0 && <Empty>请描述遇到的问题</Empty>}
-        {[...past, ...value.messages].map((m) => {
-          const own = m.staff === !!exit
-          return (
-            <article key={m.seq} className={own ? 'sent' : ''}>
-              <small>
-                {own ? '我' : m.name} · {timestamp(m.at)}
-                {own && m.seq <= value.thread.peer_seen && <CheckCheck aria-label="已读" />}
-              </small>
-              <div className="bubble">
-                {m.text}
-                {m.file && <Picture file={m.file} base={base} />}
-              </div>
-            </article>
-          )
-        })}
-      </div>
-      {!scroll && (
-        <button type="button" onClick={() => follow(true)}>
-          查看最新消息
-        </button>
-      )}
-      <form
-        className="compose"
-        onSubmit={submit(async () => {
-          const image = media ? await encode(media) : undefined
-          await api.request(base + 'send', { thread: id, text: draft.trim(), key: serial, image })
-          write('')
-          choose(undefined)
-          follow(true)
-          refetch()
-        })}
-      >
-        <textarea
-          aria-label="消息"
-          rows={2}
-          placeholder="输入消息…"
-          value={draft}
-          maxLength={2000}
-          disabled={busy}
-          required={!media}
-          onChange={(e) => write(e.target.value)}
-        />
-        <footer>
-          {media ? (
-            <button type="button" className="ghost" onClick={() => attach()}>
-              <X />
-              移除图片
+        <form
+          className="compose"
+          onSubmit={submit(async () => {
+            const image = media ? await encode(media) : undefined
+            await api.request(base + 'send', { thread: id, text: draft.trim(), key: serial, image })
+            if (!drafts || drafts.get(id)?.serial === serial) write('')
+            choose(undefined)
+            follow(true)
+            refetch()
+          })}
+        >
+          <textarea
+            aria-label="消息"
+            rows={2}
+            placeholder="输入消息…"
+            value={draft}
+            maxLength={2000}
+            disabled={busy}
+            required={!media}
+            onChange={(e) => write(e.target.value)}
+          />
+          <footer>
+            {media ? (
+              <button type="button" className="ghost" onClick={() => attach()}>
+                <X />
+                移除图片
+              </button>
+            ) : (
+              <label className="uploader">
+                <ImagePlus />
+                添加图片
+                <input
+                  aria-label="添加图片"
+                  type="file"
+                  accept="image/jpeg,image/png"
+                  disabled={busy}
+                  onChange={(e) => attach(e.target.files?.[0])}
+                />
+              </label>
+            )}
+            <button className="primary" disabled={busy || (!draft.trim() && !media)}>
+              <Send />
+              发送
             </button>
-          ) : (
-            <label className="uploader">
-              <ImagePlus />
-              添加图片
-              <input
-                aria-label="添加图片"
-                type="file"
-                accept="image/jpeg,image/png"
-                disabled={busy}
-                onChange={(e) => attach(e.target.files?.[0])}
-              />
-            </label>
-          )}
-          <button className="primary" disabled={busy || (!draft.trim() && !media)}>
-            <Send />
-            发送
-          </button>
-        </footer>
-        <small>
-          {media && media.size > 524288 ? '图片太大，请重新选择。' : 'PNG 或 JPEG，最大 512 KB'}
-        </small>
-      </form>
+          </footer>
+          <small>
+            {media && media.size > 524288 ? '图片太大，请重新选择。' : 'PNG 或 JPEG，最大 512 KB'}
+          </small>
+        </form>
+      </div>
     </div>
   )
 }

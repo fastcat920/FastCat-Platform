@@ -16,9 +16,10 @@ export function installCommand(
   token: string,
   address: string,
   port?: string,
+  user = 'root',
 ) {
   if (
-    !/^https:\/\/[a-zA-Z0-9.-]+(:[0-9]+)?$/.test(origin) ||
+    !/^https:\/\/(?:[a-zA-Z0-9.-]+|\[[0-9a-f:]+\])(:[0-9]+)?$/.test(origin) ||
     !/^[a-f0-9]{64}$/.test(hash) ||
     !/^[a-f0-9]{48}$/.test(token)
   )
@@ -34,25 +35,33 @@ export function installCommand(
   const install = 'bash "$f" ' + quote(origin) + ' managed'
   if (port === undefined)
     return ' (' + setup + "; printf '%s\\n' " + quote(token) + ' | ' + install + ')'
-  if (
-    !/^[1-9][0-9]{0,4}$/.test(port) ||
-    Number(port) > 65535 ||
-    !/^[a-zA-Z0-9:][a-zA-Z0-9.:-]*$/.test(address)
-  )
-    return ''
-  const remote = 'bash -c ' + quote(setup + '; ' + install)
+  const login = sshCommand(address, port, user, true)
+  if (!login) return ''
+  const remote = (user === 'root' ? '' : 'sudo -n ') + 'bash -c ' + quote(setup + '; ' + install)
   // A hidden read keeps the ticket out of the command line and shell history.
   const cmd = [
     'set -euo pipefail',
     "read -rs -p '粘贴单次凭证并按回车  ' secret",
     'echo',
     '[[ $secret =~ ^[a-f0-9]{48}$ ]] || { echo "凭证格式无效" >&2; exit 1; }',
-    'printf \'%s\\n\' "$secret" | ssh -T -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=15 -p ' +
-      port +
-      ' -- ' +
-      quote('root@' + address) +
-      ' ' +
-      quote(remote),
+    'printf \'%s\\n\' "$secret" | ' + login + ' ' + quote(remote),
   ].join('; ')
   return 'bash -c ' + quote(cmd)
+}
+
+export function sshCommand(address: string, port: string, user: string, install = false) {
+  if (
+    !/^[1-9][0-9]{0,4}$/.test(port) ||
+    Number(port) > 65535 ||
+    !/^[a-zA-Z_][a-zA-Z0-9_-]{0,31}$/.test(user) ||
+    !/^[a-zA-Z0-9:][a-zA-Z0-9.:-]*$/.test(address)
+  )
+    return ''
+  return (
+    (install ? 'ssh -T' : 'ssh') +
+    ' -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=15 -p ' +
+    port +
+    ' -- ' +
+    quote(user + '@' + address)
+  )
 }

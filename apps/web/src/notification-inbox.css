@@ -1,0 +1,37 @@
+.inboxOptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 20px;
+}
+.inboxOptions label {
+  display: inline-flex;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 7px;
+}
+.inboxOptions input[type='checkbox'] {
+  height: 17px;
+  width: 17px;
+  accent-color: var(--primary);
+}
+.inboxOptions input[type='time'] {
+  width: auto;
+  flex: 1;
+}
+button.inboxMessage {
+  display: grid;
+  height: auto;
+  text-align: left;
+  justify-content: stretch;
+  gap: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 14px 16px;
+  font-weight: 400;
+}
+.inboxMessage small {
+  color: var(--quiet);
+}
+.inboxMessage b {
+  color: var(--primary);
+}

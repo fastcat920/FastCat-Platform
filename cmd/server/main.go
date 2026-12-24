@@ -56,7 +56,16 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:8080", "local control listener")
 	container := flag.Bool("container", false, "dedicated container behind a loopback-only port mapping")
 	probeOnly := flag.Bool("probe", false, "probe the local container API and database")
+	checkAgent := flag.String("check-agent", "", "validate both architectures of an offline Agent distribution and exit")
 	flag.Parse()
+	if *checkAgent != "" {
+		manifests := agentReleases(*checkAgent)
+		if len(manifests) != 2 {
+			log.Fatal("incomplete or untrusted Agent distribution")
+		}
+		fmt.Println(manifests["amd64"].Build)
+		return
+	}
 	if *probeOnly {
 		if !probe() {
 			os.Exit(1)
@@ -96,7 +105,7 @@ func main() {
 		}
 		defer pool.Close()
 		backend = pool
-		s := &control.Server{AgentReleases: releases, DB: pool, Admin: os.Getenv("FCP_ADMIN"), Key: ed25519.NewKeyFromSeed(seed)}
+		s := &control.Server{BootstrapManagerOnly: true, AgentReleases: releases, DB: pool, Admin: os.Getenv("FCP_ADMIN"), Key: ed25519.NewKeyFromSeed(seed)}
 		if raw := os.Getenv("FCP_DIAGNOSTIC_TARGETS"); raw != "" {
 			if strictjson.Decode([]byte(raw), &s.Diagnostics, 8192) != nil {
 				log.Fatal("invalid FCP_DIAGNOSTIC_TARGETS")
@@ -135,6 +144,12 @@ func main() {
 			}
 		}
 		s.SignupPlan = os.Getenv("FCP_SIGNUP_PLAN")
+		s.DesktopUpdateKey = os.Getenv("FCP_UPDATE_PUBLIC_KEY")
+		if s.DesktopUpdateKey != "" {
+			if _, err := remote.ParseDesktopKey(s.DesktopUpdateKey); err != nil {
+				log.Fatal("invalid desktop update public key")
+			}
+		}
 		if path := os.Getenv("FCP_OSS_BOOTSTRAP"); path != "" {
 			raw, err := os.ReadFile(path)
 			var cfg struct {
@@ -142,6 +157,9 @@ func main() {
 			}
 			if err != nil || remote.Decode(raw, &cfg) != nil || s.ConfigurePublic(cfg.OSS) != nil {
 				log.Fatal("invalid public bootstrap or reused trust root")
+			}
+			if public, err := remote.ParseDesktopKey(s.DesktopUpdateKey); err == nil && string(public) == string(cfg.OSS.PublicKey) {
+				log.Fatal("use an independent desktop signing key")
 			}
 		}
 		if endpoint, token := os.Getenv("FCP_MAIL_URL"), os.Getenv("FCP_MAIL_TOKEN"); endpoint != "" || token != "" {
@@ -152,8 +170,8 @@ func main() {
 			if e != nil {
 				log.Fatal("invalid verification mail configuration")
 			}
-			go s.RunMail(ctx)
 		}
+		go s.RunMail(ctx)
 		if url, token := os.Getenv("FCP_REPLY_URL"), os.Getenv("FCP_REPLY_TOKEN"); url != "" || token != "" {
 			for _, key := range []string{"FCP_ADMIN", "FCP_SEED", "FCP_CA_SEED", "FCP_PAYMENT_KEY", "FCP_MAIL_TOKEN", "FCP_CLOUD_TOKEN"} {
 				if strings.EqualFold(token, os.Getenv(key)) {
@@ -165,7 +183,19 @@ func main() {
 				log.Fatal("invalid draft service")
 			}
 		}
+		if err := s.ConfigureMirrors(os.Getenv("FCP_OSS_MIRRORS")); err != nil {
+			log.Fatal("invalid fixed OSS mirror directory map")
+		}
+		if err := s.StartGTM(ctx, os.Getenv("FCP_GTM_LISTEN"), os.Getenv("FCP_GTM_ZONE"), os.Getenv("FCP_GTM_NS")); err != nil {
+			log.Fatal(err)
+		}
 		s.Register(mux)
+		go s.RunInventory(ctx)
+		go s.RunCloudMonitoring(ctx)
+		go s.RunPush(ctx)
+		go s.RunNotifications(ctx)
+		go s.RunDownloads(ctx)
+		go s.RunReleaseControl(ctx)
 		go s.RunRoutes(ctx)
 		go func() {
 			timer := time.NewTicker(time.Minute)

@@ -25,7 +25,7 @@ type signupPolicy struct {
 func (s *Server) readSignup(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }) (signupPolicy, error) {
-	c := signupPolicy{Mail: s.Mailer != nil}
+	c := signupPolicy{Mail: s.mailEnabled(ctx, db)}
 	err := db.QueryRow(ctx, "SELECT revision,enabled,invite,verify,coalesce(plan,''),days FROM registration_settings WHERE singleton").Scan(&c.Revision, &c.Enabled, &c.Invite, &c.Verify, &c.Plan, &c.Days)
 	if errors.Is(err, pgx.ErrNoRows) {
 		c.Enabled = s.SignupPlan != ""
@@ -41,15 +41,27 @@ func (s *Server) registration(q *request) (any, error) {
 	if q.decode(&c) != nil || c.Revision < 0 || c.Days < 0 || c.Days > 3650 || (c.Plan == "") != (c.Days == 0) || c.Plan != "" && !shortName.MatchString(c.Plan) {
 		return nil, bad
 	}
-	if c.Enabled && c.Verify && s.Mailer == nil {
-		return nil, api.Error{Code: "mail_disabled"}
-	}
-	tag, e := s.DB.Exec(q, `INSERT INTO registration_settings AS r (revision,enabled,invite,verify,plan,days)
+
+	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		if e := lockPlan(q, tx); e != nil {
+			return e
+		}
+		if c.Enabled && c.Verify && !s.mailEnabled(q, tx) {
+			return api.Error{Code: "mail_disabled"}
+		}
+		if c.Enabled && c.Plan != "" {
+			if e := requireCoverage(q, tx, c.Plan); e != nil {
+				return e
+			}
+		}
+		tag, e := tx.Exec(q, `INSERT INTO registration_settings AS r (revision,enabled,invite,verify,plan,days)
  SELECT $1::bigint+1,$2,$3,$4,NULLIF($5,''),$6 WHERE ($1=0 OR EXISTS(SELECT 1 FROM registration_settings WHERE revision=$1)) AND ($5='' OR EXISTS(SELECT 1 FROM plans WHERE id=$5))
  ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,enabled=$2,invite=$3,verify=$4,plan=excluded.plan,days=$6 WHERE r.revision=$1`, c.Revision, c.Enabled, c.Invite, c.Verify, c.Plan, c.Days)
-	if e == nil && tag.RowsAffected() != 1 {
-		return nil, conflict
-	}
+		if e == nil && tag.RowsAffected() != 1 {
+			return conflict
+		}
+		return e
+	})
 	return api.Result{OK: true}, e
 }
 func (s *Server) signupCode(q *request) (any, error) {
@@ -83,7 +95,7 @@ func (s *Server) signupCode(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	e = s.Mailer.Send(q, api.Hash([]byte(nonce)), VerificationMessage{Purpose: "register", Recipient: to, Code: s.verificationCode("", "register", to, nonce), Expires: now + 600})
+	e = s.sendMail(q, api.Hash([]byte(nonce)), VerificationMessage{Purpose: "register", Recipient: to, Code: s.verificationCode("", "register", to, nonce), Expires: now + 600})
 	if e != nil {
 		_, _ = s.DB.Exec(q, "DELETE FROM registration_codes WHERE email=$1 AND nonce=$2", to, nonce)
 		return nil, api.Error{Code: "mail_disabled"}
@@ -121,6 +133,18 @@ func (s *Server) signup(q *request) (any, error) {
 		return nil, e
 	}
 	e = pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		if c.Plan != "" && c.Days > 0 {
+			if e := lockPlan(q, tx); e != nil {
+				return e
+			}
+			if e := requireCoverage(q, tx, c.Plan); e != nil {
+				var missing *missingCoverage
+				if errors.As(e, &missing) {
+					return api.Error{Code: "signup_plan_unavailable"}
+				}
+				return e
+			}
+		}
 		current, e := s.readSignup(q, tx)
 		if e != nil {
 			return e
@@ -152,11 +176,24 @@ func (s *Server) signup(q *request) (any, error) {
 			expiry = now + int64(c.Days)*86400
 			reset = min(expiry, shift(now, 1))
 		}
-		tag, e := tx.Exec(q, `INSERT INTO accounts(id,email,secret,plan_id,expires,inviter,invite_code,reset_at)
- SELECT $1,$2,$3,$4,$7,(SELECT id FROM accounts WHERE invite_code=$5 AND NOT suspended AND closed_at=0),$6,$8
- WHERE $5='' OR EXISTS(SELECT 1 FROM accounts WHERE invite_code=$5 AND NOT suspended AND closed_at=0)`, id(), to, h, plan, invite, id()[:12], expiry, reset)
-		if e == nil && tag.RowsAffected() != 1 {
-			return api.Error{Code: "invalid_invite"}
+		uid := id()
+		var sponsor *string
+		if invite != "" {
+			err := tx.QueryRow(q, "SELECT id FROM accounts WHERE invite_code=$1 AND NOT suspended AND closed_at=0 AND NOT promoter_disabled FOR SHARE", invite).Scan(&sponsor)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return api.Error{Code: "invalid_invite"}
+			}
+			if err != nil {
+				return err
+			}
+		}
+		_, e = tx.Exec(q, `INSERT INTO accounts(id,email,secret,plan_id,expires,inviter,invite_code,reset_at,registered_at,referral_override)
+ VALUES ($1,$2,$3,$4,$7,$5,$6,$8,$9,false)`, uid, to, h, plan, sponsor, id()[:12], expiry, reset, now)
+		if e == nil {
+			if _, err := tx.Exec(q, "SELECT notify_enqueue('account.welcome',$1,$1,'{}',$2)", uid, now); err != nil {
+				return err
+			}
+			return signupPerks(q, tx, uid, invite, now)
 		}
 		return e
 	})

@@ -119,7 +119,7 @@ func provisionExit(q *request, tx pgx.Tx, agent string, raw []byte) error {
 	if e = saveRevision(q, tx, api.Deployment{Agent: agent, Revision: 1, Spec: spec}); e != nil {
 		return e
 	}
-	if _, e = tx.Exec(q, "INSERT INTO line_paths(line_id,group_id) VALUES($1,$1)", agent); e != nil {
+	if _, e = tx.Exec(q, "INSERT INTO line_paths(line_id,group_id) VALUES($1,'')", agent); e != nil {
 		return e
 	}
 	_, e = tx.Exec(q, "INSERT INTO path_hops(line_id,agent_id,pos,revision) VALUES($1,$1,0,1)", agent)

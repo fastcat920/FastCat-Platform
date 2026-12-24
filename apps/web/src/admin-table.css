@@ -1,0 +1,122 @@
+.recordGrid {
+  container-type: inline-size;
+  min-width: 0;
+  margin: 4px 0;
+}
+.recordGrid table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+.recordGrid :is(th, td) {
+  padding: 14px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+.recordGrid th {
+  background: var(--bg2);
+  font-weight: 500;
+  color: var(--quiet);
+  white-space: nowrap;
+}
+.recordGrid th:first-child {
+  border-radius: 8px 0 0 8px;
+}
+.recordGrid th:last-child {
+  border-radius: 0 8px 8px 0;
+}
+.recordGrid td {
+  overflow-wrap: anywhere;
+}
+.recordGrid tr:last-child td {
+  border-bottom: 0;
+}
+.recordGrid tr:hover td {
+  background: var(--bg);
+}
+.recordGrid :is(th, td):last-child {
+  text-align: right;
+  white-space: nowrap;
+}
+.recordGrid td:first-child {
+  width: 28%;
+}
+.recordGrid small {
+  display: block;
+  margin-top: 4px;
+  color: var(--quiet);
+  font-size: 12px;
+}
+.recordGrid .operatorActions,
+.priceTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.recordGrid .operatorActions {
+  justify-content: flex-end;
+}
+.adminShell .recordGrid button {
+  font-size: 13px;
+  min-height: 30px;
+  padding: 4px 10px;
+  color: var(--primary);
+}
+.recordBadge,
+.priceTags span {
+  display: inline-block;
+  white-space: nowrap;
+  border-radius: 6px;
+  background: var(--bg2);
+  color: var(--quiet);
+  font-size: 12px;
+  padding: 4px 8px;
+}
+.recordBadge.good {
+  background: #10b9811a;
+  color: #078056;
+}
+.recordBadge.warn {
+  background: #f59e0b1a;
+  color: #995000;
+}
+@media (prefers-color-scheme: dark) {
+  .recordBadge.good {
+    color: #63deb4;
+  }
+  .recordBadge.warn {
+    color: #f8be65;
+  }
+}
+
+.recordGrid table[aria-label='用户列表'] td:first-child {
+  width: 7%;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.recordGrid table:is([aria-label='用户列表'], [aria-label='订单记录']) td:nth-child(2) {
+  width: 21%;
+  min-width: 180px;
+}
+
+.adminShell .recordGrid .memberEmail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+}
+.adminShell .recordGrid .memberEmail button.itemName {
+  display: block;
+  max-width: 30ch;
+  padding-inline: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recordGrid table[aria-label='套餐列表'] td:first-child {
+  width: 7%;
+  min-width: 54px;
+}

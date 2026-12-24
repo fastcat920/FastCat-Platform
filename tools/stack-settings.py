@@ -1,4 +1,5 @@
 """Private settings generator. Keep secrets out of image layers, argv and logs."""
+import base64
 import getpass
 import hashlib
 import http.client
@@ -7,6 +8,24 @@ import os
 from pathlib import Path
 import secrets
 import sys
+
+
+def check_public_key(bootstrap, *, sparkle=False):
+    try:
+        pinned = json.loads(Path(bootstrap).read_text())["oss"]["public_key"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise SystemExit("Supply a valid FastCat bootstrap file with a public key") from None
+    keys = [pinned, os.getenv("FCP_UPDATE_PUBLIC_KEY", "")]
+    if sparkle:
+        keys.append(os.getenv("FCP_SPARKLE_PUBLIC_KEY", ""))
+    try:
+        decoded = [base64.b64decode(x, validate=True) for x in keys]
+        if (any(len(x) != 32 or x == bytes(32) for x in decoded)
+                or [base64.b64encode(x).decode() for x in decoded] != keys
+                or len(set(decoded)) != len(keys)):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise SystemExit("Supply independent 32-byte base64 public keys")
 
 
 def initialize(folder, port):
@@ -57,6 +76,22 @@ def main(op, folder, *args):
     folder = Path(folder)
     if op == "init":
         initialize(folder, *args)
+    elif op == "check-update":
+        check_public_key(folder, sparkle=args == ("macos",))
+    elif op == "update-key":
+        check_public_key(folder / "bootstrap.json")
+        current = folder / "api.env"
+        if current.is_symlink() or not current.is_file():
+            raise SystemExit("Expected a private API environment file")
+        lines = [line for line in current.read_text().splitlines()
+                 if not line.startswith("FCP_UPDATE_PUBLIC_KEY=")]
+        lines.append("FCP_UPDATE_PUBLIC_KEY=" + os.environ["FCP_UPDATE_PUBLIC_KEY"])
+        tmp = folder / ("api.env." + secrets.token_hex(8))
+        with tmp.open("x") as out:
+            out.write("\n".join(lines) + "\n")
+            out.flush()
+            os.fsync(out.fileno())
+        tmp.replace(current)
     elif op == "digest":
         h = hashlib.sha256(args[0].encode())
         for path in sorted(folder.iterdir()):

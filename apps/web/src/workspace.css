@@ -1,0 +1,625 @@
+.adminShell .sectionBar {
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 2.1vw, 28px);
+  border-bottom: 1px solid var(--border);
+  margin: 0 0 18px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.adminShell .sectionBar button {
+  padding: 8px 2px 12px;
+  background: transparent;
+  border: none;
+  color: var(--quiet);
+  border-radius: 0;
+  border-bottom: 3px solid transparent;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.adminShell .sectionBar button:is([aria-current], :hover) {
+  color: var(--primary);
+}
+.adminShell .sectionBar button[aria-current] {
+  border-color: var(--primary);
+  font-weight: 600;
+}
+.adminShell .sectionBar button:focus-visible {
+  outline-offset: -3px;
+}
+.adminShell
+  :is(
+    .adminContent,
+    .adminContent > *,
+    .stack,
+    .dashboardGrid,
+    .card,
+    .viewHeading > *,
+    .modal section,
+    .siteEditor > *,
+    .editSplit > *
+  ) {
+  min-width: 0;
+}
+.adminShell :is(.viewHeading, .recordStep, .resultTotals, .previewPane > header) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+}
+.adminShell .viewHeading h2 {
+  font-size: 20px;
+}
+.adminShell .recordStep {
+  margin-bottom: 18px;
+  color: var(--quiet);
+  font-size: 13px;
+}
+.adminShell .drawerLead {
+  padding: 4px 0 12px;
+  display: grid;
+  gap: 5px;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--border);
+}
+.adminShell .drawerLead strong {
+  font-size: 18px;
+}
+.adminShell .itemName {
+  color: var(--primary);
+  background: transparent;
+  padding: 0;
+  border: none;
+  text-align: left;
+  white-space: normal;
+  justify-content: flex-start;
+  overflow-wrap: anywhere;
+}
+.adminShell .itemName:hover {
+  text-decoration: underline;
+}
+.adminShell .finder,
+.adminShell .memberSearch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.adminShell .finder > *:is(label, select, input),
+.adminShell .memberSearch > *:is(label, select, input) {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.adminShell .finder input[type='search'],
+.adminShell .memberSearch input[type='search'] {
+  flex: 1 1 190px;
+}
+.adminShell .finder > :is(span, small) {
+  color: var(--quiet);
+  font-variant-numeric: tabular-nums;
+}
+.adminShell .resultTotals {
+  padding: 8px 0;
+  color: var(--quiet);
+  font-variant-numeric: tabular-nums;
+}
+.adminShell :is(.actions, .operatorActions, .card > header) {
+  flex-wrap: wrap;
+}
+.adminShell .impact,
+.adminShell .stale {
+  display: grid;
+  gap: 6px;
+  padding: 14px;
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+}
+.adminShell .impact {
+  background: color-mix(in srgb, var(--bg2) 52%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--primary) 12%, var(--surface));
+}
+.adminShell .stale {
+  background: var(--warm);
+  color: var(--warn);
+  margin-bottom: 12px;
+}
+.adminShell .stale button {
+  justify-self: start;
+}
+.adminShell .checkList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(164px, 100%), 1fr));
+  gap: 9px;
+}
+.adminShell .lineChecks {
+  grid-template-columns: 1fr;
+  max-height: 36vh;
+  overflow: auto;
+  padding: 6px 4px;
+}
+.adminShell .checkList label {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  border-radius: 7px;
+  background: var(--faint);
+  padding: 10px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.adminShell .checkList label:has(:checked) {
+  background: var(--bg2);
+  color: var(--primary);
+}
+.adminShell .checkList :is(span, small) {
+  min-width: 0;
+}
+.adminShell .checkList small {
+  display: block;
+}
+.adminShell .statStrip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 14px;
+}
+.adminShell .statCell {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  text-align: left;
+  justify-content: stretch;
+  white-space: normal;
+  background: var(--surface);
+  padding: 18px;
+  border-radius: 12px;
+  min-width: 0;
+}
+.adminShell button.statCell:hover {
+  border-color: var(--primary);
+  box-shadow: 0 6px 15px #10274b0a;
+}
+.adminShell .statCell span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--quiet);
+  gap: 6px;
+  font-weight: 400;
+}
+.adminShell .statCell svg {
+  width: 17px;
+  height: 17px;
+}
+.adminShell .statCell strong {
+  font-size: clamp(20px, 2vw, 27px);
+  line-height: 1.23;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.adminShell .dashboardGrid,
+.adminShell .two,
+.adminShell .editSplit {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.adminShell .dashboardGrid .card {
+  align-self: start;
+}
+.adminShell .two > * {
+  min-width: 0;
+}
+.adminShell .moreOptions > summary {
+  cursor: pointer;
+  color: var(--primary);
+  padding: 10px 0;
+}
+.adminShell .pageTree {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.adminShell .pageTree button {
+  border: 0;
+  background: transparent;
+  justify-content: start;
+}
+.adminShell
+  :is(
+    .pageTree button[aria-current],
+    .two button[aria-current],
+    .previewPane button[aria-pressed='true']
+  ) {
+  background: var(--bg2);
+  color: var(--primary);
+}
+.adminShell .pageTree small {
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+.adminShell .siteEditor {
+  display: grid;
+  align-items: start;
+  gap: 24px;
+  grid-template-columns: 155px minmax(0, 1fr) minmax(0, 1fr);
+}
+dialog.sidePanel {
+  width: min(640px, 100vw);
+  height: 100dvh;
+  max-height: 100dvh;
+  max-width: 100vw;
+  margin: 0 0 0 auto;
+  border-radius: 22px 0 0 22px;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+/* All console dialogs share the node editor's placement, including confirmations. */
+html:has(.adminShell dialog[open], .adminShell .cloudResources[data-drawer-open]) {
+  overflow: hidden;
+}
+.adminShell dialog.sidePanel > .modal {
+  min-height: 100%;
+  text-align: start;
+  white-space: normal;
+}
+.adminShell dialog.sidePanel > .modal > header {
+  gap: 9px;
+  z-index: 4;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 20px;
+}
+.adminShell dialog.sidePanel > .modal > header > h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 18px;
+}
+.adminShell dialog.sidePanel > .modal > header > .icon {
+  margin: 0;
+  flex: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .adminShell dialog.sidePanel[open] {
+    animation: panel-in 170ms ease-out;
+  }
+  @keyframes panel-in {
+    from {
+      transform: translateX(100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+}
+@media (max-width: 610px) {
+  .adminShell dialog.sidePanel {
+    border-radius: 0;
+  }
+  .adminShell dialog.sidePanel > .modal > header {
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .adminShell dialog.sidePanel > .modal > header > h2 {
+    font-size: 16px;
+  }
+}
+.adminShell dialog.wideModal {
+  width: min(1010px, 100vw);
+}
+.adminShell .previewPane {
+  background: var(--faint);
+  border-radius: 12px;
+  padding: 14px;
+  align-self: start;
+}
+.adminShell .previewPane article {
+  margin: 12px auto;
+  padding: 22px 18px;
+  min-height: 240px;
+  border-radius: 8px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.adminShell .previewPane article.phonePreview {
+  max-width: 288px;
+  padding-inline: 14px;
+  border-radius: 20px;
+  min-height: 328px;
+}
+.reading {
+  font-size: 1rem;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.reading :is(p, h3) {
+  margin: 0.6em 0;
+}
+.reading ul {
+  padding-inline-start: 1.5em;
+}
+.reading a {
+  color: var(--primary);
+  text-decoration: underline;
+}
+@media (min-width: 701px) {
+  .adminShell main {
+    min-width: 0;
+  }
+  .adminShell aside {
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}
+@media (max-width: 1150px) {
+  .adminShell .siteEditor {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .adminShell .pageTree {
+    grid-column: 1/-1;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .adminShell .pageTree select {
+    width: auto;
+  }
+  .adminShell .pageTree small {
+    width: 100%;
+  }
+  .adminShell .statStrip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 900px) {
+  .adminShell .dashboardGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 700px) {
+  .adminShell > aside {
+    display: none;
+  }
+  .adminShell main > .title {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    padding: 9px 0;
+    margin: 0;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    gap: 6px;
+  }
+  .adminShell main {
+    padding-top: 0;
+  }
+  .adminShell .sectionBar {
+    padding-top: 4px;
+    gap: 16px;
+    margin-bottom: 14px;
+  }
+  .adminShell .sectionBar button {
+    min-height: 42px;
+  }
+  .adminShell .statStrip {
+    gap: 9px;
+  }
+  .adminShell .statCell {
+    padding: 13px;
+    gap: 6px;
+  }
+  .adminShell .statCell strong {
+    font-size: 20px;
+  }
+  .adminShell .siteEditor,
+  .adminShell .editSplit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .adminShell :is(.viewHeading, .finder, .actions, .memberSearch) {
+    gap: 7px;
+  }
+  .adminShell .finder > input:not([type='checkbox']) {
+    flex: 1 1 120px;
+  }
+  .adminShell .finder select {
+    flex: 1 1 auto;
+  }
+  .adminShell .finder input[type='search'] {
+    flex-basis: 100%;
+  }
+  .adminShell .finder > * {
+    min-width: 0;
+  }
+  .adminShell .viewHeading h2 {
+    font-size: 16px;
+  }
+  .adminShell .two:has(input, select) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .adminShell .title button.icon.mobileOnly {
+    display: inline-flex;
+  }
+  .adminShell .title h1 {
+    font-size: 16px;
+  }
+  .adminShell .title dialog header {
+    position: static;
+  }
+}
+@media (max-width: 350px) {
+  .adminShell .title .pill {
+    display: none;
+  }
+}
+
+.deskLayout,
+.deskItem,
+.deskAssist,
+.deskChat {
+  display: grid;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.deskItem {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  gap: 6px;
+}
+.deskItem[aria-current='true'] strong {
+  color: var(--primary);
+}
+.deskHint,
+.deskLayout.hasChat .deskList {
+  display: none;
+}
+@media (min-width: 1120px) {
+  .deskLayout {
+    grid-template-columns: minmax(205px, 1fr) minmax(300px, 2fr) minmax(210px, 1fr);
+    align-items: start;
+  }
+  .deskLayout.hasChat .deskList {
+    display: block;
+    max-height: calc(100dvh - 140px);
+    overflow: auto;
+  }
+  .deskHint {
+    display: grid;
+    grid-column: 2 / 4;
+    align-self: center;
+  }
+  .deskLayout > .talk {
+    display: contents;
+  }
+  .deskLayout .deskAssist,
+  .deskLayout .deskChat {
+    border: 1px solid var(--border);
+    padding: 16px;
+    border-radius: 18px;
+    background: var(--surface);
+  }
+  .deskLayout .deskAssist {
+    grid-area: 1 / 3;
+  }
+  .deskLayout .deskChat {
+    grid-area: 1 / 2;
+  }
+  .deskLayout .deskAssist header,
+  .deskLayout .deskAssist .actions {
+    flex-wrap: wrap;
+  }
+  .deskLayout .deskAssist header > .ghost {
+    word-break: break-all;
+    white-space: normal;
+    max-width: 100%;
+  }
+}
+
+.replyGrid {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(120px, 1fr) minmax(200px, 2fr) minmax(220px, 2fr);
+  align-items: start;
+  overflow-wrap: anywhere;
+}
+.replyGrid button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1000px) {
+  .replyGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.adminShell aside .railTools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 0;
+}
+.adminShell .railTools .actions {
+  margin: 0;
+  gap: 4px;
+}
+.adminShell.compactRail .railTools .pill {
+  display: none;
+}
+@media (min-width: 701px) {
+  .adminShell main {
+    padding-top: 16px;
+  }
+}
+@media (max-width: 700px) {
+  .adminShell > aside {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 10px;
+  }
+  .adminShell > aside nav,
+  .adminShell > aside .pill {
+    display: none;
+  }
+  .adminShell > aside .brand {
+    margin: 0;
+  }
+  .adminShell .railTools button.icon.mobileOnly {
+    display: inline-flex;
+  }
+}
+
+.adminShell .sectionLabel {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  margin: 0;
+}
+.adminShell .sectionTools {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.adminShell .sectionTools:has(> .filterSlot:empty:only-child) {
+  display: none;
+}
+.adminShell .sectionTools > .filterSlot {
+  margin-right: auto;
+}
+.adminShell
+  .sectionTools
+  :is(.listFilter, .actions, .operatorActions, .orderSettingsActions, .poolTokens, .networkTabs) {
+  margin: 0;
+  flex-wrap: nowrap;
+  align-items: center;
+}
+.adminShell .sectionTools > *,
+.adminShell .sectionTools button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.adminShell .sectionTools button {
+  min-height: 36px;
+}
+@media (max-width: 700px) {
+  .adminShell .sectionTools,
+  .adminShell .sectionTools :is(.actions, .operatorActions, .orderSettingsActions, .poolTokens) {
+    gap: 6px;
+  }
+  .adminShell .sectionTools button {
+    width: auto;
+    padding-inline: 8px;
+    font-size: 13px;
+  }
+}

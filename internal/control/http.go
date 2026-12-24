@@ -30,6 +30,8 @@ import (
 	"fastcat.local/platform/api"
 	"fastcat.local/platform/internal/authority"
 	"fastcat.local/platform/internal/checkout"
+	"fastcat.local/platform/internal/clouddesk"
+	"fastcat.local/platform/internal/mobilepush"
 	"fastcat.local/platform/internal/operations"
 	"fastcat.local/platform/internal/release"
 	"github.com/jackc/pgx/v5"
@@ -41,26 +43,39 @@ import (
 var schema string
 
 type Server struct {
-	AgentReleases map[string]release.Manifest
-	Drafts        ReplyWriter
-	Offers        operations.Catalog
-	Mailer        VerificationSender
-	Diagnostics   []api.DiagnosticTarget
-	distribution  atomic.Pointer[remote.Bootstrap]
-	MonthlyBudget int64
-	Simulation    bool
-	BeginPayment  func(context.Context, api.Order) error
-	PaymentKey    []byte
-	Gateway       *checkout.Gateway
-	SignupPlan    string
-	CA            *authority.CA
-	DB            *pgxpool.Pool
-	Admin         string
-	Key           ed25519.PrivateKey
-	TTL           time.Duration
-	limitMu       sync.Mutex
-	attempts      map[string]int
-	window        int64
+	Push    mobilepush.Sender
+	GTMZone string
+	// Restrict deployment credentials to initial administrator provisioning.
+	BootstrapManagerOnly bool
+	mirrorDirs           map[string]string
+	AgentReleases        map[string]release.Manifest
+	Drafts               ReplyWriter
+	// Optional transport for isolated integration tests. The normal client uses public-only dialing.
+	ReleaseTransport http.RoundTripper
+	// Public Ed25519 key for independently signed desktop packages.
+	DesktopUpdateKey   string
+	AssistantTransport http.RoundTripper
+	TelegramTransport  http.RoundTripper
+	Offers             operations.Catalog
+	Mailer             VerificationSender
+	Diagnostics        []api.DiagnosticTarget
+	distribution       atomic.Pointer[remote.Bootstrap]
+	downloadWake       chan struct{}
+	cloudWake          chan struct{}
+	MonthlyBudget      int64
+	Simulation         bool
+	BeginPayment       func(context.Context, api.Order) error
+	PaymentKey         []byte
+	Gateway            *checkout.Gateway
+	SignupPlan         string
+	CA                 *authority.CA
+	DB                 *pgxpool.Pool
+	Admin              string
+	Key                ed25519.PrivateKey
+	TTL                time.Duration
+	limitMu            sync.Mutex
+	attempts           map[string]int
+	window             int64
 }
 
 func (s *Server) Migrate(ctx context.Context) error {
@@ -69,6 +84,9 @@ func (s *Server) Migrate(ctx context.Context) error {
 	}
 	if !api.CheckTargets(s.Diagnostics) {
 		return errors.New("invalid diagnostic targets")
+	}
+	if s.cloudWake == nil {
+		s.cloudWake = make(chan struct{}, 1)
 	}
 	if s.TTL == 0 {
 		s.TTL = time.Hour
@@ -107,6 +125,18 @@ func (s *Server) Migrate(ctx context.Context) error {
 		if _, e := tx.Exec(ctx, supportSchema); e != nil {
 			return e
 		}
+		if _, e := tx.Exec(ctx, mailSchema); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(ctx, pushSchema); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(ctx, clouddesk.Schema); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(ctx, assistantSchema); e != nil {
+			return e
+		}
 		if _, e := tx.Exec(ctx, contentSchema); e != nil {
 			return e
 		}
@@ -116,8 +146,23 @@ func (s *Server) Migrate(ctx context.Context) error {
 		if _, e := tx.Exec(ctx, identitySchema); e != nil {
 			return e
 		}
+		if _, e := tx.Exec(ctx, memberRightsSchema); e != nil {
+			return e
+		}
 		if _, e := tx.Exec(ctx, financeSchema); e != nil {
 			return e
+		}
+		if e := upgradeLegacyOrders(ctx, tx); e != nil {
+			return e
+		}
+		if _, err := tx.Exec(ctx, siteSchema); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, marketingSchema); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, notificationSchema+userNotificationSchema+deskNotificationSchema+opsNotificationSchema+businessNotificationSchema+noticeUpgradeSchema+announcementSchema+announcementFeedSchema); err != nil {
+			return err
 		}
 		_, e := tx.Exec(ctx, registrySchema)
 		return e
@@ -126,7 +171,11 @@ func (s *Server) Migrate(ctx context.Context) error {
 
 func (s *Server) Register(m *http.ServeMux) {
 	s.staffRoutes(m)
+	s.workspaceRoutes(m)
+	s.siteRoutes(m)
 	s.supportRoutes(m)
+	s.pushRoutes(m)
+	s.mailRoutes(m)
 	s.contentRoutes(m)
 	s.cloudRoutes(m)
 	s.publicationRoutes(m)
@@ -137,6 +186,11 @@ func (s *Server) Register(m *http.ServeMux) {
 	s.routeHandlers(m)
 	s.identityRoutes(m)
 	s.storeRoutes(m)
+	s.marketingRoutes(m)
+	s.notificationRoutes(m)
+	s.botRoutes(m)
+	s.feedRoutes(m)
+	s.notificationDeskRoutes(m)
 	s.financeRoutes(m)
 	s.accessRoutes(m)
 	m.HandleFunc("POST /v1/admin/quick-fronts", s.wrap(s.quickExit, "admin"))
@@ -150,6 +204,16 @@ func (s *Server) Register(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/admin/fleet", s.wrap(s.fleet, "admin"))
 	m.HandleFunc("GET /v1/agent/config", s.wrap(s.config, "agent"))
 	m.HandleFunc("POST /v1/agent/status", s.wrap(s.observe, "agent"))
+	m.HandleFunc("POST /v1/admin/members/batch", s.wrap(s.batchMembers, "admin"))
+	m.HandleFunc("POST /v1/admin/plans/sort", s.wrap(s.sortRecords, "admin"))
+	m.HandleFunc("POST /v1/admin/lines/sort", s.wrap(s.sortRecords, "admin"))
+	m.HandleFunc("POST /v1/admin/orders/assign", s.wrap(s.assignOrder, "admin"))
+	m.HandleFunc("GET /v1/admin/access-groups", s.wrap(s.accessGroups, "admin"))
+	m.HandleFunc("POST /v1/admin/access-groups", s.wrap(s.saveAccess, "admin"))
+	m.HandleFunc("POST /v1/admin/plans/remove", s.wrap(s.removePlan, "admin"))
+	m.HandleFunc("POST /v1/admin/plans/switch", s.wrap(s.planSwitch, "admin"))
+	m.HandleFunc("POST /v1/admin/plans/save", s.wrap(s.savePlan, "admin"))
+	m.HandleFunc("POST /v1/admin/plans/edit", s.wrap(s.editPlan, "admin"))
 	m.HandleFunc("POST /v1/admin/plans", s.wrap(s.plan, "admin"))
 	m.HandleFunc("POST /v1/admin/accounts", s.wrap(s.account, "admin"))
 	m.HandleFunc("POST /v1/admin/agents", s.wrap(s.agent, "admin"))
@@ -177,6 +241,8 @@ var (
 
 type reply func(*request) (any, error)
 type request struct {
+	zone         string
+	installDraft bool
 	context.Context
 	w                             http.ResponseWriter
 	r                             *http.Request
@@ -220,7 +286,10 @@ func (s *Server) wrap(fn reply, scope string) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		limit := int64(64 << 10)
-		if r.Pattern == "POST /v1/admin/reconcile" || r.Pattern == "POST /v1/admin/releases" || r.Pattern == "POST /v1/admin/releases/preview" {
+		if r.Pattern == "POST /v1/admin/push/{id}/save" {
+			limit = 160 << 10
+		}
+		if r.Pattern == deskPattern || r.Pattern == "POST /v1/admin/support/ai/documents" || r.Pattern == "POST /v1/admin/support/ai/import" || r.Pattern == "POST /v1/admin/reconcile" || r.Pattern == "POST /v1/admin/releases" || r.Pattern == "POST /v1/admin/releases/preview" {
 			limit = 2 << 20
 		}
 		if r.Pattern == "POST /v1/account/avatar" || r.Pattern == "POST /v1/support/send" || r.Pattern == "POST /v1/admin/support/send" {
@@ -231,7 +300,7 @@ func (s *Server) wrap(fn reply, scope string) http.HandlerFunc {
 			sendError(w, bad)
 			return
 		}
-		q := &request{Context: r.Context(), w: w, r: r, raw: body}
+		q := &request{Context: r.Context(), zone: s.GTMZone, w: w, r: r, raw: body}
 		if scope == "public" {
 			if !s.throttle(r, "public", 600) {
 				sendError(w, api.Error{Code: "retry_later"})
@@ -285,7 +354,7 @@ func (s *Server) wrap(fn reply, scope string) http.HandlerFunc {
 				return
 			}
 		}
-		tracked := scope == "admin" && (r.Method != "GET" && r.Pattern != "POST /v1/admin/support/messages" && r.Pattern != "POST /v1/admin/support/read" || r.Pattern == "GET /v1/admin/withdrawals/{id}" || r.Pattern == "GET /v1/admin/support/files/{id}" || r.Pattern == "GET /v1/admin/staff" || r.Pattern == "GET /v1/admin/members/{id}/activity")
+		tracked := scope == "admin" && (r.Method != "GET" && r.Pattern != "POST /v1/admin/support/presence" && r.Pattern != "POST /v1/admin/inbox/receipt" && r.Pattern != "POST /v1/admin/inbox/list" && r.Pattern != "POST /v1/admin/support/messages" && r.Pattern != "POST /v1/admin/support/read" && r.Pattern != "POST /v1/admin/support/push/presence" || r.Pattern == "GET /v1/admin/withdrawals/{id}" || r.Pattern == "GET /v1/admin/support/files/{id}" || r.Pattern == "GET /v1/admin/staff" || r.Pattern == "GET /v1/admin/members/{id}/activity")
 		if tracked {
 			if e = s.auditStart(q, "started"); e != nil {
 				sendError(w, e)
@@ -315,8 +384,18 @@ func (s *Server) wrap(fn reply, scope string) http.HandlerFunc {
 func sendError(w http.ResponseWriter, e error) {
 	code := http.StatusInternalServerError
 	var user api.Error
+	var cloudFault *clouddesk.Fault
+	var coverage *missingCoverage
 	var pg *pgconn.PgError
 	switch {
+	case errors.As(e, &cloudFault):
+		w.WriteHeader(cloudFault.Status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": cloudFault.Error(), "message": cloudFault.Message, "details": cloudFault.Details})
+		return
+	case errors.As(e, &coverage):
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": coverage.Error(), "plans": coverage.Plans})
+		return
 	case errors.Is(e, context.Canceled):
 		code = http.StatusRequestTimeout
 		user.Code = "cancelled"

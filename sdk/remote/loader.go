@@ -30,11 +30,14 @@ func (t Target) Valid() bool {
 }
 
 type Update struct {
-	Version  string   `json:"version"`
-	Build    int64    `json:"build"`
-	Required bool     `json:"required"`
-	Notes    string   `json:"notes"`
-	Artifact Artifact `json:"artifact"`
+	Installation string         `json:"installation,omitempty"` // Computed only in the native engine.
+	Desktop      *DesktopPolicy `json:"desktop,omitempty"`
+	Proof        *DesktopProof  `json:"proof,omitempty"`
+	Version      string         `json:"version"`
+	Build        int64          `json:"build"`
+	Required     bool           `json:"required"`
+	Notes        string         `json:"notes"`
+	Artifact     Artifact       `json:"artifact"`
 }
 
 func (d Document) Check(t Target, device string) *Update {
@@ -60,7 +63,11 @@ func (d Document) Check(t Target, device string) *Update {
 			}
 		}
 		if use.Arch != "" {
-			return &Update{v.Version, v.Build, t.Build < v.RequiredBelow, v.Notes, use}
+			u := &Update{Version: v.Version, Build: v.Build, Required: t.Build < v.RequiredBelow, Notes: v.Notes, Artifact: use, Desktop: v.Desktop}
+			if p, ok := v.Proofs[use.Arch]; ok {
+				u.Proof = &p
+			}
+			return u
 		}
 	}
 	return nil

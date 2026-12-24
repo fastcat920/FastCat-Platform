@@ -13,9 +13,11 @@ import (
 )
 
 type Forwarder struct {
+	PlainUDP                  bool
 	Target                    string
 	Peer                      *transit.Peer
 	Capacity                  int
+	lastTunnel                atomic.Pointer[TunnelDial]
 	Idle                      time.Duration
 	active                    atomic.Int64
 	up, down, dropped, failed atomic.Uint64
@@ -30,6 +32,22 @@ type Stats struct {
 
 func (f *Forwarder) Stats() Stats {
 	return Stats{f.active.Load(), f.up.Load(), f.down.Load(), f.dropped.Load(), f.failed.Load()}
+}
+
+// TunnelDial measures just the TLS connection used by a local QUIC self-check.
+type TunnelDial struct {
+	Pending  bool
+	Start    time.Time
+	Duration time.Duration
+	Err      error
+}
+
+func (f *Forwarder) TunnelSince(t time.Time) *TunnelDial {
+	d := f.lastTunnel.Load()
+	if d != nil && !d.Start.Before(t) {
+		return d
+	}
+	return nil
 }
 
 type mapping struct{ send chan []byte }
@@ -73,7 +91,7 @@ func (f *Forwarder) Run(ctx context.Context, ln net.PacketConn) error {
 		m := peers[key]
 		if m == nil {
 			// A new QUIC path must begin with a full-size long-header Initial.
-			if len(peers) >= limit || n < 1200 || b[0]&0xc0 != 0xc0 {
+			if len(peers) >= limit || !f.PlainUDP && (n < 1200 || b[0]&0xc0 != 0xc0) {
 				f.dropped.Add(1)
 				mu.Unlock()
 				continue
@@ -101,7 +119,16 @@ func (f *Forwarder) forward(ctx context.Context, ln net.PacketConn, src net.Addr
 		upstream, e = (&net.Dialer{Timeout: 4 * time.Second}).DialContext(ctx, "udp", f.Target)
 	} else {
 		var c net.Conn
+		var pending *TunnelDial
+		if a, ok := src.(*net.UDPAddr); ok && a.IP.IsLoopback() {
+			pending = &TunnelDial{Start: time.Now(), Pending: true}
+			f.lastTunnel.Store(pending)
+		}
 		c, e = f.Peer.Dial(ctx, transit.Tunnel, f.Target)
+		if pending != nil {
+			// A late completion must not replace a newer self-check.
+			f.lastTunnel.CompareAndSwap(pending, &TunnelDial{Start: pending.Start, Duration: time.Since(pending.Start), Err: e})
+		}
 		if e == nil {
 			upstream = transit.PacketConn{Conn: c}
 		}

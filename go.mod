@@ -5,13 +5,18 @@ go 1.26.0
 require (
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/quic-go/quic-go v0.66.0
+	github.com/shadowsocks/go-shadowsocks2 v0.1.5
 	golang.org/x/crypto v0.57.0
 	golang.org/x/net v0.59.0
 	golang.org/x/sys v0.48.0
+	google.golang.org/protobuf v1.36.10
 	gvisor.dev/gvisor v0.0.0-20260122175437-89a5d21be8f0
 )
 
-require github.com/vishvananda/netns v0.0.5 // indirect
+require (
+	github.com/riobard/go-bloom v0.0.0-20200614022211-cdc8013cb5b3 // indirect
+	github.com/vishvananda/netns v0.0.5 // indirect
+)
 
 require (
 	github.com/ebitengine/purego v0.9.0
@@ -27,7 +32,7 @@ require (
 	golang.org/x/sync v0.23.0
 	golang.org/x/term v0.46.0
 	golang.org/x/text v0.42.0 // indirect
-	golang.org/x/time v0.12.0 // indirect
+	golang.org/x/time v0.12.0
 	golang.org/x/tools v0.50.0 // indirect
 )
 

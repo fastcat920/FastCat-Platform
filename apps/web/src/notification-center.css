@@ -1,0 +1,132 @@
+.adminShell .noticeChannels,
+.adminShell .noticeOrder,
+.adminShell .noticeChoices {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.adminShell .noticeChannels {
+  margin-bottom: 14px;
+}
+.adminShell .noticeChannels button[aria-pressed='true'] {
+  color: var(--primary);
+  border-color: currentColor;
+  background: var(--bg2);
+}
+.adminShell .noticeChoice {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 14px 0 0;
+  flex-direction: row;
+}
+.adminShell .noticeChoice input[type='checkbox']:not(.nodeToggle) {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+}
+.adminShell .noticeTick {
+  display: block;
+  color: var(--primary);
+  stroke-width: 2.7;
+}
+.adminShell .noticeOrder span {
+  flex: 1;
+}
+.adminShell .noticePair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.adminShell .noticePair input,
+.adminShell .noticePair select {
+  min-width: 0;
+  width: 100%;
+}
+.adminShell .recordGrid .noticeLink {
+  color: var(--primary);
+  background: none;
+  padding: 0;
+  text-align: left;
+  border: 0;
+  white-space: normal;
+  height: auto;
+}
+.adminShell .noticeResult.failed,
+.adminShell .noticeResult.unknown {
+  color: var(--danger);
+}
+.adminShell .noticeResult.skipped {
+  color: var(--quiet);
+}
+.adminShell .noticeResult.accepted {
+  color: var(--primary);
+}
+@media (max-width: 700px) {
+  .adminShell .noticeChannels {
+    gap: 5px;
+  }
+  .adminShell .noticeChannels button {
+    padding-inline: 10px;
+  }
+}
+
+.adminShell .noticeSummary {
+  display: none;
+}
+@media (max-width: 700px) {
+  .adminShell .noticeSummary {
+    display: block;
+    font-size: 12px;
+    color: var(--quiet);
+    margin-top: 4px;
+    line-height: 1.6;
+  }
+  .adminShell table[aria-label='通知规则'] {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+  .adminShell table[aria-label='通知规则'] colgroup,
+  .adminShell table[aria-label='通知规则'] :is(th, td):nth-child(n + 2):nth-child(-n + 7) {
+    display: none;
+  }
+  .adminShell table[aria-label='通知规则'] :is(th, td):nth-child(8) {
+    width: 54px;
+  }
+  .adminShell table[aria-label='通知规则'] :is(th, td).pinned {
+    width: 82px;
+  }
+}
+
+.adminShell .noticeLogChoice {
+  margin: 0;
+}
+.adminShell .noticeCounters {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 16px;
+  margin: 0 0 20px;
+}
+.adminShell .noticeCounters dt {
+  font-size: 13px;
+  color: var(--quiet);
+}
+.adminShell .noticeCounters dd {
+  margin: 4px 0 0;
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.adminShell .noticeCounters .needsAttention {
+  color: var(--danger);
+}
+@media (max-width: 800px) {
+  .adminShell .noticeCounters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 16px;
+  }
+  .adminShell .noticeLogChoice button {
+    padding-inline: 8px;
+  }
+}

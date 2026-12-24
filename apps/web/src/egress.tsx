@@ -1,16 +1,31 @@
+import { Outlets, GroupEditor, type Outlet } from './native-egress'
+import { BoardEditor, actions } from './board-route'
+import { AdminTable } from './admin-table'
+import { ListFilter } from './list-tools'
+import type { OperationsData } from './operations'
+import { useSpace } from './workspace'
 import { useState } from 'react'
 import { Plus } from 'lucide-react'
 import { Rules } from './network'
 import { useApp, useLoad, useTask, Modal, Card, Empty } from './ui'
-import type { RouteJob, Machine, EgressPolicy } from './contracts'
+import type { Machine, EgressPolicy, FrontPool } from './contracts'
 
-export function Policies() {
-  const hosts = useLoad<Machine[]>('/v1/admin/machines')
+export function Policies({ data }: { data: OperationsData }) {
+  const [importing, showImport] = useState(false)
+  const [tab, switchTab] = useState('路由规则')
+  const proxies = useLoad<Outlet[]>('/v1/admin/proxies')
+  const hosts = data.hosts
   const list = useLoad<EgressPolicy[]>('/v1/admin/egress')
-  const jobs = useLoad<RouteJob[]>('/v1/admin/routes')
+  const jobs = data.jobs
+  const pools = data.pools.data || []
   const { api, notify, reload } = useApp()
   const { busy, run } = useTask()
   const [edit, open] = useState<EgressPolicy | 'new'>()
+  const { visit } = useSpace()
+  const [term, search] = useState(''),
+    [choice, focus] = useState(''),
+    [fallback, filter] = useState(''),
+    [bound, binding] = useState('')
   const [remove, confirm] = useState<EgressPolicy>()
   if (!list.data || !hosts.data || !jobs.data) return list.message || hosts.message || jobs.message
   const machines = hosts.data.filter((h) => h.version > 0 && !h.legacy)
@@ -19,104 +34,354 @@ export function Policies() {
       ? '落地直出'
       : action === 'deny'
         ? '拒绝'
-        : machines.find((h) => h.id === action.slice(5))?.name || action.slice(5)
+        : action.startsWith('pool:')
+          ? '分组 · ' + (pools.find((p) => p.id === action.slice(5))?.name || action.slice(5))
+          : machines.find((h) => h.id === action.slice(5))?.name || action.slice(5)
+  const attached = (p: EgressPolicy) =>
+    jobs.data!.filter((j) => ['pending', 'active'].includes(j.state) && j.plan.input.policy === p.id)
+  const visible = list.data
+    .filter((p) => (p.board?.action === 'group') === (tab === '路由组'))
+    .filter(
+      (p) =>
+        (!fallback || p.default === fallback) &&
+        (!bound || attached(p).some((j) => j.plan.line === bound)) &&
+        [
+          p.id,
+          p.name,
+          title(p.default),
+          p.number,
+          p.board && actions[p.board.action],
+          ...(p.board?.match || []),
+          ...p.rules.map((r) =>
+            [r.domain, r.prefix, r.network, r.from, r.to, title(r.action)].join(' '),
+          ),
+          ...attached(p).map((j) => j.plan.input.name),
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(term.trim().toLowerCase()),
+    )
+  const current = visible.find((x) => x.id === choice)
   const close = () => {
     open(undefined)
     confirm(undefined)
     reload()
   }
   return (
-    <Card
-      title="出口与分流"
-      extra={
-        <button className="primary" onClick={() => open('new')}>
-          <Plus />
-          新建策略
-        </button>
-      }
-    >
-      {!list.data.length && (
-        <Empty>默认由落地服务器直接访问目标。需要独立出口时，新建策略并在「线路管理」中应用。</Empty>
-      )}
-      {list.data.map((p) => {
-        const links = jobs.data!.filter(
-          (j) => ['pending', 'active'].includes(j.state) && j.plan.input.policy === p.id,
-        )
-        return (
-          <article className="operatorRow" key={p.id}>
-            <div className="routeHead">
-              <strong>{p.name}</strong>
-              <span className="caption">
-                第 {p.version} 版 · {p.rules.length} 条规则
-              </span>
-            </div>
-            <p>默认出口 · {title(p.default)}</p>
-            {p.rules.length > 0 && (
-              <details className="memberLog">
-                <summary>按匹配顺序查看</summary>
-                {p.rules.map((r) => (
-                  <p key={r.priority}>
-                    {[
-                      r.priority,
-                      r.domain,
-                      r.prefix,
-                      r.network?.toUpperCase(),
-                      r.from && [r.from, r.to].filter(Boolean).join('–'),
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}{' '}
-                    → {title(r.action)}
-                  </p>
-                ))}
-              </details>
-            )}
-            <div className="operatorActions">
-              <small>
-                {links.length
-                  ? links
-                      .map(
-                        (l) =>
-                          l.plan.input.name + (l.plan.policy?.version === p.version ? '' : '（待更新）'),
-                      )
-                      .join('、')
-                  : '尚未引用'}
-              </small>
-              {!links.length && <button onClick={() => confirm(p)}>删除</button>}
-              <button onClick={() => open(p)}>编辑</button>
-            </div>
-          </article>
-        )
-      })}
-      {edit && <PolicyEditor hosts={machines} item={edit === 'new' ? undefined : edit} close={close} />}
-      {remove && (
-        <Modal title="删除策略？" locked={busy} close={() => confirm(undefined)}>
-          <div className="stack">
-            <p>将删除「{remove.name}」和该策略的分流规则，保留出口服务器。</p>
+    <>
+      <div className="taskBar">
+        <div className="operatorActions">
+          {['路由规则', '出口管理', '路由组'].map((x) => (
             <button
-              disabled={busy}
-              onClick={() =>
-                run(async () => {
-                  await api.request('/v1/admin/egress/' + remove.id + '/remove', {
-                    version: remove.version,
-                  })
-                  close()
-                  notify('已删除策略')
-                })
-              }
+              key={x}
+              aria-pressed={tab === x}
+              className={tab === x ? 'primary' : ''}
+              onClick={() => {
+                switchTab(x)
+                search('')
+                filter('')
+                binding('')
+                focus('')
+              }}
             >
-              确认删除
+              {x}
             </button>
-          </div>
+          ))}
+        </div>
+      </div>
+      {importing && (
+        <Modal drawer title="批量导入路由" close={() => showImport(false)} locked={busy}>
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const raw = String(new FormData(e.currentTarget).get('rows'))
+              run(async () => {
+                let rows
+                try {
+                  rows = JSON.parse(raw)
+                } catch {
+                  notify('请填写有效的 JSON 数组', true)
+                  return
+                }
+                const result = await api.request<{ rules: number; outlets: number }>(
+                  '/v1/admin/egress/import',
+                  rows,
+                )
+                showImport(false)
+                reload()
+                notify('已导入 ' + result.rules + ' 条规则和 ' + result.outlets + ' 个出口')
+              })
+            }}
+          >
+            <label>
+              FCBoard 路由数组
+              <textarea
+                name="rows"
+                required
+                rows={14}
+                spellCheck={false}
+                placeholder={
+                  '[{"remarks":"示例","match":["geosite:bbc"],"action":"route","action_value":{"protocol":"freedom"}}]'
+                }
+              />
+            </label>
+            <small>
+              每次最多 32 条。匹配值可用数组或换行文本，动作值可用 JSON 对象或字符串。同批相同的
+              SS、SOCKS5 出站会合并，任一条不支持则全部取消。
+            </small>
+            <button disabled={busy} className="primary">
+              确认导入
+            </button>
+          </form>
         </Modal>
       )}
-    </Card>
+      {tab === '出口管理' ? (
+        <Card title="出口管理">
+          {proxies.data ? <Outlets rows={proxies.data} policies={list.data} /> : proxies.message}
+        </Card>
+      ) : (
+        <Card
+          title="路由管理"
+          extra={
+            <div className="operatorActions">
+              {tab === '路由规则' && <button onClick={() => showImport(true)}>批量导入</button>}
+              <button className="primary" onClick={() => open('new')}>
+                <Plus />
+                {tab === '路由组' ? '新建路由组' : '添加路由'}
+              </button>
+            </div>
+          }
+        >
+          {
+            <>
+              <ListFilter>
+                <div className="finder">
+                  <input
+                    type="search"
+                    aria-label="搜索路由"
+                    placeholder="路由、节点或匹配目标"
+                    value={term}
+                    onChange={(e) => search(e.target.value)}
+                  />
+                  <select
+                    aria-label="按默认出口筛选"
+                    value={fallback}
+                    onChange={(e) => filter(e.target.value)}
+                  >
+                    <option value="">全部出口</option>
+                    {[...new Set(list.data.map((p) => p.default))].map((id) => (
+                      <option key={id} value={id}>
+                        {title(id)}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="按关联节点筛选"
+                    value={bound}
+                    onChange={(e) => binding(e.target.value)}
+                  >
+                    <option value="">全部关联节点</option>
+                    {jobs.data
+                      .filter((j) => j.state === 'active' && j.plan.input.policy)
+                      .map((j) => (
+                        <option key={j.id} value={j.plan.line}>
+                          {j.plan.input.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </ListFilter>
+              {list.data.length > 0 && !visible.length ? (
+                <Empty>没有匹配的路由</Empty>
+              ) : (
+                <AdminTable
+                  label="路由列表"
+                  items={visible}
+                  rowKey={(p) => p.id}
+                  columns={[
+                    ['ID', (p) => p.number || p.id],
+                    [
+                      '备注',
+                      (p) => (
+                        <button className="itemName" onClick={() => focus(p.id)}>
+                          {p.name}
+                        </button>
+                      ),
+                    ],
+                    [
+                      '匹配数量',
+                      (p) => {
+                        const n = p.board?.match.length ?? p.rules.length
+                        return n ? '匹配 ' + n + ' 条规则' : '无规则时默认'
+                      },
+                    ],
+                    [
+                      '动作',
+                      (p) =>
+                        p.board ? (
+                          <>
+                            {actions[p.board.action]}{' '}
+                            {p.board.action_value.startsWith('proxy:') && (
+                              <small>
+                                {
+                                  proxies.data?.find((x) => 'proxy:' + x.id === p.board?.action_value)
+                                    ?.name
+                                }
+                              </small>
+                            )}
+                            {p.board.unsupported && (
+                              <small className="danger">草稿 · {p.board.unsupported}</small>
+                            )}
+                          </>
+                        ) : (
+                          [...new Set([...p.rules.map((r) => title(r.action)), title(p.default)])].join(
+                            '、',
+                          )
+                        ),
+                    ],
+                    [
+                      '操作',
+                      (p) => (
+                        <>
+                          <button onClick={() => focus(p.id)}>详情</button>
+                          <button onClick={() => open(p)}>编辑</button>
+                          <button
+                            onClick={() => open({ ...p, id: '', version: 0, name: p.name + ' 副本' })}
+                          >
+                            复制路由
+                          </button>
+                          <button disabled={!!attached(p).length} onClick={() => confirm(p)}>
+                            删除
+                          </button>
+                        </>
+                      ),
+                    ],
+                  ]}
+                />
+              )}
+              {!visible.length && <Empty>暂无匹配记录</Empty>}
+              {current && (
+                <Modal
+                  drawer
+                  title={current.name + ' · 第 ' + current.version + ' 版'}
+                  close={() => focus('')}
+                >
+                  <article className="stack">
+                    {current.board ? (
+                      <>
+                        <strong>{actions[current.board.action]}</strong>
+                        {current.board.unsupported && (
+                          <small className="danger">草稿 · {current.board.unsupported}</small>
+                        )}
+                        <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                          {current.board.match
+                            .map((x) =>
+                              current.board?.action === 'group'
+                                ? list.data?.find((r) => r.id === x)?.name || x
+                                : x,
+                            )
+                            .join('\n') || '无规则时默认'}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <small>优先级由小到大，首先命中的规则生效。</small>
+                        {current.rules.map((r) => (
+                          <div key={r.priority} className="taskBar">
+                            <div>
+                              <strong>
+                                {r.priority} · {r.domain || r.prefix || '任意目标'}
+                              </strong>
+                              <small>
+                                {r.network?.toUpperCase() || '全部协议'} ·{' '}
+                                {r.from ? [r.from, r.to].filter(Boolean).join('–') : '全部端口'}
+                              </small>
+                            </div>
+                            <span>{title(r.action)}</span>
+                          </div>
+                        ))}
+                        <strong>未命中时 · {title(current.default)}</strong>
+                        {current.dns && <small>DNS · {current.dns}</small>}
+                      </>
+                    )}
+                    <h3>关联节点</h3>
+                    {!attached(current).length && <Empty>尚未引用</Empty>}
+                    {attached(current).map((j) => (
+                      <div key={j.id} className="taskBar">
+                        <div>
+                          {j.plan.input.name}
+                          <small>
+                            {j.state === 'pending' ? '正在部署' : '当前应用'}第 {j.plan.policy?.version}{' '}
+                            版 {j.plan.policy?.version !== current.version && ' · 待更新'}
+                          </small>
+                        </div>
+                        <button onClick={() => visit('lines', { filter: 'policy', id: j.plan.line })}>
+                          前往节点管理
+                        </button>
+                      </div>
+                    ))}
+                    {!!attached(current).length && (
+                      <small>
+                        {current.board?.action === 'group'
+                          ? '落地每 30 秒检查更新，实际生效取决于落地同步和规则库加载结果。'
+                          : '先移除所有引用再删除路由。修改普通静态路由后需重新部署。'}
+                      </small>
+                    )}
+                  </article>
+                </Modal>
+              )}
+            </>
+          }
+          {edit && tab === '路由组' && (
+            <GroupEditor rows={list.data} item={edit === 'new' ? undefined : edit} close={close} />
+          )}
+          {edit &&
+            tab !== '路由组' &&
+            (edit === 'new' || edit.board ? (
+              <BoardEditor
+                proxies={proxies.data || []}
+                pools={pools}
+                hosts={machines}
+                item={edit === 'new' ? undefined : edit}
+                close={close}
+              />
+            ) : (
+              <PolicyEditor pools={pools} hosts={machines} item={edit} close={close} />
+            ))}
+          {remove && (
+            <Modal title="删除路由？" locked={busy} close={() => confirm(undefined)}>
+              <div className="stack">
+                <p>将删除「{remove.name}」和该路由的分流规则，保留出口服务器。</p>
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      await api.request('/v1/admin/egress/' + remove.id + '/remove', {
+                        version: remove.version,
+                      })
+                      close()
+                      notify('已删除路由')
+                    })
+                  }
+                >
+                  确认删除
+                </button>
+              </div>
+            </Modal>
+          )}
+        </Card>
+      )}
+    </>
   )
 }
 function PolicyEditor({
+  pools,
   item,
   hosts,
   close,
 }: {
+  pools: FrontPool[]
   item?: EgressPolicy
   hosts: Machine[]
   close: () => void
@@ -124,20 +389,23 @@ function PolicyEditor({
   const { api, notify } = useApp()
   const { busy, run } = useTask()
   const [name, write] = useState(item?.name || '')
+  const [editing, editRule] = useState(false)
   const [config, set] = useState({
     default: item?.default || 'direct',
     rules: item?.rules || [],
     dns: item?.dns || '',
   })
-  const outlets = Object.fromEntries(
-    hosts.map((h) => [h.id, h.name + (h.enabled && h.online ? '' : '（未就绪）')]),
-  )
-  const source = JSON.stringify({ policies: { 策略: config }, outlets })
+  const outlets = Object.fromEntries([
+    ...hosts.map((h) => ['exit:' + h.id, h.name + (h.enabled && h.online ? '' : '（未就绪）')]),
+    ...pools
+      .filter((p) => p.members.length > 0 && p.members.length <= 8)
+      .map((p) => ['pool:' + p.id, '出口组 · ' + p.name]),
+  ])
   return (
-    <Modal title={item ? '编辑分流策略' : '新建分流策略'} close={close} locked={busy}>
+    <Modal title={item?.id ? '编辑路由' : '添加路由'} close={close} locked={busy}>
       <div className="stack">
         <label>
-          策略名称
+          备注
           <input
             maxLength={52}
             required
@@ -146,17 +414,12 @@ function PolicyEditor({
             onChange={(e) => write(e.target.value)}
           />
         </label>
-        <Rules
-          busy={busy}
-          source={source}
-          labels={outlets}
-          change={(text) => set(JSON.parse(text).policies.策略)}
-        />
+        <Rules onEditing={editRule} busy={busy} policy={config} labels={outlets} change={set} />
         <small>
-          落地直出使用落地服务器自身的网络。选择其他服务器时，系统会为它部署独立出口。连接失败时拒绝该路径，避免意外直出。
+          落地直出使用落地服务器自身的网络。可选择服务器或出口组。出口组按节点分配并预部署备选路径，所选出口不可用时不会改成直出。
         </small>
         <button
-          disabled={busy || !name.trim()}
+          disabled={busy || editing || !name.trim()}
           className="primary"
           onClick={() =>
             run(async () => {
@@ -166,12 +429,12 @@ function PolicyEditor({
                 version: item?.version || 0,
                 name: name.trim(),
               })
-              notify('已保存策略，请在线路管理中应用')
+              notify('已保存路由，请在节点管理中应用')
               close()
             })
           }
         >
-          保存策略
+          保存路由
         </button>
       </div>
     </Modal>

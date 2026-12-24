@@ -1,31 +1,94 @@
-.orderFilters,
-.adminOrder {
+.recordSearch,
+.orderFilters {
   display: grid;
-  gap: 16px;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  align-items: end;
 }
-.adminOrder {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto auto;
-  align-items: center;
-  padding: 18px 0;
-  border-top: 1px solid var(--border);
-  overflow-wrap: anywhere;
+.recordSearch {
+  grid-template-columns: 1fr auto;
+  margin-bottom: 16px;
 }
-.adminOrder .code {
+.recordSearch > input {
+  grid-column: 1/-1;
+}
+.orderFilters {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.recordSearch label {
   font-size: 13px;
-  word-break: break-all;
+  color: var(--quiet);
 }
-@media (max-width: 1050px) {
+.recordSearch :is(input, select) {
+  min-width: 0;
+  width: 100%;
+  color: var(--ink);
+}
+.recordPager {
+  justify-content: flex-end;
+  margin-top: 16px;
+  align-items: center;
+}
+@media (max-width: 1100px) {
+  .recordSearch {
+    grid-template-columns: 1fr;
+  }
   .orderFilters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .adminOrder {
-    grid-template-columns: minmax(0, 1fr) auto;
+}
+@media (max-width: 400px) {
+  .orderFilters {
+    grid-template-columns: minmax(0, 1fr);
   }
-  .adminOrder > div:nth-child(2) {
-    grid-row: 2;
+}
+
+.adminShell .recordGrid .orderNumber {
+  font: inherit;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: transparent;
+  padding: 0;
+  min-height: 26px;
+  border: none;
+  box-shadow: none;
+}
+.adminShell .orderNumber:hover {
+  text-decoration: underline;
+}
+.recordBadge.kind-first {
+  color: var(--ok);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.recordBadge.kind-new {
+  color: var(--primary);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.recordBadge.kind-renew {
+  color: light-dark(#7441b8, #c9a2ff);
+  background: #9e6bed20;
+}
+.recordBadge.kind-change {
+  color: light-dark(#99480e, #ffc277);
+  background: #e98d1e22;
+}
+
+.adminShell .orderSettingsActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@container (min-width:761px) {
+  .recordGrid table[aria-label='订单记录'] td:first-child {
+    width: 10%;
   }
-  .adminOrder > div:nth-child(3) {
+  .recordGrid table[aria-label='订单记录'] :is(th, td) {
+    padding-inline: 6px;
+  }
+  .recordGrid table[aria-label='订单记录'] :is(th, td):nth-child(n + 6):nth-child(-n + 7) {
     text-align: right;
+    white-space: nowrap;
   }
+}
+.recordGrid table[aria-label='订单记录'] td:is([data-title='创建时间'], [data-title='周期']) {
+  white-space: nowrap;
 }

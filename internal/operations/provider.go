@@ -37,7 +37,7 @@ func domain(v string) bool {
 	return true
 }
 func validValue(v api.ResourceSpec) bool {
-	if v.Kind == "dns" || v.Kind == "gtm" {
+	if v.Kind == "dns" || v.Kind == "gtm" || v.Kind == "domain" {
 		if !domain(v.Name) {
 			return false
 		}
@@ -45,6 +45,8 @@ func validValue(v api.ResourceSpec) bool {
 		return false
 	}
 	switch v.Kind {
+	case "domain":
+		return v.Provider == "manual" && simple.MatchString(v.Value)
 	case "vpc":
 		network, e := netip.ParsePrefix(v.Value)
 		return e == nil && network == network.Masked()

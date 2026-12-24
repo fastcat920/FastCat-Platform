@@ -31,3 +31,19 @@ CREATE TABLE IF NOT EXISTS mailbox(
  notice_id text PRIMARY KEY REFERENCES notices ON DELETE CASCADE,
  received timestamptz NOT NULL DEFAULT now()
 );
+
+-- Metadata and operating costs never participate in the customer ledger.
+CREATE TABLE IF NOT EXISTS cloud_directory (
+ alias text PRIMARY KEY, vendor text NOT NULL, label text NOT NULL, version bigint NOT NULL, updated bigint NOT NULL);
+CREATE TABLE IF NOT EXISTS machine_expenses (
+ machine text PRIMARY KEY REFERENCES machines, version bigint NOT NULL, currency text NOT NULL, monthly bigint CHECK(monthly>=0),
+ expires bigint NOT NULL, updated bigint NOT NULL);
+CREATE TABLE IF NOT EXISTS expense_periods (
+ period text PRIMARY KEY, as_of bigint NOT NULL, items jsonb NOT NULL);
+CREATE TABLE IF NOT EXISTS asset_changes (
+ job text NOT NULL REFERENCES resource_jobs, revision bigint NOT NULL, actor text NOT NULL, changed bigint NOT NULL,
+ previous jsonb NOT NULL, proposed jsonb NOT NULL, PRIMARY KEY(job,revision));
+CREATE TABLE IF NOT EXISTS mirror_events (
+ seq bigserial PRIMARY KEY, job text NOT NULL REFERENCES resource_jobs, deployment text NOT NULL, revision bigint NOT NULL,
+ state text NOT NULL, actor text NOT NULL, checked bigint NOT NULL);
+CREATE INDEX IF NOT EXISTS mirror_history ON mirror_events(job,deployment,seq DESC);

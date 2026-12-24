@@ -1,0 +1,178 @@
+.adminShell .listFilter {
+  margin-block: 8px 14px;
+}
+.listFilter > button span {
+  color: var(--primary);
+  font-weight: 600;
+}
+.adminShell .filterDrawer {
+  width: min(420px, 100vw);
+}
+.adminShell
+  .filterDrawer
+  .modal
+  :is(.finder, .memberSearch, .recordSearch, .machineSearch, .orderFilters) {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+  margin: 0;
+}
+.adminShell
+  .filterDrawer
+  .modal
+  :is(.finder, .memberSearch, .recordSearch, .machineSearch, .orderFilters)
+  > * {
+  width: 100%;
+  min-width: 0;
+  flex: none;
+  max-width: none;
+}
+.filterDrawer .modal:has(form) .filterDone {
+  display: none;
+}
+.inlineActions {
+  display: contents;
+}
+.adminShell .inlineTrigger {
+  display: none;
+}
+@media (max-width: 440px) {
+  .adminShell .sectionTools > .actions > button > svg,
+  .adminShell .sectionTools .createOptions > button > svg {
+    display: none;
+  }
+  .adminShell .sectionTools .optionList button {
+    width: 100%;
+  }
+}
+@media (max-width: 360px) {
+  .adminShell .sectionTools .listFilter > button > svg {
+    display: none;
+  }
+  .adminShell .sectionTools:has(.createOptions) button {
+    padding-inline: 5px;
+  }
+}
+.rowOptions {
+  margin-inline-start: auto;
+  width: max-content;
+  flex: none;
+}
+.adminShell .rowOptions > button {
+  background: transparent;
+  border: 0;
+  color: var(--primary);
+  gap: 5px;
+  white-space: nowrap;
+}
+.adminShell .rowOptions > button:hover,
+.rowOptions:has(:popover-open) > button {
+  background: var(--bg2);
+}
+.adminShell .optionList {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  min-width: 176px;
+  max-width: calc(100vw - 16px);
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 6px 24px #11224224;
+  overflow: auto;
+  color: inherit;
+  text-align: left;
+}
+.adminShell .optionList :is(.actions, .operatorActions, .poolTokens) {
+  display: contents;
+}
+.adminShell .optionList button {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  margin: 0;
+  background: transparent;
+  border: 0;
+  padding: 9px 14px;
+  font-size: 14px;
+  font-weight: 400;
+  color: inherit;
+  border-radius: 6px;
+}
+.adminShell .optionList button.danger {
+  color: var(--danger);
+}
+.adminShell .optionList button:enabled:is(:hover, :focus-visible) {
+  background: var(--bg2);
+  color: var(--primary);
+}
+.adminShell .recordGrid {
+  overflow-x: auto;
+}
+.adminShell .recordGrid table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.adminShell .recordGrid .pinned {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  width: 96px;
+  min-width: 96px;
+  box-shadow: -6px 0 8px -7px #11224255;
+  text-align: center;
+}
+.adminShell .recordGrid td.pinned {
+  background: var(--surface);
+}
+.adminShell .recordGrid tr:hover td.pinned {
+  background: var(--bg);
+}
+.adminShell .recordGrid .pinned .rowOptions {
+  margin: auto;
+}
+.adminShell dialog.sidePanel:has(.conditionsForm) {
+  width: min(440px, 100vw);
+}
+.adminShell .conditionsForm {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.conditionsForm fieldset {
+  display: grid;
+  gap: 15px;
+  min-width: 0;
+  border: 0;
+  border-top: 1px solid var(--border, currentColor);
+  padding: 10px 0 0;
+  margin: 0;
+}
+.conditionsForm legend {
+  margin: auto;
+  padding: 0 12px;
+  font-weight: 600;
+}
+.conditionsForm legend button.icon {
+  color: var(--danger, #e5484d);
+  vertical-align: middle;
+}
+.conditionsForm label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.conditionsForm :is(select, input) {
+  width: 100%;
+  min-width: 0;
+}
+.conditionFooter {
+  display: flex;
+  gap: 10px;
+}
+.conditionFooter button:last-child {
+  flex: 1;
+}

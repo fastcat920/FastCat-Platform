@@ -1,6 +1,14 @@
 package api
 
+type BoardRoute struct {
+	Action      string   `json:"action"`
+	Match       []string `json:"match"`
+	Value       string   `json:"action_value"`
+	Unsupported string   `json:"unsupported,omitempty"`
+}
 type EgressPolicy struct {
+	Number  int64        `json:"number,omitempty"`
+	Board   *BoardRoute  `json:"board,omitempty"`
 	ID      string       `json:"id"`
 	Name    string       `json:"name"`
 	Version int64        `json:"version"`
@@ -22,15 +30,20 @@ type RouteRef struct {
 	Revision int64  `json:"revision"`
 }
 type BatchRoutes struct {
-	Key    string     `json:"key"`
-	Lines  []RouteRef `json:"lines"`
-	Kind   string     `json:"kind"`
-	Target string     `json:"target"`
+	// A creation template expands into independent lines once. It is not a
+	// live reference to the group of destination machines.
+	Template *RouteInput `json:"template,omitempty"`
+	Exits    []string    `json:"exits,omitempty"`
+	Key      string      `json:"key"`
+	Lines    []RouteRef  `json:"lines"`
+	Kind     string      `json:"kind"`
+	Target   string      `json:"target"`
 }
 type BatchRoutesPlan struct {
-	Input  BatchRoutes `json:"input"`
-	Plans  []RoutePlan `json:"plans"`
-	Digest string      `json:"digest"`
+	SourceVersion int64       `json:"source_version,omitempty"`
+	Input         BatchRoutes `json:"input"`
+	Plans         []RoutePlan `json:"plans"`
+	Digest        string      `json:"digest"`
 }
 type BatchRoutesApproval struct {
 	Input  BatchRoutes `json:"input"`

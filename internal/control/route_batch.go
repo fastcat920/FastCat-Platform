@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fastcat.local/platform/api"
+	"fmt"
 	"github.com/jackc/pgx/v5"
 	"slices"
 	"strings"
@@ -18,7 +19,10 @@ func lockPlan(q *request, tx pgx.Tx) error {
 }
 func buildBatch(q *request, tx pgx.Tx, input api.BatchRoutes) (api.BatchRoutesPlan, []*routeBuild, error) {
 	result := api.BatchRoutesPlan{Input: input}
-	if len(input.Lines) == 0 || len(input.Lines) > 25 || !shortName.MatchString(input.Key) || len(input.Key) < 16 ||
+	if input.Kind == "create" {
+		return createBatch(q, tx, input)
+	}
+	if input.Template != nil || len(input.Exits) > 0 || len(input.Lines) == 0 || len(input.Lines) > 25 || !shortName.MatchString(input.Key) || len(input.Key) < 16 ||
 		(input.Kind != "policy" && input.Kind != "pool" && input.Kind != "refresh") || input.Kind == "pool" && input.Target == "" || input.Kind == "refresh" && input.Target != "" {
 		return result, nil, bad
 	}
@@ -45,17 +49,26 @@ func buildBatch(q *request, tx pgx.Tx, input api.BatchRoutes) (api.BatchRoutesPl
 		if e != nil {
 			return result, nil, e
 		}
+		previous.AccessGroups = nil
 		previous.Name, previous.Rate, previous.Plans = name, rate, plans
-		previous.Line, previous.Revision, previous.Port = ref.ID, ref.Revision, 0
+		previous.Line, previous.Revision, previous.Folder = ref.ID, ref.Revision, ""
+		previous.Port, previous.RelayPort, previous.ExitPort = 0, 0, 0
+		for j := range previous.ExtraRelays {
+			previous.ExtraRelays[j].Port = 0
+		}
 		previous.Key = "batch-" + api.Hash([]byte(input.Key + "\x00" + ref.ID))[:32]
 		if input.Kind == "policy" {
-			previous.Policy = input.Target
+			if previous.Landing == "shared" {
+				previous.Landing, previous.SharedExit = "auto", ""
+			}
+			previous.Policy, previous.Outlet, previous.OutletPool = input.Target, "", ""
 		}
 		if input.Kind == "pool" {
 			if previous.Mode == "direct" {
 				return result, nil, bad
 			}
-			previous.Front, previous.Pool = "", input.Target
+			previous.EntryPools = nil
+			previous.Front, previous.Pool, previous.Fronts, previous.FrontStrategy = "", input.Target, nil, ""
 		}
 		b, e := planRouteWith(q, tx, previous, hosts)
 		if e != nil {
@@ -63,6 +76,16 @@ func buildBatch(q *request, tx pgx.Tx, input api.BatchRoutes) (api.BatchRoutesPl
 		}
 		result.Plans = append(result.Plans, b.plan)
 		batch = append(batch, b)
+	}
+	return signBatch(result, batch)
+}
+func signBatch(result api.BatchRoutesPlan, batch []*routeBuild) (api.BatchRoutesPlan, []*routeBuild, error) {
+	total := 0
+	for _, p := range result.Plans {
+		total += len(allRouteNodes(p))
+	}
+	if total > 256 {
+		return result, nil, api.Error{Code: "batch_capacity"}
 	}
 	b, e := json.Marshal(result)
 	if e != nil {
@@ -120,4 +143,52 @@ func (s *Server) applyRouteBatch(q *request) (any, error) {
 		return e
 	})
 	return api.Result{OK: err == nil}, err
+}
+
+// buildBatch reserves in memory first. applyRouteBatch replays this under
+// the same lock and commits every reservation or none of them.
+func createBatch(q *request, tx pgx.Tx, input api.BatchRoutes) (api.BatchRoutesPlan, []*routeBuild, error) {
+	result := api.BatchRoutesPlan{Input: input}
+	if !shortName.MatchString(input.Key) || len(input.Key) < 16 || len(input.Lines) > 0 || input.Template == nil || (len(input.Exits) > 0) == (input.Target != "") {
+		return result, nil, bad
+	}
+	template := *input.Template
+	if template.Line != "" || template.Revision != 0 || template.Exit != "" || template.Key != "" || strings.TrimSpace(template.Name) == "" {
+		return result, nil, bad
+	}
+	if err := lockPlan(q, tx); err != nil {
+		return result, nil, err
+	}
+	exits := input.Exits
+	if input.Target != "" {
+		p, err := readServerPool(q, tx, input.Target)
+		if err != nil {
+			return result, nil, err
+		}
+		result.SourceVersion = p.Version
+		for _, m := range p.Members {
+			exits = append(exits, m.Machine)
+		}
+	}
+	if len(exits) < 1 || len(exits) > 25 {
+		return result, nil, api.Error{Code: "batch_size"}
+	}
+	shared := map[string]*routeHost{}
+	var builds []*routeBuild
+	for i, id := range exits {
+		if !hostID.MatchString(id) || slices.Contains(exits[:i], id) {
+			return result, nil, bad
+		}
+		in := template
+		in.Key = "create-" + api.Hash([]byte(input.Key + "\x00" + id))[:32]
+		in.Name = fmt.Sprintf("%s %02d", strings.TrimSpace(in.Name), i+1)
+		in.Exit = id
+		b, err := planRouteWith(q, tx, in, shared)
+		if err != nil {
+			return result, nil, err
+		}
+		result.Plans = append(result.Plans, b.plan)
+		builds = append(builds, b)
+	}
+	return signBatch(result, builds)
 }

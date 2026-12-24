@@ -25,7 +25,16 @@ func (s *Server) webRoutes(m *http.ServeMux) {
 			sendError(w, err)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]bool{"signup": cfg.Enabled, "invite_required": cfg.Invite, "verify_email": cfg.Verify, "payments": enabled || s.BeginPayment != nil || s.Gateway != nil, "simulation": s.Simulation})
+		fields := map[string]any{"signup": cfg.Enabled, "invite_required": cfg.Invite, "verify_email": cfg.Verify, "payments": enabled || s.BeginPayment != nil || s.Gateway != nil, "simulation": s.Simulation}
+		if r.Header.Get("X-FCP-Platform") != "" {
+			c, err := panelCatalog(r.Context(), s.DB)
+			if err != nil {
+				sendError(w, err)
+				return
+			}
+			fields["client_releases"] = c
+		}
+		_ = json.NewEncoder(w).Encode(fields)
 	})
 	m.HandleFunc("GET /v1/web/overview", s.wrap(s.overview, "user"))
 	m.HandleFunc("POST /v1/admin/orders/{id}/cancel", s.wrap(s.adminOrderAction, "admin"))
@@ -59,12 +68,33 @@ func (s *Server) summary(q *request) (any, error) {
 	return v, err
 }
 func (s *Server) inventory(q *request) (any, error) {
-	rows, e := s.DB.Query(q, `SELECT coalesce(p.config,jsonb_build_object('plan',l.id,'prices','[]'::jsonb)),l.name,l.device_limit,l.quota
- FROM plans l LEFT JOIN products p ON p.plan_id=l.id WHERE l.id<>'未开通' ORDER BY l.quota,l.id`)
+	rows, e := s.DB.Query(q, `SELECT coalesce(p.config,jsonb_build_object('plan',l.id,'prices','[]'::jsonb)),l.name,l.device_limit,l.quota,
+ coalesce(u.total,0),coalesce(u.active,0),
+ (SELECT count(*) FROM effective_plan_lines b WHERE b.plan_id=l.id),
+ (SELECT count(*) FROM effective_plan_lines b JOIN lines t ON t.id=b.line_id WHERE b.plan_id=l.id AND t.enabled AND t.retired_at IS NULL),
+ EXISTS(SELECT FROM registration_settings r WHERE r.plan=l.id AND r.enabled AND r.days>0),`+planMembership+`,`+planVersion+`
+ FROM plans l LEFT JOIN products p ON p.plan_id=l.id
+ LEFT JOIN (SELECT plan_id,count(*) total,count(*) FILTER (WHERE NOT suspended AND expires>$1) active
+ FROM accounts WHERE closed_at=0 GROUP BY plan_id) u ON u.plan_id=l.id
+ WHERE l.id<>'未开通' ORDER BY l.display_rank,l.quota,l.id`, time.Now().Unix())
 	if e != nil {
 		return nil, e
 	}
-	return pgx.CollectRows(rows, catalogRow)
+	type inventoryItem struct {
+		Groups  []string `json:"groups"`
+		Version string   `json:"version"`
+		api.CatalogItem
+		Users        int64 `json:"users"`
+		ActiveUsers  int64 `json:"active_users"`
+		LineCount    int64 `json:"line_count"`
+		EnabledLines int64 `json:"enabled_lines"`
+		Signup       bool  `json:"signup"`
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (inventoryItem, error) {
+		var p inventoryItem
+		err := r.Scan(&p.Product, &p.Name, &p.Devices, &p.Quota, &p.Users, &p.ActiveUsers, &p.LineCount, &p.EnabledLines, &p.Signup, &p.Groups, &p.Version)
+		return p, err
+	})
 }
 func catalogRow(r pgx.CollectableRow) (api.CatalogItem, error) {
 	var p api.CatalogItem
@@ -79,9 +109,9 @@ func (s *Server) lookup(q *request) (any, error) {
 		return nil, bad
 	}
 	var result api.AccountLookup
-	err := s.DB.QueryRow(q, `SELECT a.id,a.email,a.plan_id,a.expires,a.used,p.quota,p.device_limit,a.period,a.reset_at,
-  (SELECT COUNT(*) FROM devices WHERE account_id=a.id AND NOT revoked),a.balance,a.commission,a.member_bp,a.referral_bp,a.all_orders
- FROM accounts a JOIN plans p ON p.id=a.plan_id WHERE a.email=$1`, email(v.Email)).Scan(&result.ID, &result.Email, &result.Plan, &result.Expires, &result.Used, &result.Quota, &result.Devices, &result.Period, &result.ResetAt, &result.Registered, &result.Balance, &result.Commission, &result.MemberBP, &result.ReferralBP, &result.AllOrders)
+	err := s.DB.QueryRow(q, `SELECT a.id,a.email,a.plan_id,a.expires,a.used,(p.quota+a.bonus_bytes),p.device_limit,a.period,a.reset_at,
+  (SELECT COUNT(*) FROM devices WHERE account_id=a.id AND NOT revoked),a.balance,a.commission,a.member_bp,CASE WHEN a.referral_override THEN a.referral_bp ELSE r.bp END,CASE WHEN a.referral_override THEN a.all_orders ELSE r.all_orders END,NOT a.referral_override
+ FROM accounts a JOIN plans p ON p.id=a.plan_id CROSS JOIN referral_policy r WHERE a.email=$1`, email(v.Email)).Scan(&result.ID, &result.Email, &result.Plan, &result.Expires, &result.Used, &result.Quota, &result.Devices, &result.Period, &result.ResetAt, &result.Registered, &result.Balance, &result.Commission, &result.MemberBP, &result.ReferralBP, &result.AllOrders, &result.UseDefault)
 	if err == pgx.ErrNoRows {
 		return nil, api.Error{Code: "unknown_account"}
 	}

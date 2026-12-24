@@ -1,0 +1,202 @@
+.annReport {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.annReport header,
+.annRun,
+.annReason,
+.annBreakdown div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.annReport header strong {
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+.annRun,
+.annReport p,
+.annMeasures dt,
+.annBreakdown dt {
+  color: var(--quiet);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.annReport p {
+  margin: 8px 0 0;
+}
+.annReport header button {
+  padding: 7px;
+  flex: none;
+}
+.annRun select {
+  width: auto;
+  padding: 5px 9px;
+}
+.annRun {
+  flex-wrap: wrap;
+}
+.annReport .annMeasures,
+.annReport .annBreakdown {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+  gap: 10px;
+}
+.annMeasures > div {
+  background: var(--bg2);
+  padding: 12px;
+  border-radius: 10px;
+}
+.annReport dd {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.annMeasures dd {
+  font-size: clamp(18px, 2.2vw, 23px);
+  margin-top: 4px;
+}
+.annReport h3 {
+  font-size: 16px;
+  margin: 0 0 12px;
+}
+.annReport section {
+  border-top: 1px solid var(--border);
+  padding-top: 15px;
+  min-width: 0;
+}
+.annRate {
+  display: grid;
+  grid-template-columns: 78px 1fr 58px;
+  gap: 10px;
+  align-items: center;
+  font-size: 14px;
+  padding: 4px 0;
+}
+.annRate b {
+  text-align: right;
+}
+.annRate progress {
+  accent-color: var(--primary);
+  width: 100%;
+  min-width: 0;
+  height: 10px;
+}
+.annReport .annBreakdown {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 22px;
+  margin-top: 14px;
+}
+.annTable {
+  overflow: auto;
+}
+.annReport .annTable table {
+  min-width: 410px;
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.annReport .annTable :is(td, th) {
+  font-size: 13px;
+  text-align: right;
+  white-space: nowrap;
+  padding: 9px 6px;
+  border-bottom: 1px solid var(--border);
+}
+.annReport .annTable th:first-child {
+  text-align: left;
+}
+.annReport summary {
+  color: var(--primary);
+  cursor: pointer;
+  font-size: 14px;
+  padding-block: 9px;
+}
+.annReason {
+  font-size: 13px;
+  padding: 6px 0;
+}
+@media (max-width: 600px) {
+  .annReport .annMeasures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .annReport .annBreakdown {
+    column-gap: 11px;
+  }
+  .annRate {
+    gap: 4px;
+  }
+  .annMeasures > div {
+    padding: 9px 12px;
+  }
+}
+
+.annRate progress {
+  appearance: none;
+  height: 6px;
+  background: var(--bg2);
+  border: 0;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.annRate progress::-webkit-progress-bar {
+  background: var(--bg2);
+}
+.annRate progress::-webkit-progress-value {
+  background: var(--primary);
+  border-radius: 6px;
+}
+.annRate progress::-moz-progress-bar {
+  background: var(--primary);
+}
+@media (max-width: 510px) {
+  .annReport .annTable :is(table, tbody) {
+    display: block;
+    min-width: 0;
+  }
+  .annReport .annTable thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .annReport .annTable tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin-bottom: 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .annReport .annTable tbody :is(th, td) {
+    border: none;
+    padding: 8px 10px;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .annReport .annTable tbody th {
+    grid-column: 1/-1;
+    background: var(--bg2);
+  }
+  .annReport .annTable td {
+    text-align: left;
+    display: grid;
+    gap: 3px;
+    font-weight: 600;
+  }
+  .annReport .annTable td:before {
+    content: attr(data-metric);
+    color: var(--quiet);
+    font-size: 12px;
+    font-weight: 400;
+  }
+  .annReport .annBreakdown {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

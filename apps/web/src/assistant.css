@@ -1,0 +1,120 @@
+.adminShell .aiForm fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.adminShell .aiForm :is(fieldset, .aiGroup) > h3 {
+  font-size: 14px;
+  margin: 0;
+}
+.adminShell .aiForm fieldset > h3:not(:first-child) {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+.adminShell .aiForm textarea {
+  resize: vertical;
+  min-height: 100px;
+}
+.adminShell .aiSplit {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr));
+  gap: 12px;
+}
+.adminShell .aiPlain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+  line-height: 1.75;
+}
+.adminShell .aiSources {
+  gap: 8px;
+}
+.adminShell .aiSources details,
+.adminShell .aiResult {
+  background: var(--bg);
+  padding: 12px 14px;
+  border-radius: 9px;
+}
+.adminShell .aiSources summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.adminShell .aiSources small {
+  font-weight: 400;
+  margin-left: 5px;
+}
+.adminShell .aiSources details[open] summary {
+  margin-bottom: 10px;
+}
+.adminShell .aiEmpty {
+  padding: 38px 16px 42px;
+  text-align: center;
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+}
+.adminShell .aiEmpty > svg {
+  color: var(--primary);
+  width: 28px;
+  height: 28px;
+  margin-bottom: 4px;
+}
+.adminShell .aiEmpty p {
+  max-width: 460px;
+  line-height: 1.65;
+  color: var(--quiet);
+  margin: 0 0 8px;
+}
+.adminShell .aiEmpty strong {
+  font-size: 16px;
+}
+.adminShell .aiToggle {
+  display: flex;
+  gap: 6px;
+  overflow: auto;
+  scrollbar-width: thin;
+  margin-bottom: 16px;
+}
+.adminShell .aiToggle button {
+  background: transparent;
+  border-color: transparent;
+  color: var(--quiet);
+  flex: none;
+}
+.adminShell .aiToggle button[aria-pressed='true'] {
+  background: var(--bg2);
+  color: var(--primary);
+}
+.adminShell .aiToggle button span {
+  margin-inline-start: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.adminShell .aiAlignEnd {
+  align-self: end;
+}
+.adminShell .aiSplit .check {
+  align-self: center;
+}
+.adminShell .aiForm .checkList {
+  max-height: 185px;
+  overflow: auto;
+}
+.adminShell .aiForm small {
+  line-height: 1.55;
+}
+.adminShell .aiForm .check input {
+  flex: none;
+}
+.adminShell .aiSubline {
+  color: var(--quiet);
+  display: block;
+  margin-top: 3px;
+  max-width: 410px;
+  overflow-wrap: anywhere;
+}
+.adminShell .aiBody {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px;
+}

@@ -24,11 +24,23 @@ function der(bytes: Uint8Array) {
     .replace(/=+$/, '')
 }
 export const errors: Record<string, string> = {
+  telegram_webhook_active: '此机器人已配置 Webhook，请选择专用机器人',
+  telegram_unavailable: '无法验证机器人，请检查密钥或连接',
   unauthorized: '登录信息已失效，请重新登录',
   invalid_input: '请检查填写内容',
+  push_application: '请检查 Key ID、Team ID 和 Bundle ID',
+  push_missing: '首次启用面板配置时，请上传凭据文件',
+  push_key: '凭据无效，请重新选择 APNs 私钥或 Firebase 服务账号文件',
+  push_unreadable: '凭据无法读取，请重新上传或恢复环境配置',
+  push_disabled: '请先启用通道并配置凭据',
+  push_file: '文件为空、格式错误或超过大小限制',
   wrong_password: '当前密码不正确',
   invalid_invite: '请填写有效的邀请码',
   invalid_code: '验证码无效或已过期，请重新获取',
+  smtp_config: '请检查 SMTP 地址、端口、加密方式、账号和发件地址',
+  smtp_required: '注册需要邮箱验证，请先设置备用邮件服务或关闭注册邮箱验证',
+  smtp_password: '首次配置或更换 SMTP 连接信息时，请重新填写授权码',
+  smtp_failed: '发送失败，请检查网络、加密方式、SMTP 授权码和发件地址',
   mail_disabled: '邮件验证暂未开放，请联系客服',
   unsettled: '请先结清余额、佣金和待处理的订单或提现。',
   publishing_disabled: '请先配置发布公钥',
@@ -44,33 +56,87 @@ export const errors: Record<string, string> = {
   route_cycle: '前置、中继、落地和独立出口不能重复使用同一台服务器，请调整路径。',
   legacy_in_use: '该实例仍被线路或其他实例使用，请先解除关联。',
   machine_in_use: '请先迁移或归档关联线路，等待运维任务完成。',
-  machine_in_pool: '请先从前置组移除此服务器。',
+  batch_size: '每批可选择 1 至 25 台落地服务器。',
+  batch_capacity: '本次部署超过 256 个服务，请拆分批次或减少备用路径。',
+  path_unavailable: '备用路径未通过检查，当前路径保持不变。请先检查关联服务器和端口。',
+  gtm_domain: '请填写完整域名，不带协议、端口或路径。',
+  gtm_disabled: '平台 GTM 服务未启用，可选择外部域名。',
+  gtm_reserved: '该域名属于平台托管区域，请启用平台托管解析。',
+  gtm_ip: '托管解析要求公网 IP，外部 GTM 域名不能与入口地址相同。',
+  landing_incompatible: '所选落地不可复用，请检查服务状态、Agent 版本、端口和出口路由，或改用自动选择。',
+  path_capacity: '主备路径组合超过 8 条，请减少中继、落地或出口分组的成员。',
+  group_size: '引用整个分组时需有 1 到 8 台服务器，也可手动选择成员。',
+  machine_in_pool: '请先从服务器分组移除此服务器。',
   machine_in_policy: '请先从分流策略中移除此出口。',
-  machine_in_cloud: '请先到「云资源」解除服务器绑定。',
+  machine_in_cloud: '请先在服务器详情中解除云主机关联。',
   machine_busy: '服务器正在发布线路或执行维护任务，请稍后重试。',
   worker_missing: '服务器运维服务未就绪，请检查安装组件和版本。',
   no_agent_update: '所选服务器没有可用的更高构建版本，请确认已发布对应架构的签名包。',
   no_agent_rollback: '所选服务器没有可回退的版本。',
   replan: '端口、版本或服务器设置已变化，请返回重新预览。',
+  ai_key: '请填写有效的 API 密钥。修改服务地址后需重新输入密钥。',
+  ai_url: '请填写公开的 HTTPS 地址，服务地址不能包含用户名、密钥或查询参数。',
+  ai_protocol: '该模型类型与服务协议不匹配，请核对服务配置。',
+  ai_referenced: '该记录仍被其他配置引用，请先解除关联后再删除。',
+  ai_disabled: '模型或服务未启用，请先检查模型管理中的配置。',
+  ai_discovery: '未能获取模型列表，请检查地址和密钥，也可以手动输入模型标识。',
+  ai_import: '问答格式有误。请使用包含 question 和 answer 的 JSON 数组或 CSV 文件，每次 1 至 100 条。',
+  release_key: '面板尚未配置桌面更新公钥，请先启用签名验证。',
+  release_signature: '安装包签名验证失败，请核对同目录的 .fcp.json 文件与版本、架构和构建号。',
+  release_artifact: '下载地址验证失败，请确认外网可直接下载且文件大小和摘要一致。',
+  release_build: '构建号已使用或过低。更换安装包或版本号时，请增加构建号。',
+  ai_github: '无法读取 GitHub 项目，请检查公开仓库、分支和文件路径，或减少文件后重试。',
+  ai_source: '网页没有可导入的正文或无法访问，请检查公开网址或改用手动粘贴。',
+  ai_index: '知识索引尚未完成或模型已变更，请管理员在「管理知识库」中建立索引。',
+  ai_scope: '检索范围过大，请选择更小的知识库。',
+  ai_failed: '模型调用失败，请检查接口地址、模型标识、密钥和服务可用性。',
   unavailable: '当前套餐不可购买，请检查续费条件',
   unknown_account: '没有找到该账户',
   unknown_account_or_plan: '账户或套餐不存在',
-  reconfirm: '价格已变更，请重新确认',
+  reconfirm: '价格或权益已变化，请刷新后重新确认',
+  credit_unverified: '原套餐记录不完整，请先联系客服核对折抵',
+  change_disabled: '当前套餐不支持此变更，请选择其他套餐或续费',
+  downgrade_disabled: '当前套餐不支持降级，可在到期后购买',
   insufficient_balance: '可用余额不足',
+  duplicate_promo_code: '优惠码已被其他模板使用',
+  invalid_promo_code: '优惠码无效，请检查后重试',
+  transfer_disabled: '当前不可划转佣金',
+  withdrawal_disabled: '当前不可提现',
+  withdrawal_minimum: '未达到最低提现金额',
+  commission_debt: '存在退款待抵扣，请先退回申请核对',
+  coupon_unavailable: '优惠券已发完、过期或暂停领取',
+  coupon_stock: '剩余数量不足，请缩小发放范围或检查模板状态',
+  coupon_limit: '已达到领取上限，请核对领取记录',
+  batch_card_limit: '每个批次最多生成 5000 张卡，请新建批次',
+  gift_pending_order: '请先完成或取消待支付订单，再兑换套餐或流量权益',
+  gift_already_scheduled: '已有预约生效的套餐卡，请等待生效后再兑换',
+  gift_requires_plan: '这张礼品卡需要有效套餐，请先开通或续费',
+  gift_redeemed: '你已兑换过此卡，可在礼品卡记录中查看',
   coupon_ineligible: '此优惠券不适用于当前订单',
   payments_disabled: '尚未开通在线支付',
   forbidden: '当前账户没有此权限',
   retry_later: '操作过于频繁，请稍后重试',
+  plan_requires_line: '套餐必须保留一条启用的授权线路，请先配置替代线路',
   remove_devices_first: '设备数超过目标套餐上限，请先移除设备',
 }
 export class Fault extends Error {
-  constructor(readonly code: string) {
-    super(errors[code] || '暂时无法完成，请稍后再试')
+  constructor(
+    readonly code: string,
+    readonly objects?: string,
+  ) {
+    super((errors[code] || '暂时无法完成，请稍后再试') + (objects ? '（' + objects + '）' : ''))
   }
 }
+class CloudError extends Error {}
 export const describe = (e: unknown) =>
-  e instanceof Fault ? e.message : '暂时无法连接服务，请检查网络后重试'
+  e instanceof Fault || e instanceof CloudError ? e.message : '暂时无法连接服务，请检查网络后重试'
+export interface EntryLinks {
+  home: 'site' | 'console' | 'member'
+  website: string
+  member: string
+}
 export interface Features {
+  entry?: EntryLinks
   signup: boolean
   invite_required?: boolean
   verify_email?: boolean
@@ -150,7 +216,11 @@ export class API {
       mode: 'same-origin',
       redirect: 'error',
       credentials: 'omit',
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(
+        path.startsWith('/v1/admin/cloud-desk/') || path.startsWith('/v1/admin/releases/')
+          ? 165000
+          : 20000,
+      ),
     })
     const raw = await response.text()
     if (!response.ok) {
@@ -165,7 +235,21 @@ export class API {
         this.clear()
         this.expired()
       }
-      throw new Fault(code || 'failed')
+      if (response.status === 403 && this.consoleMode && path !== '/v1/admin/navigation')
+        window.dispatchEvent(new Event('fastcat-permission'))
+      if (code === 'cloud_request' && path.startsWith('/v1/admin/cloud-desk/')) {
+        const failure = JSON.parse(raw)
+        throw Object.assign(new CloudError(failure.message || '云资源操作未完成'), {
+          details: failure.details,
+        })
+      }
+      const names =
+        code === 'plan_requires_line'
+          ? JSON.parse(raw)
+              ?.plans?.map((p: { name: string }) => p.name)
+              .join('、')
+          : undefined
+      throw new Fault(code || 'failed', names)
     }
     return (raw ? JSON.parse(raw) : null) as T
   }

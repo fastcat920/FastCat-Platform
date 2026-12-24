@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,6 +43,7 @@ type running struct {
 	err   error
 	node  *exit.Node
 	front *front.Forwarder
+	links []api.LinkSample
 }
 
 func (p *running) close() {
@@ -65,7 +67,7 @@ func (p *running) alive() bool {
 func (h *Host) peer(name string) transit.Peer {
 	return transit.Peer{Cert: h.Cert, Roots: h.Roots, Name: name}
 }
-func (h *Host) policies(s Spec) (map[string]*policy.Engine, error) {
+func (h *Host) policies(ctx context.Context, s Spec) (map[string]*policy.Engine, error) {
 	links := map[string]transit.DialTarget{}
 	for name, link := range s.Outlets {
 		if h.Roots == nil {
@@ -79,6 +81,21 @@ func (h *Host) policies(s Spec) (map[string]*policy.Engine, error) {
 		if e != nil {
 			return nil, e
 		}
+		if tag, ok := strings.CutPrefix(c.Default, "bundle:"); ok {
+			if tag == "" || strings.ContainsAny(tag, "/?#.%") {
+				return nil, ErrConfig
+			}
+			if ctx == nil {
+				continue
+			}
+			if err := engine.Follow(ctx, h.StateDir, links, h.PermitLocal, func(ctx context.Context) (policy.Snapshot, error) {
+				var data policy.Snapshot
+				err := h.Remote.Do(ctx, "GET", "/v1/agent/egress/"+tag, nil, &data)
+				return data, err
+			}); err != nil {
+				return nil, err
+			}
+		}
 		engines[id] = engine
 	}
 	return engines, nil
@@ -87,11 +104,17 @@ func (h *Host) start(parent context.Context, s Spec) (*running, error) {
 	if s.Role != h.Role || h.StateDir == "" {
 		return nil, ErrConfig
 	}
-	engines, e := h.policies(s)
+	ctx, cancel := context.WithCancel(parent)
+	started := false
+	defer func() {
+		if !started {
+			cancel()
+		}
+	}()
+	engines, e := h.policies(ctx, s)
 	if e != nil {
 		return nil, e
 	}
-	ctx, cancel := context.WithCancel(parent)
 	p := &running{spec: s, done: make(chan struct{}), stop: cancel}
 	var fn func() error
 	defer func() {
@@ -141,7 +164,9 @@ func (h *Host) start(parent context.Context, s Spec) (*running, error) {
 		if e != nil {
 			return nil, e
 		}
-		if s.Role == "tunnel" {
+		if s.Role == "tunnel" && s.NextPeer != "" {
+			fn = func() error { return pr.ServeRelay(ctx, l, s.Endpoint.Address, h.peer(s.NextPeer)) }
+		} else if s.Role == "tunnel" {
 			fn = func() error { return pr.ServeTunnel(ctx, l, s.Endpoint.Address) }
 		} else {
 			fn = func() error {
@@ -153,7 +178,8 @@ func (h *Host) start(parent context.Context, s Spec) (*running, error) {
 	default:
 		return nil, ErrConfig
 	}
-	go func() { defer close(p.done); p.err = fn() }()
+	started = true
+	go func() { defer cancel(); defer close(p.done); p.err = fn() }()
 	return p, nil
 }
 
@@ -161,6 +187,7 @@ func (h *Host) probe(ctx context.Context, p *running) error {
 	if !p.alive() {
 		return errors.New("stopped")
 	}
+	p.links = nil
 	if p.node != nil && !p.node.Available() {
 		return errors.New("state not ready")
 	}
@@ -185,20 +212,58 @@ func (h *Host) probe(ctx context.Context, p *running) error {
 	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 	if h.Port != 0 && s.Role == "exit" && len(s.Outlets) > 0 {
-		group, probe := errgroup.WithContext(ctx)
-		group.SetLimit(8)
+		// A single failed outlet must not cancel samples of the remaining links.
+		var group errgroup.Group
+		p.links = make([]api.LinkSample, len(s.Outlets))
+		i := 0
 		for _, link := range s.Outlets {
-			group.Go(func() error { return h.peer(link.Peer).ProbeOutlet(probe, link.Address) })
+			idx := i
+			i++
+			group.Go(func() error {
+				start := time.Now()
+				err := h.peer(link.Peer).ProbeOutlet(ctx, link.Address)
+				p.links[idx] = sampleLink(link.Peer, time.Since(start), err)
+				return err
+			})
 		}
-		if err := group.Wait(); err != nil {
+		if group.Wait() != nil {
 			return policy.ErrOutlet
 		}
 	}
+	start := time.Now()
+	if s.Role == "tunnel" && s.NextPeer != "" {
+		c, err := h.peer(s.NextPeer).Dial(ctx, transit.Tunnel, s.Endpoint.Address)
+		p.links = []api.LinkSample{sampleLink(s.NextPeer, time.Since(start), err)}
+		if err != nil {
+			return err
+		}
+		return c.Close()
+	}
 	c, e := protocol.DialPeer(ctx, addr, s.ProbeName, h.Roots, nil)
+	if h.Port != 0 && (s.Role == "front" || s.Role == "tunnel") {
+		if s.Role == "front" && s.Endpoint.Peer != "" {
+			// Never label total front-to-exit latency as the front-to-relay RTT.
+			if d := p.front.TunnelSince(start); d != nil {
+				switch {
+				case !d.Pending:
+					p.links = []api.LinkSample{sampleLink(s.Endpoint.Peer, d.Duration, d.Err)}
+				case errors.Is(ctx.Err(), context.DeadlineExceeded):
+					// The local QUIC deadline may elapse before the TLS dial timeout.
+					p.links = []api.LinkSample{sampleLink(s.Endpoint.Peer, time.Since(d.Start), ctx.Err())}
+				}
+			}
+		} else {
+			p.links = []api.LinkSample{sampleLink(s.ProbeName, time.Since(start), e)}
+		}
+	}
 	if e != nil {
 		return e
 	}
 	return c.CloseWithError(0, "health")
+}
+
+func sampleLink(peer string, d time.Duration, err error) api.LinkSample {
+	return api.LinkSample{Peer: peer, MS: max(1, d.Milliseconds()), State: protocol.CheckError(err)}
 }
 
 type Supervisor struct {

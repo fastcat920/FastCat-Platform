@@ -44,7 +44,7 @@ func (s *Server) maintenancePlan(q *request, tx pgx.Tx, in api.MaintenanceInput)
 		return plan, bad
 	}
 	switch in.Action {
-	case "enable", "disable", "check", "restart", "upgrade", "rollback":
+	case "enable", "disable", "check", "restart", "upgrade", "rollback", "archive":
 	default:
 		return plan, bad
 	}
@@ -60,12 +60,15 @@ func (s *Server) maintenancePlan(q *request, tx pgx.Tx, in api.MaintenanceInput)
 		var info api.MachineInfo
 		var online, enabled, blocked bool
 		var t api.MaintenanceTarget
-		e := tx.QueryRow(q, `SELECT h.id,h.name,h.version,h.info,h.enabled,coalesce(h.seen>=now()-interval '30 seconds',false),
+		e := tx.QueryRow(q, `SELECT h.id,h.name,h.address,h.version,h.info,h.enabled,coalesce(h.seen>=now()-interval '30 seconds',false),
   EXISTS(SELECT 1 FROM maintenance_tasks WHERE host_id=h.id AND state IN ('queued','running')) OR EXISTS(
-   SELECT 1 FROM machine_services m JOIN route_jobs j ON m.job=j.id WHERE m.host_id=h.id AND j.state='pending'),
-  ARRAY(SELECT DISTINCT l.name FROM path_hops ph JOIN lines l ON l.id=ph.line_id JOIN machine_services ms ON ms.agent_id=ph.agent_id WHERE ms.host_id=h.id ORDER BY l.name),
+   SELECT 1 FROM route_jobs j CROSS JOIN LATERAL jsonb_array_elements(
+    (j.plan->'nodes') || coalesce(jsonb_path_query_array(j.plan,'$.alternates[*].nodes[*]'),'[]'::jsonb)
+   ) n
+   WHERE j.state='pending' AND n->>'machine'=h.id) OR EXISTS(SELECT 1 FROM route_slots ms JOIN route_jobs j ON ms.job=j.id WHERE ms.host_id=h.id AND ms.enabled AND j.state='pending'),
+  ARRAY(SELECT DISTINCT l.name FROM route_slots ms JOIN route_jobs j ON j.id=ms.job JOIN lines l ON l.id=j.line_id WHERE j.state='active' AND ms.host_id=h.id AND ms.enabled ORDER BY l.name),
   ARRAY(SELECT agent_id FROM machine_services WHERE host_id=h.id AND enabled ORDER BY agent_id)
-  FROM machines h WHERE id=$1 AND archived_at IS NULL FOR UPDATE`, id).Scan(&t.ID, &t.Name, &t.Version, &info, &enabled, &online, &blocked, &t.Lines, &t.Services)
+  FROM machines h WHERE id=$1 AND archived_at IS NULL FOR UPDATE`, id).Scan(&t.ID, &t.Name, &t.Address, &t.Version, &info, &enabled, &online, &blocked, &t.Lines, &t.Services)
 		if e != nil {
 			return plan, e
 		}
@@ -74,7 +77,14 @@ func (s *Server) maintenancePlan(q *request, tx pgx.Tx, in api.MaintenanceInput)
 		}
 		t.From = info.Build
 		t.To = info.Build
-		if in.Action == "enable" || in.Action == "disable" {
+		if in.Action == "archive" {
+			if enabled {
+				return plan, conflict
+			}
+			if e := checkMachineReferences(q, tx, id); e != nil {
+				return plan, e
+			}
+		} else if in.Action == "enable" || in.Action == "disable" {
 			if enabled == (in.Action == "enable") {
 				return plan, conflict
 			}
@@ -127,6 +137,9 @@ func (s *Server) taskApply(q *request) (any, error) {
 		if e := lockPlan(q, tx); e != nil {
 			return e
 		}
+		if err := lockOperationsSeat(q, tx); err != nil {
+			return err
+		}
 		var same bool
 		e := tx.QueryRow(q, "SELECT input=$2::jsonb AND digest=$3 FROM maintenance_batches WHERE id=$1", in.Input.Key, in.Input, in.Digest).Scan(&same)
 		if e == nil {
@@ -151,7 +164,12 @@ func (s *Server) taskApply(q *request) (any, error) {
 		}
 		for _, t := range p.Targets {
 			state := "queued"
-			if in.Input.Action == "enable" || in.Input.Action == "disable" {
+			if in.Input.Action == "archive" {
+				if e = retireMachine(q, tx, t.ID); e != nil {
+					return e
+				}
+				state = "succeeded"
+			} else if in.Input.Action == "enable" || in.Input.Action == "disable" {
 				enabled := in.Input.Action == "enable"
 				if _, e = tx.Exec(q, "UPDATE machines SET enabled=$2,version=version+1 WHERE id=$1", t.ID, enabled); e != nil {
 					return e

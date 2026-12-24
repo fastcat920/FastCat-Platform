@@ -1,0 +1,172 @@
+dialog:has(.routeResults, .routeEditor) {
+  width: min(688px, 94vw);
+  scroll-padding-block: 80px 22px;
+}
+dialog:has(.routeResults, .routeEditor) .modal > header h2 {
+  overflow-wrap: anywhere;
+}
+dialog:has(.routeResults, .routeEditor) .modal > header .icon {
+  flex: none;
+}
+.routeResults {
+  min-width: 0;
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.routeResults h4 {
+  margin: 10px 0 4px;
+  font-size: 0.96rem;
+  font-weight: 600;
+}
+.routeResults small {
+  color: var(--quiet);
+  font-weight: 400;
+}
+.resultLine {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 76px;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding: 10px 0;
+}
+.resultLine > span:nth-child(2) {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  color: var(--ok);
+}
+.resultLine[data-tone='fail'] > span:nth-child(2) {
+  color: var(--error);
+}
+.resultLine[data-tone='muted'] > span:nth-child(2) {
+  color: var(--quiet);
+}
+.resultLine > span:last-child {
+  text-align: right;
+  color: var(--quiet);
+}
+.resultLine svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.resultLine small {
+  display: block;
+  font-size: 0.82rem;
+}
+.resultHint {
+  border-left: 3px solid var(--warn);
+  background: var(--warm);
+  color: var(--warn);
+  padding: 8px 12px;
+  border-radius: 4px;
+}
+@container (max-width: 445px) {
+  .resultLine {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 8px;
+  }
+  .resultLine > div {
+    grid-column: 1/-1;
+  }
+  .routeResults h4 small {
+    display: block;
+  }
+}
+
+.deploymentReport {
+  min-width: 0;
+}
+.deploymentReport > summary {
+  cursor: pointer;
+  width: fit-content;
+  color: var(--primary);
+  padding: 6px 0;
+  font-size: 0.9rem;
+}
+.routeEditor .routeFields {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(138px, 1fr);
+  gap: 14px;
+}
+.routeEditor .routeFields label:only-child {
+  grid-column: 1/-1;
+}
+.routeEditor .options {
+  grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr));
+  min-width: 0;
+}
+.routeEditor .options label {
+  overflow-wrap: anywhere;
+}
+.routeEditor .routeSteps {
+  position: relative;
+  display: grid;
+  gap: 21px;
+}
+.routeSteps section {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  padding-left: 36px;
+  position: relative;
+}
+.routeSteps section:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 30px;
+  bottom: -14px;
+  left: 11px;
+  border-left: 1px solid var(--border);
+}
+.routeSteps h3 {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  min-height: 24px;
+}
+.routeSteps h3 svg {
+  color: var(--primary);
+  position: absolute;
+  left: 1px;
+  width: 21px;
+  height: 21px;
+}
+.routeEditor small {
+  line-height: 1.5;
+  color: var(--quiet);
+}
+.routeEditor :is(input, select, label) {
+  min-width: 0;
+  max-width: 100%;
+}
+.routeEditor select {
+  text-overflow: ellipsis;
+}
+@media (max-width: 550px) {
+  .routeEditor .routeFields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .routeSteps section {
+    padding-left: 29px;
+  }
+}
+
+.probeTotals {
+  display: flex;
+  gap: 4px 20px;
+  flex-wrap: wrap;
+  padding: 10px 0;
+  color: var(--quiet);
+  font-size: 0.9rem;
+}
+.probeTotals b {
+  color: var(--primary);
+  white-space: nowrap;
+  margin-inline-start: 4px;
+}

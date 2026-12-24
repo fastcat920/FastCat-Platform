@@ -14,6 +14,8 @@ import (
 )
 
 func (s *Server) managementRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /v1/admin/plans/{id}/lines", s.wrap(s.planLines, "admin"))
+	m.HandleFunc("POST /v1/admin/plans/{id}/lines", s.wrap(s.planLines, "admin"))
 	m.HandleFunc("GET /v1/admin/network", s.wrap(s.networkInventory, "admin"))
 	m.HandleFunc("GET /v1/admin/lines/{id}/removal", s.wrap(s.legacyLineRemoval, "admin"))
 	m.HandleFunc("POST /v1/admin/lines/{id}/remove", s.wrap(s.legacyLineRemoval, "admin"))
@@ -31,7 +33,9 @@ func (s *Server) cancelEnrollment(q *request) (any, error) {
 		return nil, bad
 	}
 	// Digest match prevents a stale dialog cancelling a reissued ticket.
-	tag, err := s.DB.Exec(q, "DELETE FROM host_enrollments WHERE id=$1 AND digest=$2", q.r.PathValue("id"), api.Hash([]byte(v.Code)))
+	tag, err := s.DB.Exec(q, `WITH retained AS (UPDATE host_enrollments SET expires=1,digest=$3 WHERE id=$1 AND digest=$2 AND quick->>'prepared'='true' RETURNING id),
+ removed AS (DELETE FROM host_enrollments WHERE id=$1 AND digest=$2 AND quick->>'prepared' IS DISTINCT FROM 'true' RETURNING id)
+ SELECT id FROM retained UNION ALL SELECT id FROM removed`, q.r.PathValue("id"), api.Hash([]byte(v.Code)), api.Hash([]byte(id())))
 	if err == nil && tag.RowsAffected() != 1 {
 		return nil, conflict
 	}
@@ -48,23 +52,26 @@ func (s *Server) networkInventory(q *request) (any, error) {
 		return nil, e
 	}
 	rows, e := s.DB.Query(q, `SELECT l.id,l.name,l.address,l.server_name,l.agent_id,l.enabled,l.rate_bp,l.revision,
-        ARRAY(SELECT plan_id FROM plan_lines WHERE line_id=l.id ORDER BY plan_id),
+        ARRAY(SELECT plan_id FROM plan_lines WHERE line_id=l.id ORDER BY plan_id),ARRAY(SELECT DISTINCT plan_id FROM inherited_plan_lines WHERE line_id=l.id ORDER BY plan_id),
         EXISTS(SELECT 1 FROM available_lines v WHERE v.id=l.id)
-        FROM lines l WHERE l.retired_at IS NULL AND NOT EXISTS(SELECT 1 FROM route_jobs j WHERE j.line_id=l.id AND j.reason='archived') ORDER BY l.name,l.id`)
+        FROM lines l WHERE l.retired_at IS NULL AND NOT EXISTS(SELECT 1 FROM route_jobs j WHERE j.line_id=l.id AND j.reason='archived') ORDER BY l.display_rank,l.name,l.id`)
 	if e != nil {
 		return nil, e
 	}
 	view.Lines, e = pgx.CollectRows(rows, func(row pgx.CollectableRow) (api.ManagedLine, error) {
 		var l api.ManagedLine
-		err := row.Scan(&l.ID, &l.Name, &l.Address, &l.ServerName, &l.Agent, &l.Enabled, &l.RateBP, &l.Revision, &l.Plans, &l.Available)
+		err := row.Scan(&l.ID, &l.Name, &l.Address, &l.ServerName, &l.Agent, &l.Enabled, &l.RateBP, &l.Revision, &l.Plans, &l.Inherited, &l.Available)
 		return l, err
 	})
 	return view, e
 }
 
 func (s *Server) updateLine(q *request) (any, error) {
-	var r api.LineSettings
-	if q.decode(&r) != nil || r.Revision < 1 || r.RateBP < 100 || r.RateBP > 100000 || len(r.Name) > 160 || strings.TrimSpace(r.Name) == "" || len(r.Plans) > 1000 || (r.Enabled && len(r.Plans) == 0) {
+	var r struct {
+		api.LineSettings
+		Groups []string `json:"access_groups"`
+	}
+	if q.decode(&r) != nil || r.Revision < 1 || r.RateBP < 100 || r.RateBP > 100000 || len(r.Name) > 160 || strings.TrimSpace(r.Name) == "" || len(r.Plans) > 1000 || (r.Enabled && r.Plans == nil) {
 		return nil, bad
 	}
 	seen := map[string]bool{}
@@ -76,6 +83,51 @@ func (s *Server) updateLine(q *request) (any, error) {
 	}
 	line := q.r.PathValue("id")
 	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		if e := lockPlan(q, tx); e != nil {
+			return e
+		}
+		var wasEnabled bool
+		if e := tx.QueryRow(q, "SELECT enabled FROM lines WHERE id=$1 AND revision=$2 AND retired_at IS NULL FOR UPDATE", line, r.Revision).Scan(&wasEnabled); e != nil {
+			if e == pgx.ErrNoRows {
+				return conflict
+			}
+			return e
+		}
+		if len(r.Groups) > 1000 {
+			return bad
+		}
+		if r.Groups != nil {
+			if !q.staff.HasRole("operator") {
+				return forbidden
+			}
+			if wasEnabled {
+				if e := checkLineGroups(q, tx, line, r.Groups, r.Plans); e != nil {
+					return e
+				}
+			}
+
+			if e := replaceMembership(q, tx, true, line, r.Groups); e != nil {
+				return e
+			}
+		}
+		if r.Enabled && len(r.Plans) == 0 {
+			var ok bool
+			if e := tx.QueryRow(q, "SELECT EXISTS(SELECT FROM access_lines WHERE line_id=$1)", line).Scan(&ok); e != nil {
+				return e
+			}
+			if !ok {
+				return bad
+			}
+		}
+		retained := r.Plans
+		if !r.Enabled {
+			retained = nil
+		}
+		if wasEnabled {
+			if e := checkReplacement(q, tx, line, retained); e != nil {
+				return e
+			}
+		}
 		tag, e := tx.Exec(q, "UPDATE lines SET name=$1,enabled=$2,rate_bp=$3,revision=revision+1 WHERE id=$4 AND revision=$5 AND retired_at IS NULL AND NOT EXISTS(SELECT 1 FROM route_jobs WHERE line_id=$4 AND (reason='archived' OR state='pending'))", strings.TrimSpace(r.Name), r.Enabled, r.RateBP, line, r.Revision)
 		if e != nil {
 			return e
@@ -92,7 +144,7 @@ func (s *Server) updateLine(q *request) (any, error) {
 		// Explicit withdrawals also retire the affected grants. Re-enabling
 		// the line must never resurrect a grant issued before suspension.
 		_, e = tx.Exec(q, `UPDATE grants g SET expires=$1 FROM sessions t JOIN devices d ON t.device_id=d.id JOIN accounts a ON a.id=d.account_id
-        WHERE g.session_digest=t.digest AND g.line_id=$2 AND g.expires>$1 AND (NOT $3 OR NOT (a.plan_id=ANY($4::text[])))`, time.Now().Unix(), line, r.Enabled, r.Plans)
+        WHERE g.session_digest=t.digest AND g.line_id=$2 AND g.expires>$1 AND (NOT $3 OR NOT EXISTS(SELECT FROM authorized_account_lines b WHERE b.line_id=g.line_id AND b.account_id=a.id))`, time.Now().Unix(), line, r.Enabled)
 		return e
 	})
 	return api.Result{OK: true}, err
@@ -175,10 +227,14 @@ func (s *Server) apply(q *request) (any, error) {
 // Caller holds the line lock and has disabled future grants. Preserve the
 // accounting ledger when removing either a managed or a single-role line.
 func releaseLineBindings(q *request, tx pgx.Tx, id string) error {
-	if _, e := tx.Exec(q, `UPDATE grants SET expires=$2 WHERE line_id=$1 AND expires>$2`, id, time.Now().Unix()); e != nil {
+	if e := checkReplacement(q, tx, id, nil); e != nil {
+		return e
+	}
+	if _, e := tx.Exec(q, `UPDATE grants SET expires=least($2::bigint,floor(extract(epoch from statement_timestamp()))::bigint) WHERE line_id=$1 AND expires>$2`, id, time.Now().Unix()); e != nil {
 		return e
 	}
 	for _, sql := range []string{
+		"DELETE FROM access_lines WHERE line_id=$1",
 		"DELETE FROM plan_lines WHERE line_id=$1",
 		"DELETE FROM path_hops WHERE line_id=$1",
 		"DELETE FROM line_paths WHERE line_id=$1",

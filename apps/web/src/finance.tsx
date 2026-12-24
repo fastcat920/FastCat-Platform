@@ -1,34 +1,26 @@
+import { scopeText, discountText } from './marketing'
+import { ListFilter } from './list-tools'
 import { useState } from 'react'
 import type {
   BatchReview,
   BatchReceipt,
   BatchApproval,
   CouponBatch,
+  CouponTemplate,
   Reconciliation,
   RefundReview,
   CashStatement,
   CatalogItem,
 } from './contracts'
+import { useSpace } from './workspace'
 import { Fault, key } from './api'
-import {
-  at,
-  cents,
-  Card,
-  Empty,
-  field,
-  Line,
-  Modal,
-  money,
-  now,
-  useApp,
-  useLoad,
-  useTask,
-} from './ui'
+import { at, cents, Card, Empty, field, Line, Modal, money, now, useApp, useLoad, useTask } from './ui'
 import './finance.css'
 
-const tabs = ['账单核对', '批量发券', '退款复核']
+const tabs = ['账单核对', '退款复核']
 export function Finance() {
-  const [tab, choose] = useState(0)
+  const { target } = useSpace()
+  const [tab, choose] = useState(target.filter === 'review' ? 1 : 0)
   return (
     <div className="stack">
       <div className="financeTabs" aria-label="财务操作">
@@ -38,7 +30,7 @@ export function Finance() {
           </button>
         ))}
       </div>
-      {tab === 0 ? <Check /> : tab === 1 ? <Coupons /> : <Reviews />}
+      {tab === 0 ? <Check /> : <Reviews />}
     </div>
   )
 }
@@ -53,6 +45,8 @@ function Check() {
   const { api } = useApp()
   const { busy, submit } = useTask()
   const [report, show] = useState<Reconciliation>()
+  const channels = useLoad<{ channel: string; name: string }[]>('/v1/admin/reconcile/channels')
+  const [reason, filter] = useState('')
   const day = new Date().toISOString().slice(0, 10)
   return (
     <>
@@ -74,11 +68,31 @@ function Check() {
               const [kind, reference, order, total] = cells
               return { kind, reference, order, amount: Number(total) }
             })
-            const statement: CashStatement = { from, until: from + 86400, currency: 'CNY', entries }
+            const statement: CashStatement = {
+              channel: field(f, 'channel'),
+              from,
+              until: from + 86400,
+              currency: 'CNY',
+              entries,
+            }
             show(await api.request<Reconciliation>('/v1/admin/reconcile', statement))
           })}
         >
-          <fieldset disabled={busy} className="financeForm">
+          {channels.message}
+          <fieldset disabled={busy} className="financeForm" onChange={() => show(undefined)}>
+            <label>
+              核对渠道
+              <select name="channel">
+                <option value="">全部渠道</option>
+                <option value="@manual">人工完成</option>
+                <option value="@external">其他收款</option>
+                {channels.data?.map((v) => (
+                  <option key={v.channel} value={v.channel}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label>
               账单日期
               <input name="day" type="date" defaultValue={day} required max={day} />
@@ -118,22 +132,33 @@ function Check() {
           <Line label="当日差异">{report.differences} 笔</Line>
           <Line label="全库钱包异常">{report.ledger_errors} 项</Line>
           <Line label="全部待复核退款">{report.pending_reviews} 笔</Line>
-          {report.items.map((v) => (
-            <div className="booking" key={v.kind + v.reference}>
-              <span>
-                <strong>
-                  {v.kind === 'payment' ? '收款' : '退款'} · {reasons[v.reason]}
-                </strong>
-                <small>
-                  渠道流水 {v.reference} · 订单 {v.order}
-                </small>
-              </span>
-              <span>
-                平台 {money(v.recorded)}
-                <small>渠道 {money(v.reported)}</small>
-              </span>
-            </div>
-          ))}
+          <Line label="其中人工完成">{money(report.manual)}</Line>
+          <select aria-label="差异类型" value={reason} onChange={(e) => filter(e.target.value)}>
+            <option value="">全部差异</option>
+            {Object.entries(reasons).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+          {report.items
+            .filter((v) => !reason || reason === v.reason)
+            .map((v) => (
+              <div className="booking" key={v.kind + v.reference}>
+                <span>
+                  <strong>
+                    {v.kind === 'payment' ? '收款' : '退款'} · {reasons[v.reason]}
+                  </strong>
+                  <small>
+                    渠道流水 {v.reference} · 订单 {v.order}
+                  </small>
+                </span>
+                <span>
+                  平台 {money(v.recorded)}
+                  <small>渠道 {money(v.reported)}</small>
+                </span>
+              </div>
+            ))}
           {report.differences > report.items.length && <p>仅列出前 200 笔差异。</p>}
         </Card>
       )}
@@ -141,38 +166,41 @@ function Check() {
   )
 }
 
-function Coupons() {
+export function Coupons({
+  email = '',
+  template,
+  close,
+}: {
+  email?: string
+  template?: CouponTemplate
+  close: () => void
+}) {
   const { api, notify, reload } = useApp()
   const { busy, submit, run } = useTask()
   const { data: plans } = useLoad<CatalogItem[]>('/v1/admin/catalog')
-  const history = useLoad<BatchReceipt[]>('/v1/admin/campaigns')
   const [scope, set] = useState('emails')
   const [draft, review] = useState<BatchApproval>()
   const [confirmed, confirm] = useState(false)
-  const [batchId, renew] = useState(key)
+  const [batchId] = useState(key)
   const ok =
     draft &&
     draft.review.count > 0 &&
     (draft.review.requested === 0 || draft.review.count === draft.review.requested)
   return (
     <>
-      <Card
-        title="发放优惠券"
-        extra={
-          <button
-            onClick={() => {
-              set('emails')
-              renew(key())
-              confirm(false)
-              review(undefined)
-            }}
-          >
-            新建批次
-          </button>
-        }
+      <Modal
+        drawer
+        locked={busy}
+        close={close}
+        title={draft ? '发放前核对' : template ? '发放优惠券 · ' + template.offer.title : '快速发放'}
       >
         <form
+          hidden={!!draft}
           key={batchId}
+          onChange={() => {
+            review(undefined)
+            confirm(false)
+          }}
           onSubmit={submit(async (f) => {
             const from = now()
             const b: CouponBatch = {
@@ -187,7 +215,9 @@ function Coupons() {
                       .split(/[\s,，;；]+/)
                       .filter(Boolean)
                   : [],
-              offer: {
+              template_id: template?.id,
+              revision: template?.revision,
+              offer: template?.offer ?? {
                 id: '',
                 title: field(f, 'title'),
                 from,
@@ -216,10 +246,16 @@ function Coupons() {
             {scope === 'emails' && (
               <label>
                 收件邮箱
-                <textarea name="emails" rows={3} required placeholder="一行一个，最多 500 个邮箱" />
+                <textarea
+                  defaultValue={email}
+                  name="emails"
+                  rows={3}
+                  required
+                  placeholder="一行一个，最多 500 个邮箱"
+                />
               </label>
             )}
-            {scope === 'segment' && (
+            {scope !== 'all' && (
               <div className="policyFields">
                 <label>
                   当前套餐
@@ -251,128 +287,121 @@ function Coupons() {
               </div>
             )}
             {scope === 'all' && <strong>将覆盖全部未停用、未注销的账户。</strong>}
-            <label>
-              券名
-              <input name="title" required maxLength={64} />
-            </label>
-            <div className="policyFields">
-              <label>
-                优惠类型
-                <select name="type">
-                  <option value="percent">减免比例（%）</option>
-                  <option value="amount">减免金额（元）</option>
-                </select>
-              </label>
-              <label>
-                减免数值
-                <input name="value" type="number" defaultValue="10" min=".01" step=".01" required />
-              </label>
-              <label>
-                有效天数
-                <input name="days" type="number" min="1" max="3650" defaultValue="30" required />
-              </label>
-              <label>
-                最低消费（元）
-                <input
-                  name="minimum"
-                  type="number"
-                  min="0"
-                  max="1000000"
-                  step=".01"
-                  defaultValue="0"
-                  required
-                />
-              </label>
-              <label>
-                使用套餐
-                <select name="target">
-                  <option value="">不限</option>
-                  {plans?.map((p) => (
-                    <option key={p.plan} value={p.plan}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <div className="batchFlags">
-              <label>
-                <input type="checkbox" name="first" />
-                仅限首单
-              </label>
-              <label>
-                <input type="checkbox" name="stack" />
-                可叠加会员折扣
-              </label>
-            </div>
+            {template ? (
+              <small>
+                使用模板「{template.offer.title}」，每人限领 {template.per_user} 张。
+                {template.days
+                  ? '领取后 ' + template.days + ' 天有效'
+                  : at(template.offer.until) + ' 截止'}
+              </small>
+            ) : (
+              <>
+                <label>
+                  券名
+                  <input name="title" required maxLength={64} />
+                </label>
+                <div className="policyFields">
+                  <label>
+                    优惠类型
+                    <select name="type">
+                      <option value="percent">减免比例（%）</option>
+                      <option value="amount">减免金额（元）</option>
+                    </select>
+                  </label>
+                  <label>
+                    减免数值
+                    <input name="value" type="number" defaultValue="10" min=".01" step=".01" required />
+                  </label>
+                  <label>
+                    有效天数
+                    <input name="days" type="number" min="1" max="3650" defaultValue="30" required />
+                  </label>
+                  <label>
+                    最低消费（元）
+                    <input
+                      name="minimum"
+                      type="number"
+                      min="0"
+                      max="1000000"
+                      step=".01"
+                      defaultValue="0"
+                      required
+                    />
+                  </label>
+                  <label>
+                    使用套餐
+                    <select name="target">
+                      <option value="">不限</option>
+                      {plans?.map((p) => (
+                        <option key={p.plan} value={p.plan}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <div className="batchFlags">
+                  <label>
+                    <input type="checkbox" name="first" />
+                    仅限首单
+                  </label>
+                  <label>
+                    <input type="checkbox" name="stack" />
+                    可叠加会员折扣
+                  </label>
+                </div>
+              </>
+            )}
             <button className="primary">预估人数</button>
           </fieldset>
         </form>
-      </Card>
-      <Card title="最近批次">
-        {history.message ??
-          (history.data?.length ? (
-            history.data.map((v) => (
-              <div className="booking" key={v.key}>
-                <span>
-                  {v.title}
-                  <small>
-                    {at(v.created)} · {v.key}
-                  </small>
-                </span>
-                <span>
-                  发放 {v.count} 张<small>核销 {v.redeemed} 张</small>
-                </span>
-              </div>
-            ))
-          ) : (
-            <Empty>暂无发放记录</Empty>
-          ))}
-      </Card>
-      {draft && (
-        <Modal title="发放前核对" locked={busy} close={() => review(undefined)}>
-          <div className="stack">
-            <Line label="优惠券">{draft.batch.offer.title}</Line>
-            <Line label="优惠">
-              {draft.batch.offer.discount.type === 'percent'
-                ? '减免 ' + draft.batch.offer.discount.value / 100 + '%'
-                : money(draft.batch.offer.discount.value)}
-            </Line>
-            <Line label="预估人数">{draft.review.count} 人</Line>
-            {!!draft.review.requested && <Line label="去重邮箱">{draft.review.requested} 个</Line>}
-            {ok ? (
-              <>
-                <label className="batchConfirm">
-                  <input
-                    type="checkbox"
-                    checked={confirmed}
-                    onChange={(e) => confirm(e.target.checked)}
-                  />
-                  确认向以上范围发放
-                </label>
-                <button
-                  className="primary"
-                  disabled={!confirmed || busy}
-                  onClick={() =>
-                    run(async () => {
-                      await api.request('/v1/admin/campaigns/issue', draft)
-                      notify('已发放 ' + draft.review.count + ' 张优惠券')
-                      review(undefined)
-                      renew(key())
-                      set('emails')
-                      reload()
-                    })
-                  }
-                >
-                  确认发放
-                </button>
-              </>
-            ) : (
-              <p role="alert">无匹配账户或有未匹配邮箱。请返回核对，整批尚未发放。</p>
-            )}
+        {draft && (
+          <div>
+            <button disabled={busy} onClick={() => review(undefined)}>
+              返回修改
+            </button>
+            <div className="stack">
+              <Line label="优惠券">{draft.batch.offer.title}</Line>
+              <Line label="优惠">
+                {draft.batch.offer.discount.type === 'percent'
+                  ? '减免 ' + draft.batch.offer.discount.value / 100 + '%'
+                  : money(draft.batch.offer.discount.value)}
+              </Line>
+              <Line label="预估人数">{draft.review.count} 人</Line>
+              {!!draft.review.requested && <Line label="去重邮箱">{draft.review.requested} 个</Line>}
+              {ok ? (
+                <>
+                  <label className="batchConfirm">
+                    <input
+                      type="checkbox"
+                      checked={confirmed}
+                      onChange={(e) => confirm(e.target.checked)}
+                    />
+                    确认向以上范围发放
+                  </label>
+                  <button
+                    className="primary"
+                    disabled={!confirmed || busy}
+                    onClick={() =>
+                      run(async () => {
+                        await api.request('/v1/admin/campaigns/issue', draft)
+                        notify('已发放 ' + draft.review.count + ' 张优惠券')
+                        review(undefined)
+                        close()
+                        reload()
+                      })
+                    }
+                  >
+                    确认发放
+                  </button>
+                </>
+              ) : (
+                <p role="alert">无匹配账户或有未匹配邮箱。请返回核对，整批尚未发放。</p>
+              )}
+            </div>
           </div>
-        </Modal>
-      )}
+        )}
+      </Modal>
     </>
   )
 }
@@ -382,6 +411,13 @@ function Reviews() {
   const { busy, submit } = useTask()
   const { data, message } = useLoad<RefundReview[]>('/v1/admin/refunds')
   const [item, open] = useState<RefundReview>()
+  const [status, limit] = useState(''),
+    [text, find] = useState('')
+  const rows = data?.filter(
+    (r) =>
+      (!status || status === r.state) &&
+      [r.reference, r.order_no, r.order].join(' ').toLowerCase().includes(text.trim().toLowerCase()),
+  )
   const states: Record<string, string> = {
     review: '待复核',
     debited: '已冲减余额',
@@ -390,17 +426,39 @@ function Reviews() {
   }
   return (
     <Card title="退款复核">
+      <ListFilter>
+        <div className="finder">
+          <input
+            type="search"
+            aria-label="搜索退款"
+            placeholder="退款流水或原订单号"
+            onChange={(e) => find(e.target.value)}
+          />
+          <select aria-label="退款状态" onChange={(e) => limit(e.target.value)}>
+            <option value="">全部状态</option>
+            {Object.entries(states).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+        </div>
+      </ListFilter>
+      <small>显示最近 200 条，待复核优先。只登记渠道退款回执，不向支付渠道发起退款。</small>
       {message ??
-        (data?.length ? (
-          data.map((r) => (
+        (rows?.length ? (
+          rows.map((r) => (
             <div className="booking" key={r.reference}>
               <span>
                 {r.action === 'deposit' ? '钱包充值' : r.action === 'reset' ? '流量重置' : '套餐'} ·{' '}
                 {money(r.amount)}
                 <small>
-                  退款 {r.reference} · 订单 {r.order}
+                  退款 {r.reference} · 订单 {r.order_no || r.order}
                 </small>
-                <small>{at(r.created)}</small>
+                <small>
+                  {at(r.created)} · 累计退款 {money(r.total)}
+                </small>
+                {r.review_note && <small>复核意见 · {r.review_note}</small>}
               </span>
               {r.state === 'review' && api.staff?.role === 'manager' ? (
                 <button onClick={() => open(r)}>复核</button>
@@ -426,7 +484,13 @@ function Reviews() {
               open(undefined)
             })}
           >
+            <Line label="原订单号">{item.order_no || item.order}</Line>
             <Line label="已退金额">{money(item.amount)}</Line>
+            {item.applied_to && (
+              <p role="alert">
+                原套餐已用于变更订单 {item.applied_to}，请先核查已折抵金额和钱包返还记录，避免重复补偿。
+              </p>
+            )}
             <p className="muted">
               这里只处理渠道已确认的退款，操作将写入审计记录。请先核对订单、权益和关联佣金。
             </p>
@@ -456,6 +520,79 @@ function Reviews() {
           </form>
         </Modal>
       )}
+    </Card>
+  )
+}
+
+export function BatchHistory() {
+  const { data: plans } = useLoad<CatalogItem[]>('/v1/admin/catalog')
+  const history = useLoad<BatchReceipt[]>('/v1/admin/campaigns')
+
+  const [keyword, find] = useState(''),
+    [range, limit] = useState('')
+  const batches = history.data?.filter(
+    (b) =>
+      (!range || b.scope === range) &&
+      [b.key, b.title, b.author].some((v) => v?.toLowerCase().includes(keyword.toLowerCase().trim())),
+  )
+  return (
+    <Card title="最近批次">
+      <ListFilter>
+        <div className="finder">
+          <input
+            aria-label="批次搜索"
+            type="search"
+            placeholder="批号、券名或发放人"
+            onChange={(e) => find(e.target.value)}
+          />
+          <select aria-label="按发放范围筛选" onChange={(e) => limit(e.target.value)}>
+            <option value="">全部范围</option>
+            <option value="emails">指定邮箱</option>
+            <option value="segment">筛选用户</option>
+            <option value="all">全部用户</option>
+          </select>
+        </div>
+      </ListFilter>
+      {history.message ??
+        (batches?.length ? (
+          batches.map((v) => (
+            <div className="booking" key={v.key}>
+              <span>
+                {v.title}
+                <small>
+                  {at(v.created)} · {v.author || '历史记录'} ·{' '}
+                  {(
+                    { emails: '指定邮箱', segment: '筛选用户', all: '全部用户' } as Record<
+                      string,
+                      string
+                    >
+                  )[v.scope] || v.scope}{' '}
+                  · {v.key}
+                  {v.offer && (
+                    <>
+                      <br />
+                      {discountText(v.offer.discount)} ·{' '}
+                      {scopeText(
+                        {
+                          ...v.offer,
+                          plans: v.offer.plan ? [v.offer.plan] : v.offer.plans,
+                          kinds: v.offer.first_only ? ['first'] : v.offer.kinds,
+                        },
+                        plans,
+                      )}{' '}
+                      · {at(v.offer.until)} 到期
+                    </>
+                  )}
+                </small>
+              </span>
+              <span>
+                发放 {v.count} 张<small>核销 {v.redeemed} 张</small>
+              </span>
+            </div>
+          ))
+        ) : (
+          <Empty>暂无发放记录</Empty>
+        ))}
     </Card>
   )
 }

@@ -21,11 +21,14 @@ import (
 )
 
 type Client struct {
-	Base  string
-	Token string
-	Agent string
-	Key   protocol.Signer
-	HTTP  *http.Client
+	Version  string
+	Build    int64
+	Platform string
+	Base     string
+	Token    string
+	Agent    string
+	Key      protocol.Signer
+	HTTP     *http.Client
 }
 
 func (c Client) Request(ctx context.Context, method, path string, input any) (*http.Request, error) {
@@ -53,6 +56,13 @@ func (c Client) Request(ctx context.Context, method, path string, input any) (*h
 	if c.Agent != "" {
 		req.Header.Set("X-FCP-Agent", c.Agent)
 	}
+	if c.Platform != "" {
+		req.Header.Set("X-FCP-Platform", c.Platform)
+	}
+	if path == "/v1/account/notifications/sync" && c.Version != "" && c.Build > 0 {
+		req.Header.Set("X-FCP-Version", c.Version)
+		req.Header.Set("X-FCP-Build", fmt.Sprint(c.Build))
+	}
 	if c.Key != nil {
 		var b [16]byte
 		rand.Read(b[:])
@@ -67,9 +77,38 @@ func (c Client) Request(ctx context.Context, method, path string, input any) (*h
 	return req, nil
 }
 func (c Client) Do(ctx context.Context, method, path string, input, out any) error {
+	return c.do(ctx, method, path, input, out, "")
+}
+
+var notModified = errors.New("network not modified")
+
+// NetworkIfChanged uses an authenticated conditional GET. A version is a
+// digest of the per-device response, not the revision of the OSS document.
+func (c Client) NetworkIfChanged(ctx context.Context, previous string) (api.Network, bool, error) {
+	if raw, e := hex.DecodeString(previous); e != nil || len(raw) != 32 {
+		previous = ""
+	}
+	var n api.Network
+	err := c.do(ctx, "GET", "/v1/client/network", nil, &n, previous)
+	if errors.Is(err, notModified) {
+		return api.Network{}, false, nil
+	}
+	if err != nil {
+		return api.Network{}, false, err
+	}
+	if raw, e := hex.DecodeString(n.Version); e != nil || len(raw) != 32 || n.Lines == nil {
+		return api.Network{}, false, errors.New("incomplete network response")
+	}
+	return n, n.Version != previous, nil
+}
+
+func (c Client) do(ctx context.Context, method, path string, input, out any, version string) error {
 	r, e := c.Request(ctx, method, path, input)
 	if e != nil {
 		return e
+	}
+	if version != "" {
+		r.Header.Set("If-None-Match", `"`+version+`"`)
 	}
 	transport := http.Client{Timeout: 10 * time.Second}
 	if c.HTTP != nil {
@@ -81,6 +120,9 @@ func (c Client) Do(ctx context.Context, method, path string, input, out any) err
 		return e
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified && version != "" && resp.Header.Get("ETag") == r.Header.Get("If-None-Match") {
+		return notModified
+	}
 	dec := json.NewDecoder(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var err api.Error

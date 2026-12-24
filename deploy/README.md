@@ -1,14 +1,14 @@
 ## 托管服务器
 
-新部署请从「服务器管理 → 服务器 → 添加服务器」接入，每台机器只安装一次。接入后可以分配前置、中继、落地和出口角色。请先阅读[服务器管理与线路发布](../docs/server-management.md)，再按下方步骤发布同一版本的签名安装包。
+新部署请从「网络管理 → 服务器 → 添加服务器」接入，每台机器只安装一次。接入后可以分配前置、中继、落地和出口角色。请先阅读[服务器管理与线路发布](../docs/server-management.md)，再按下方步骤发布同一版本的签名安装包。
 
-## 原单实例直连节点快速安装
+### 创建直连线路
 
-在「套餐与定价」创建套餐。打开「线路状态 → 一键创建落地」，填写名称、唯一编号、落地公网 IP 或域名、UDP 高位端口、流量倍率，勾选授权套餐。默认直连，可展开分流规则。确认安全组和防火墙放行所选 UDP 端口。主机需要能通过 HTTPS 访问面板。
+先在「套餐与定价」创建套餐。进入「网络管理 → 服务器」，添加落地主机，生成一次性安装命令。在目标主机的可信 root Bash 终端执行，凭证十分钟内有效。关闭终端历史记录，使用后清空剪贴板。安装器会检查架构、摘要、签名和程序自检，私钥在主机本地生成。
 
-只在全新 Linux systemd 主机的可信 root Bash 终端执行面板生成的命令。凭证十分钟内有效且限一次，切勿转发或存入工单。关闭终端历史记录，使用后清空剪贴板。安装器检查架构、管理程序摘要、Agent 签名和程序自检。私钥仅在落地生成。注册成功后，控制端一次性写入线路、首个策略版本、授权套餐和直连路径。点击「完成并刷新线路」，待心跳正常后使用客户端实测。若凭证过期，可重新生成。若已注册，先运行 fcp-node logs 检查错误，避免重复安装。
+等服务器在线后，选择「用作落地创建线路」，也可从「线路管理 → 创建线路」进入。选择直连，填写线路名、端口、倍率和授权套餐。核对预览中的 UDP 端口已在防火墙与安全组放行，再确认部署。在「线路管理」检查连接和用量。
 
-原单实例安装方式下，每台主机运行一个独立实例。可用 fcp-node 进入管理菜单，或执行 fcp-node status、logs、check、restart、update、rollback。退役前先迁移要保留的线路，并确认流量已全部上报。在面板[删除原单实例和旧线路](../docs/server-management.md#删除原单实例和旧线路)后，主机上的程序需单独卸载。原单实例的前置、中继和出口继续通过「线路状态」的注册实例和配置路径管理。
+旧主机仍可使用 fcp-node 查看状态和日志。退役前先迁移线路，核对流量已全部上报。在网络管理中[删除原单实例和旧线路](../docs/server-management.md#删除原单实例和旧线路)后，主机上的程序需单独卸载。
 
 ### 发布安装包
 
@@ -55,7 +55,7 @@ fastcat diagnose
 3. 管理机设置 `FCP_API` 与 `FCP_STAFF`，使用 `umask 077`，再使用 `fastcat invite -id exit-a -role exit > invite`。凭据仅能注册该角色一次。使用受保护的通道传给目标主机，失效后重新生成。控制端不接收主机私钥。
 4. 在新主机设置 `FCP_API` 为控制端的 HTTPS 地址。以管理员身份运行 `sh deploy/agent.sh ./fastcat ./release.pub ./agent ./agent.json < invite`。程序使用无特权服务账号运行，高位端口即可。输入文件用后安全清理。日常使用 `fastcat install -file next-agent -manifest next.json -public-key /opt/fastcat/release.pub`。恢复已验证的上个版本使用 `fastcat rollback -public-key /opt/fastcat/release.pub`。不要把管理员令牌或签名种子交给 Agent。
 
-## 线路
+## 原单实例的命令行维护
 
 - `fastcat validate -file deploy/examples/exit.json` 仅检查语法和实际策略。`fastcat apply -file deploy/examples/exit.json` 才下发。先部署落地再部署中继和前置。每个角色独立目录、身份和端口。私有 CA 的主机名规则是 `<ID>.<role>.agents.fastcat.invalid`。入口地址与落地身份分开配置。每个修订必须递增，相同修订只能重复相同内容。
 - 先创建套餐。用 `fastcat line` 和 `fastcat path` 分别提交填写好的 line.json 和 path.json。经过隧道时路径依次填写前置、中继、落地。路径发布时锁定每一跳修订，变更后重新核对和提交路径。`fastcat fleet` 查看主机，`fastcat diagnose` 查询每条线路的各跳版本和心跳。
