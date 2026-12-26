@@ -34,7 +34,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.26.2'
       - name: Check and build
         run: |
           set -euo pipefail
@@ -64,7 +64,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.26.2'
       - name: Sign dedicated distribution
         env:
           NODE_KEY: ${{ secrets.FCP_AGENT_SIGNING_SEED }}
