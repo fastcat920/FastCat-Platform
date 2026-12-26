@@ -66,6 +66,9 @@ END $$;
 CREATE OR REPLACE FUNCTION capture_previous_notice() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE src text; k bytea; topic_name text; owner_id text; outcome text; tries integer; started bigint;
 BEGIN
+ IF TG_RELID NOT IN ('notices'::regclass, 'member_messages'::regclass, 'push_jobs'::regclass) THEN
+  RAISE EXCEPTION 'invalid notification source';
+ END IF;
  IF TG_OP='DELETE' THEN
   IF TG_TABLE_NAME='member_messages' THEN
    src:='mail'; k:=notice_fingerprint(OLD.id);
@@ -99,6 +102,16 @@ BEGIN
  WHERE notification_legacy.state<>'accepted';
  RETURN NEW;
 END $$;
+-- The worker may change notices, but must never be able to read or
+-- modify the consolidated history directly. Use only the owner's trusted
+-- schema for the trigger. Keep temporary objects last even for worker calls.
+REVOKE ALL ON FUNCTION capture_previous_notice() FROM PUBLIC;
+DO $secure$
+BEGIN
+ EXECUTE format(
+  'ALTER FUNCTION %I.capture_previous_notice() SECURITY DEFINER SET search_path = pg_catalog, %I, pg_temp',
+  current_schema(), current_schema());
+END $secure$;
 CREATE OR REPLACE TRIGGER legacy_notice_mail AFTER INSERT OR UPDATE OF attempts OR DELETE ON member_messages FOR EACH ROW EXECUTE FUNCTION capture_previous_notice();
 CREATE OR REPLACE TRIGGER legacy_notice_push AFTER INSERT OR UPDATE OF state,attempts OR DELETE ON push_jobs FOR EACH ROW EXECUTE FUNCTION capture_previous_notice();
 CREATE OR REPLACE TRIGGER legacy_notice_webhook AFTER INSERT OR UPDATE OF state,attempts OR DELETE ON notices FOR EACH ROW EXECUTE FUNCTION capture_previous_notice();

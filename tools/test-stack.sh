@@ -84,6 +84,8 @@ for i in {1..50};do
  sleep 0.2
 done
 test "$sent" = '1|1'
+test "$(run_sql "SELECT count(*) FROM notices n JOIN notification_legacy l ON l.source='webhook' AND l.fingerprint=notice_fingerprint(n.id) WHERE n.topic='publication' AND l.state='accepted'")" = 1
+test "$(run_sql "SELECT has_table_privilege('fcp_worker','notification_legacy','SELECT'),has_table_privilege('fcp_worker','notification_legacy','UPDATE'),has_function_privilege('fcp_worker','capture_previous_notice()','EXECUTE')")" = 'f|f|f'
 test "$(run_sql "SELECT count(*) FROM staff_sessions t JOIN staff s ON t.staff_id=s.id WHERE s.role IN ('ops','support')")" = 0
 test "$(run_sql "SELECT count(*) FROM audit_events WHERE role='support' AND outcome='denied' AND action='GET /v1/admin/fleet'")" = 1
 test "$(run_sql "SELECT count(*) FROM audit_events WHERE role='ops' AND outcome='ok' AND action='POST /v1/admin/enrollments'")" = 1
