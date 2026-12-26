@@ -1,0 +1,255 @@
+.nodeTools .hasGroupDraft {
+  position: relative;
+}
+.nodeTools .hasGroupDraft::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+@media (max-width: 380px) {
+  .adminShell .sectionTools:has(.nodeTools) .listFilter > button svg {
+    display: none;
+  }
+  .adminShell .sectionTools:has(.nodeTools) button {
+    padding-inline: 6px;
+  }
+}
+.nodeDirectory {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.nodeSection {
+  min-width: 0;
+}
+.nodeHeading,
+.directoryEdit,
+.nodeHeading .directoryFold,
+.directoryToggle,
+.groupRank li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.nodeHeading {
+  min-height: 48px;
+  padding: 4px 10px;
+  border-block: 1px solid var(--border);
+  background: var(--bg);
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.nodeSection .recordGrid {
+  margin-top: 0;
+}
+.nodeSection .recordGrid th {
+  border-radius: 0;
+  background: var(--surface);
+  font-size: 12px;
+}
+.nodeSection .recordGrid td:first-child {
+  width: 60px;
+  min-width: 60px;
+}
+.nodeSection .recordGrid td[data-title='状态'] {
+  min-width: 92px;
+}
+.nodeSection .recordGrid td[data-title='权限组'] {
+  min-width: 98px;
+}
+.nodeSection .recordGrid td:is([data-title='24 小时流量'], [data-title='倍率'], [data-title='连接数']) {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.adminShell .nodeHeading .directoryFold {
+  flex: 1;
+  justify-content: flex-start;
+  padding: 4px 0;
+  text-align: left;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.directoryFold svg {
+  width: 17px;
+  height: 17px;
+  color: var(--quiet);
+  flex: none;
+}
+.directoryFold:hover strong {
+  color: var(--primary);
+}
+.directoryCount {
+  font-size: 12px;
+  color: var(--quiet);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.directoryEdit {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+.directoryEdit button {
+  font-size: 13px;
+}
+.groupSymbol {
+  font-size: 18px;
+  line-height: 1.1;
+}
+.directoryFields,
+.directorySearch {
+  display: grid;
+  gap: 12px;
+  align-items: end;
+}
+.directoryFields {
+  grid-template-columns: minmax(74px, 0.6fr) minmax(0, 2fr) minmax(78px, 0.65fr);
+}
+.directorySearch {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+}
+.directoryFields label,
+.directorySearch > *,
+.directoryFields input {
+  min-width: 0;
+}
+.adminShell .noticeChoice.directoryToggle {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+.directoryChoices {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.directoryChoices .memberChoices {
+  max-height: min(33vh, 300px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.directoryChoices .memberChoices .check {
+  padding: 9px;
+  margin: 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.directoryChoices .memberChoices .check:hover {
+  background: var(--bg);
+}
+.directoryChoices .check small {
+  margin-left: auto;
+  text-align: right;
+  color: var(--quiet);
+}
+.groupRank {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+}
+.groupRank li {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 0;
+  cursor: grab;
+  gap: 6px;
+}
+.groupRank li > span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.groupRank li > svg {
+  flex: none;
+  color: var(--quiet);
+}
+.adminShell .groupRank button {
+  padding: 6px;
+  min-width: 34px;
+}
+.directoryEntry > div:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.directoryEntry small,
+.directorySort small {
+  display: block;
+  color: var(--quiet);
+  margin-top: 5px;
+}
+.directoryEntry,
+.groupImpact {
+  border-bottom: 1px solid var(--border);
+  padding: 8px 0 14px;
+  overflow-wrap: anywhere;
+}
+.adminShell .groupImpact {
+  gap: 7px;
+}
+@container (max-width: 600px) {
+  .adminShell .nodeSection .recordGrid:not(.byRow) table[aria-label='节点列表'] :is(td, th) {
+    padding-inline: 6px;
+  }
+  .adminShell .nodeSection .recordGrid:not(.byRow) table[aria-label='节点列表'] td:first-child {
+    min-width: 54px;
+    width: 54px;
+  }
+  .adminShell .nodeSection .recordGrid:not(.byRow) table[aria-label='节点列表'] td[data-title='节点'] {
+    /* Reserve the switch, status and pinned actions before the scrollable topology. */
+    width: clamp(62px, 100cqi - 208px, 208px);
+    min-width: clamp(62px, 100cqi - 208px, 208px);
+  }
+  .nodeSection .recordGrid td[data-title='状态'] {
+    min-width: 78px;
+    width: 78px;
+  }
+  .adminShell .nodeSection .recordGrid:not(.byRow) .pinned {
+    min-width: 76px;
+    width: 76px;
+  }
+  .adminShell .nodeSection .recordGrid .pinned button {
+    padding-inline: 4px;
+  }
+  .adminShell .nodeSection .recordGrid:not(.byRow) .chainName {
+    max-width: clamp(50px, 100cqi - 220px, 196px);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 640px) {
+  .nodeHeading {
+    padding: 4px 6px;
+  }
+  .nodeHeading .directoryFold {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .directoryCount {
+    flex-basis: 100%;
+    font-size: 11px;
+    padding-left: 22px;
+  }
+  .directoryEdit {
+    gap: 6px;
+  }
+  .directoryFields {
+    grid-template-columns: 76px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .directoryFields label:last-child {
+    grid-column: 1/-1;
+  }
+}

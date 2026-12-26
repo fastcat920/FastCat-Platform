@@ -23,6 +23,7 @@ func (s *Server) egressHandlers(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/admin/proxies/{id}/probe", s.wrap(s.proxyProbe, "admin"))
 	m.HandleFunc("GET /v1/agent/egress/{id}", s.wrap(s.agentEgress, "agent"))
 	m.HandleFunc("GET /v1/admin/egress", s.wrap(s.egressList, "admin"))
+	m.HandleFunc("POST /v1/admin/egress/{id}/simulate", s.wrap(s.simulateEgress, "admin"))
 	m.HandleFunc("POST /v1/admin/egress/save", s.wrap(s.egressSave, "admin"))
 	m.HandleFunc("POST /v1/admin/egress/{id}/remove", s.wrap(s.egressRemove, "admin"))
 	m.HandleFunc("POST /v1/admin/routes/batch/preview", s.wrap(s.previewRouteBatch, "admin"))
@@ -65,6 +66,46 @@ func compileEgress(p api.EgressPolicy) (policy.Config, []string, error) {
 	slices.Sort(ids)
 	return config, ids, nil
 }
+func (s *Server) simulateEgress(q *request) (any, error) {
+	var v struct {
+		Version                   int64
+		Target, Resolved, Network string
+		Port                      uint16
+	}
+	if q.decode(&v) != nil || v.Version < 1 || len(v.Target) > 512 || len(v.Resolved) > 64 {
+		return nil, bad
+	}
+	var out policy.Preview
+	err := pgx.BeginTxFunc(q, s.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var p api.EgressPolicy
+		err := tx.QueryRow(q, policySelect+" WHERE id=$1 AND coalesce(board->>'unsupported','')=''", q.r.PathValue("id")).Scan(&p.ID, &p.Name, &p.Version, &p.Default, &p.DNS, &p.Rules)
+		if err != nil {
+			return err
+		}
+		if v.Version != p.Version {
+			return conflict
+		}
+		cfg := policy.Config{Default: p.Default, DNS: p.DNS}
+		if strings.HasPrefix(p.Default, "bundle:") {
+			view, err := s.snapshot(q, tx, p.ID)
+			if err != nil {
+				return err
+			}
+			cfg = view.Config
+		} else {
+			for _, r := range p.Rules {
+				cfg.Rules = append(cfg.Rules, policy.Rule(r))
+			}
+		}
+		out, err = policy.Simulate(cfg, v.Network, strings.TrimSpace(v.Target), strings.TrimSpace(v.Resolved), v.Port)
+		if err != nil {
+			return bad
+		}
+		return nil
+	})
+	return out, err
+}
+
 func (s *Server) egressSave(q *request) (any, error) {
 	var p api.EgressPolicy
 	if q.decode(&p) != nil {

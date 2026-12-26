@@ -206,6 +206,15 @@ func (s *Server) batchMembers(q *request) (any, error) {
 	if q.decode(&v) != nil || len(v.Members) == 0 || len(v.Members) > 100 || strings.TrimSpace(v.Reason) == "" || len(v.Reason) > 300 || strings.ContainsAny(v.Reason, "\r\n\t") {
 		return nil, bad
 	}
+	// The count shown at confirmation is a count of accounts. In particular,
+	// enqueueing a message does not bump the member revision.
+	seen := make(map[string]bool, len(v.Members))
+	for _, m := range v.Members {
+		if m.ID == "" || seen[m.ID] {
+			return nil, bad
+		}
+		seen[m.ID] = true
+	}
 	if v.Action == "mail" {
 		if !s.mailEnabled(q, s.DB) {
 			return nil, api.Error{Code: "mail_disabled"}

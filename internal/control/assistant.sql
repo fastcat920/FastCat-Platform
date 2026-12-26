@@ -28,12 +28,14 @@ CREATE TABLE IF NOT EXISTS support_ai_docs (
  id text PRIMARY KEY, collection text NOT NULL REFERENCES support_ai_collections, name text NOT NULL, body text NOT NULL,
  source text NOT NULL, enabled boolean NOT NULL, updated bigint NOT NULL, revision bigint NOT NULL DEFAULT 1
 );
+ALTER TABLE support_ai_docs ADD COLUMN IF NOT EXISTS imported bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS support_ai_docs_collection ON support_ai_docs(collection,updated DESC);
 CREATE TABLE IF NOT EXISTS support_ai_chunks (
  document text NOT NULL REFERENCES support_ai_docs ON DELETE CASCADE, part integer NOT NULL, body text NOT NULL,
  PRIMARY KEY(document,part)
 );
 ALTER TABLE support_ai_collections ADD COLUMN IF NOT EXISTS mode text NOT NULL DEFAULT 'bm25' CHECK(mode IN ('bm25','hybrid','semantic'));
+ALTER TABLE support_ai_collections ADD COLUMN IF NOT EXISTS auto_reply boolean NOT NULL DEFAULT false;
 ALTER TABLE support_ai_collections ADD COLUMN IF NOT EXISTS embedding text REFERENCES support_ai_models;
 CREATE TABLE IF NOT EXISTS support_ai_vectors (
  document text NOT NULL, part integer NOT NULL, model text NOT NULL REFERENCES support_ai_models ON DELETE CASCADE,
@@ -45,3 +47,8 @@ CREATE TABLE IF NOT EXISTS support_ai_usage (
  seq bigserial PRIMARY KEY, provider text NOT NULL, model text NOT NULL, purpose text NOT NULL,
  success boolean NOT NULL, input_tokens integer NOT NULL, output_tokens integer NOT NULL, duration bigint NOT NULL, at bigint NOT NULL
 );
+-- Names remain a point-in-time record. Never relabel a past call after a model is renamed or deleted.
+ALTER TABLE support_ai_usage ADD COLUMN IF NOT EXISTS provider_id text NOT NULL DEFAULT '';
+ALTER TABLE support_ai_usage ADD COLUMN IF NOT EXISTS model_id text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS support_ai_usage_model ON support_ai_usage(model_id,seq DESC);
+CREATE INDEX IF NOT EXISTS support_ai_usage_provider ON support_ai_usage(provider_id,seq DESC);

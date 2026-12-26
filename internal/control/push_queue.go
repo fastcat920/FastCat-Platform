@@ -20,7 +20,7 @@ func enqueuePush(ctx context.Context, tx pgx.Tx, seq int64, thread string, fromS
  WHERE d.enabled AND d.last_seen>$4-2592000::bigint
  AND NOT(d.active_thread=t.id AND d.visible_until>$4)
  AND NOT notification_viewing(CASE WHEN $3 THEN coalesce(t.account_id,'guest/'||t.id) ELSE (SELECT account_id FROM staff WHERE id=d.owner) END,t.id,$4)
- AND ($3 OR NOT EXISTS(SELECT FROM notification_duty nd WHERE nd.staff_id=d.owner AND NOT notification_on_duty(d.owner,$4)))
+ AND ($3 OR NOT EXISTS(SELECT FROM notification_duty nd WHERE nd.staff_id=d.owner AND NOT notification_desk_receiving(d.owner,$4)))
  AND NOT EXISTS(SELECT FROM notification_preferences pref WHERE pref.account_id=CASE WHEN $3 THEN t.account_id ELSE (SELECT account_id FROM staff WHERE id=d.owner) END
  AND ((pref.config->'disabled')?'push' OR (pref.config->'muted')?(CASE WHEN $3 THEN 'support.reply' WHEN t.assigned IS NULL THEN 'desk.new' ELSE 'desk.message' END)))
  AND (($3 AND d.channel<>'staff_apns' AND (d.owner=t.id OR (d.platform<>'' AND d.owner=t.account_id)))
@@ -109,7 +109,7 @@ func (s *Server) processPush(ctx context.Context) (bool, error) {
  FROM push_devices d JOIN support_messages m ON m.seq=$1 JOIN support_threads t ON t.id=m.thread_id
  WHERE d.binding=$2 AND d.enabled AND d.last_seen>$3-2592000::bigint AND NOT t.closed
  AND NOT notification_viewing(CASE WHEN m.from_staff THEN coalesce(t.account_id,'guest/'||t.id) ELSE (SELECT account_id FROM staff WHERE id=d.owner) END,t.id,$3)
- AND (m.from_staff OR NOT EXISTS(SELECT FROM notification_duty nd WHERE nd.staff_id=d.owner AND NOT notification_on_duty(d.owner,$3)))
+ AND (m.from_staff OR NOT EXISTS(SELECT FROM notification_duty nd WHERE nd.staff_id=d.owner AND NOT notification_desk_receiving(d.owner,$3)))
  AND NOT(d.active_thread=t.id AND d.visible_until>$3)
  AND (
   (d.channel='staff_apns' AND NOT m.from_staff AND m.seq>t.staff_seen AND (t.assigned IS NULL OR t.assigned=d.owner)

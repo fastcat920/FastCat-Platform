@@ -16,7 +16,15 @@ import (
 var identitySchema string
 
 func (s *Server) identityRoutes(m *http.ServeMux) {
+	m.HandleFunc("POST /v1/admin/members/{id}/adjust", s.wrap(s.adjustAccount, "admin"))
+	m.HandleFunc("GET /v1/admin/members/{id}/traffic", s.wrap(s.memberTraffic, "admin"))
 	m.HandleFunc("POST /v1/admin/members/{id}/rights", s.wrap(s.memberRights, "admin"))
+	m.HandleFunc("POST /v1/admin/cloud-references", s.wrap(s.cloudReferences, "admin"))
+	m.HandleFunc("GET /v1/admin/cloud-hosts", s.wrap(s.listCloudHosts, "admin"))
+	m.HandleFunc("POST /v1/admin/cloud-hosts/{id}", s.wrap(s.linkCloudHost, "admin"))
+	m.HandleFunc("POST /v1/admin/network/preview", s.wrap(s.previewDelivery, "admin"))
+	m.HandleFunc("GET /v1/admin/members/{id}/entitlements", s.wrap(s.entitlements, "admin"))
+	m.HandleFunc("GET /v1/admin/orders/{id}/history", s.wrap(s.orderHistory, "admin"))
 	m.HandleFunc("GET /v1/admin/members/{id}/activity", s.wrap(s.memberActivity, "admin"))
 	m.HandleFunc("GET /v1/admin/operational-counts", s.wrap(s.operationalCounts, "admin"))
 	m.HandleFunc("POST /v1/admin/members/search", s.wrap(s.members, "admin"))
@@ -43,7 +51,7 @@ func (s *Server) members(q *request) (any, error) {
 		return nil, bad
 	}
 	switch v.State {
-	case "", "active", "expired", "suspended", "closed":
+	case "", "active", "no_plan", "expired", "quota_exhausted", "suspended", "closed":
 	default:
 		return nil, bad
 	}
@@ -54,8 +62,7 @@ func (s *Server) members(q *request) (any, error) {
 	rows, err := s.DB.Query(q, `SELECT a.member_no,EXISTS(SELECT FROM staff WHERE account_id=a.id AND enabled AND role='manager'),EXISTS(SELECT FROM staff WHERE account_id=a.id AND enabled AND employee),coalesce((SELECT g.name FROM access_groups g JOIN account_access u ON u.group_id=g.id WHERE u.account_id=a.id),''),a.used,(p.quota+a.bonus_bytes),p.device_limit,p.name,a.id,a.email,a.plan_id,a.expires,a.suspended,a.closed_at>0,a.management_revision,
  (SELECT count(*) FROM devices d WHERE d.account_id=a.id AND NOT d.revoked)
  FROM accounts a JOIN plans p ON p.id=a.plan_id WHERE ($11::text='' OR ($11='user' AND NOT EXISTS(SELECT FROM staff s WHERE s.account_id=a.id AND s.enabled)) OR EXISTS(SELECT FROM staff s WHERE s.account_id=a.id AND s.enabled AND (($11='admin' AND s.role='manager') OR ($11='staff' AND s.employee)))) AND (NOT $10::boolean OR a.closed_at=0) AND a.registered_at >= $8 AND ($9::bigint=0 OR a.registered_at<$9) AND ($5='' OR a.plan_id=$5) AND a.expires>=$6 AND ($7::bigint=0 OR a.expires<$7) AND ($1::text='' OR a.member_no < (SELECT member_no FROM accounts WHERE id=$1)) AND (strpos(a.email,$2)>0 OR a.id=$2 OR a.member_no::text=$2) AND
- ($3='' OR CASE WHEN a.closed_at>0 THEN 'closed' WHEN a.suspended THEN 'suspended'
- WHEN a.expires<=$4 THEN 'expired' ELSE 'active' END=$3)
+ ($3='' OR `+memberStateSQL+`=$3)
 `+clause+` ORDER BY a.member_no DESC LIMIT 31`, args...)
 	if err != nil {
 		return nil, err

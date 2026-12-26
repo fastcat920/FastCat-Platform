@@ -24,24 +24,26 @@ var assistantSchema string
 
 func (s *Server) assistantRoutes(m *http.ServeMux) {
 	for pattern, handler := range map[string]reply{
-		"GET /v1/admin/support/ai/catalog":        s.aiCatalog,
-		"GET /v1/admin/support/ai/options":        s.aiOptions,
-		"GET /v1/admin/support/ai/knowledge":      s.aiKnowledge,
-		"GET /v1/admin/support/ai/documents/{id}": s.aiReadDocument,
-		"POST /v1/admin/support/ai/providers":     s.aiProvider,
-		"POST /v1/admin/support/ai/discover":      s.aiDiscover,
-		"POST /v1/admin/support/ai/models":        s.aiModel,
-		"POST /v1/admin/support/ai/test":          s.aiTest,
-		"POST /v1/admin/support/ai/agents":        s.aiAgent,
-		"POST /v1/admin/support/ai/collections":   s.aiCollection,
-		"POST /v1/admin/support/ai/documents":     s.aiDocument,
-		"POST /v1/admin/support/ai/import":        s.aiImport,
-		"POST /v1/admin/support/ai/source":        s.aiSource,
-		"POST /v1/admin/support/ai/index":         s.aiIndex,
-		"POST /v1/admin/support/ai/retrieve":      s.aiRetrieve,
-		"POST /v1/admin/support/ai/debug":         s.aiGenerate,
-		"POST /v1/admin/support/ai/draft":         s.aiGenerate,
-		"POST /v1/admin/support/ai/remove":        s.aiRemove,
+		"GET /v1/admin/support/ai/impact/{kind}/{id}": s.aiImpact,
+		"POST /v1/admin/support/ai/usage":             s.aiUsageHistory,
+		"GET /v1/admin/support/ai/catalog":            s.aiCatalog,
+		"GET /v1/admin/support/ai/options":            s.aiOptions,
+		"GET /v1/admin/support/ai/knowledge":          s.aiKnowledge,
+		"GET /v1/admin/support/ai/documents/{id}":     s.aiReadDocument,
+		"POST /v1/admin/support/ai/providers":         s.aiProvider,
+		"POST /v1/admin/support/ai/discover":          s.aiDiscover,
+		"POST /v1/admin/support/ai/models":            s.aiModel,
+		"POST /v1/admin/support/ai/test":              s.aiTest,
+		"POST /v1/admin/support/ai/agents":            s.aiAgent,
+		"POST /v1/admin/support/ai/collections":       s.aiCollection,
+		"POST /v1/admin/support/ai/documents":         s.aiDocument,
+		"POST /v1/admin/support/ai/import":            s.aiImport,
+		"POST /v1/admin/support/ai/source":            s.aiSource,
+		"POST /v1/admin/support/ai/index":             s.aiIndex,
+		"POST /v1/admin/support/ai/retrieve":          s.aiRetrieve,
+		"POST /v1/admin/support/ai/debug":             s.aiGenerate,
+		"POST /v1/admin/support/ai/draft":             s.aiGenerate,
+		"POST /v1/admin/support/ai/remove":            s.aiRemove,
 	} {
 		m.HandleFunc(pattern, s.wrap(handler, "admin"))
 	}
@@ -155,8 +157,9 @@ func aiBinding(key, protocol, endpoint string) []byte {
 func (s *Server) aiProvider(q *request) (any, error) {
 	var v struct {
 		api.AIProvider
-		Key          string `json:"key"`
-		InitialModel string `json:"initial_model"`
+		ConfirmImpact string `json:"confirm_impact,omitempty"`
+		Key           string `json:"key"`
+		InitialModel  string `json:"initial_model"`
 	}
 	if q.decode(&v) != nil {
 		return nil, bad
@@ -175,6 +178,11 @@ func (s *Server) aiProvider(q *request) (any, error) {
 		return nil, api.Error{Code: "ai_url"}
 	}
 	return s.aiChange(q, "provider", v.AIRecord, func(tx pgx.Tx, key string) error {
+		if v.ID != "" && !v.Enabled {
+			if err := confirmAIStop(q, tx, "provider", key, v.ConfirmImpact); err != nil {
+				return err
+			}
+		}
 		var secret []byte
 		if v.ID != "" {
 			var endpoint, protocol string
@@ -205,7 +213,10 @@ func (s *Server) aiProvider(q *request) (any, error) {
 }
 
 func (s *Server) aiModel(q *request) (any, error) {
-	var v api.AIModel
+	var v struct {
+		api.AIModel
+		ConfirmImpact string `json:"confirm_impact,omitempty"`
+	}
 	if q.decode(&v) != nil {
 		return nil, bad
 	}
@@ -220,6 +231,11 @@ func (s *Server) aiModel(q *request) (any, error) {
 		return nil, bad
 	}
 	return s.aiChange(q, "model", v.AIRecord, func(tx pgx.Tx, key string) error {
+		if v.ID != "" && !v.Enabled {
+			if err := confirmAIStop(q, tx, "model", key, v.ConfirmImpact); err != nil {
+				return err
+			}
+		}
 		var protocol string
 		var online bool
 		if e := tx.QueryRow(q, "SELECT protocol,enabled FROM support_ai_providers WHERE id=$1", v.Provider).Scan(&protocol, &online); e != nil {

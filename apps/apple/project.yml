@@ -1,0 +1,270 @@
+name: FastCat
+options:
+  deploymentTarget:
+    iOS: "15.0"
+    tvOS: "17.0"
+    macOS: "12.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGN_STYLE: Automatic
+    CURRENT_PROJECT_VERSION: 1
+    MARKETING_VERSION: "0.1.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../../build/apple/$(PLATFORM_NAME)"
+    SWIFT_OBJC_BRIDGING_HEADER: "Shared/Terminal.h"
+    OTHER_LDFLAGS: "$(inherited) -lFastCat -lresolv"
+    ARCHS: arm64
+targetTemplates:
+  Application:
+    type: application
+    sources:
+      - Shared
+      - Client
+      - UI
+      - Conversation
+      - path: ../../design/i18n/client.en.json
+        buildPhase: resources
+      - path: client.json
+        buildPhase: resources
+    info:
+      path: Generated/${target_name}-Info.plist
+      properties:
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleDisplayName: FastCat
+        UILaunchScreen: {}
+        NSLocalNetworkUsageDescription: 使用当前局域网连接配置的 FastCat 服务。
+        NSCameraUsageDescription: 扫描登录二维码并核对目标设备。
+        KeychainGroup: "$(AppIdentifierPrefix)com.fastcat.platform.shared"
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+    entitlements:
+      path: Generated/${target_name}.entitlements
+      properties:
+        com.apple.developer.networking.networkextension: [packet-tunnel-provider]
+        keychain-access-groups: ["$(AppIdentifierPrefix)com.fastcat.platform.shared"]
+  Extension:
+    type: app-extension
+    sources:
+      - Shared
+      - Tunnel
+      - path: ../../design/i18n/client.en.json
+        buildPhase: resources
+      - path: client.json
+        buildPhase: resources
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+    info:
+      path: Generated/${target_name}-Info.plist
+      properties:
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        KeychainGroup: "$(AppIdentifierPrefix)com.fastcat.platform.shared"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider
+    entitlements:
+      path: Generated/${target_name}.entitlements
+      properties:
+        com.apple.developer.networking.networkextension: [packet-tunnel-provider]
+        keychain-access-groups: ["$(AppIdentifierPrefix)com.fastcat.platform.shared"]
+    dependencies:
+      - sdk: NetworkExtension.framework
+targets:
+  FastCatMac:
+    platform: macOS
+    type: application
+    sources:
+      - Shared
+      - Client
+      - UI
+      - Conversation
+      - path: ../../design/i18n/client.en.json
+        buildPhase: resources
+      - path: client.json
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.mac
+        ENABLE_HARDENED_RUNTIME: YES
+    info:
+      path: Generated/FastCatMac-Info.plist
+      properties:
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleDisplayName: FastCat
+        NSLocalNetworkUsageDescription: 使用当前局域网连接配置的 FastCat 服务。
+        NSHumanReadableCopyright: FastCat
+        LSApplicationCategoryType: public.app-category.utilities
+    dependencies:
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+  FastCatMacVPN:
+    platform: macOS
+    type: application
+    sources:
+      - Shared
+      - Client
+      - UI
+      - Conversation
+      - path: ../../design/i18n/client.en.json
+        buildPhase: resources
+      - path: client.json
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.macstore
+        ENABLE_HARDENED_RUNTIME: YES
+        LIBRARY_SEARCH_PATHS: "$(SRCROOT)/../../build/apple/macvpn"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) FCP_MAC_TUNNEL"
+    info:
+      path: Generated/FastCatMacVPN-Info.plist
+      properties:
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        KeychainGroup: "$(AppIdentifierPrefix)com.fastcat.platform.macstore.shared"
+        CFBundleDisplayName: FastCat
+        NSLocalNetworkUsageDescription: 使用当前局域网连接配置的 FastCat 服务。
+        NSHumanReadableCopyright: FastCat
+        LSApplicationCategoryType: public.app-category.utilities
+    entitlements:
+      path: Generated/FastCatMacVPN.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.network.server: true
+        com.apple.developer.networking.networkextension: [packet-tunnel-provider]
+        keychain-access-groups: ["$(AppIdentifierPrefix)com.fastcat.platform.macstore.shared"]
+    dependencies:
+      - target: MacTunnel
+        embed: true
+      - sdk: NetworkExtension.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+  MacTunnel:
+    platform: macOS
+    type: app-extension
+    sources:
+      - Shared
+      - Tunnel
+      - path: ../../design/i18n/client.en.json
+        buildPhase: resources
+      - path: client.json
+        buildPhase: resources
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.macstore.PacketTunnel
+        LIBRARY_SEARCH_PATHS: "$(SRCROOT)/../../build/apple/macvpn"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) FCP_MAC_TUNNEL"
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES
+    info:
+      path: Generated/MacTunnel-Info.plist
+      properties:
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        KeychainGroup: "$(AppIdentifierPrefix)com.fastcat.platform.macstore.shared"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider
+    entitlements:
+      path: Generated/MacTunnel.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.network.server: true
+        com.apple.developer.networking.networkextension: [packet-tunnel-provider]
+        keychain-access-groups: ["$(AppIdentifierPrefix)com.fastcat.platform.macstore.shared"]
+    dependencies:
+      - sdk: NetworkExtension.framework
+  FastCat:
+    platform: iOS
+    templates: [Application]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.mobile
+        TARGETED_DEVICE_FAMILY: "1,2"
+    dependencies:
+      - target: MobileTunnel
+        embed: true
+      - sdk: NetworkExtension.framework
+  MobileTunnel:
+    platform: iOS
+    templates: [Extension]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.mobile.PacketTunnel
+        TARGETED_DEVICE_FAMILY: "1,2"
+  FastCatTV:
+    platform: tvOS
+    templates: [Application]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.tv
+        TARGETED_DEVICE_FAMILY: "3"
+    dependencies:
+      - target: TVTunnel
+        embed: true
+      - sdk: NetworkExtension.framework
+  TVTunnel:
+    platform: tvOS
+    templates: [Extension]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.tv.PacketTunnel
+        TARGETED_DEVICE_FAMILY: "3"
+  FastCatDesk:
+    platform: iOS
+    type: application
+    sources:
+      - Shared
+      - UI
+      - Conversation
+      - Desk
+      - Client/NoticeBridge.swift
+      - Client/AccountNotices.swift
+      - Client/NotificationPreferences.swift
+      - path: ../../design/i18n/client.en.json
+        buildPhase: resources
+      - path: client.json
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.desk
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) FCP_DESK"
+    info:
+      path: Generated/FastCatDesk-Info.plist
+      properties:
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleDisplayName: FastCat 客服
+        UILaunchScreen: {}
+        NSLocalNetworkUsageDescription: 连接局域网内的演练客服服务。
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+schemes:
+  FastCatMacVPN:
+    build:
+      targets:
+        FastCatMacVPN: all
+  FastCatMac:
+    build:
+      targets:
+        FastCatMac: all
+  FastCatDesk:
+    build:
+      targets:
+        FastCatDesk: all
+  FastCat:
+    build:
+      targets:
+        FastCat: all
+  FastCatTV:
+    build:
+      targets:
+        FastCatTV: all

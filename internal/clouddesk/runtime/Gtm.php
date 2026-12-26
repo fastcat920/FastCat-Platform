@@ -329,10 +329,10 @@ final class Gtm
             try { $result=$this->apply($account,$encrypted,$lock); }
             catch (\Throwable $error) {
                 if (!$results) throw $error;
-                return $previous+['steps'=>$results,'partial'=>true,'error'=>$error->getMessage()]+($error instanceof GtmRequestError?['error_details'=>$error->details]:[]);
+                return $previous+['steps'=>[...$results,['verification'=>'unavailable']],'partial'=>true,'total_steps'=>count($tickets),'error'=>$error->getMessage()]+($error instanceof GtmRequestError?['error_details'=>$error->details]:[]);
             }
             $results[]=$result;$previous=$result;
-            if ($result['verification']!=='confirmed') return $result+['steps'=>$results,'partial'=>count($results)<count($tickets)];
+            if ($result['verification']!=='confirmed') return $result+['steps'=>$results,'total_steps'=>count($tickets),'partial'=>count($results)<count($tickets)];
         }
         return $previous+['steps'=>$results];
     }
@@ -404,7 +404,13 @@ final class Gtm
         }
         try {
             if (isset($ticket['batch'])) return $this->applyBatch($account,$ticket['batch'],$lock);
-            foreach ($this->store->read()['gtm_changes'] ?? [] as $change) if ($change['nonce']===$ticket['nonce'] && $change['status']==='success') return $change['result'];
+            // The provider can complete a request even if its response was lost.
+            // Replaying this ticket could create a second resource or repeat a step.
+            foreach ($this->store->read()['gtm_changes'] ?? [] as $change) {
+                if (($change['nonce'] ?? '') !== $ticket['nonce']) continue;
+                if ($change['status'] === 'success') return $change['result'];
+                throw new ApiError('此步骤已提交过，请先回读云端状态，仅对缺失的变更重新预览', 409);
+            }
             $operation=$ticket['operation'];$spec=self::catalog()[$operation];$params=$ticket['parameters'];$kind=$spec['kind'];$idField=self::KINDS[$kind][4];$id=$params[$idField] ?? '';
             if ($operation==='UpdateCloudGtmAddress' && (empty($params['Name']) || empty($params['Address']))) throw new ApiError('此预览缺少完整地址信息，请返回编辑重新预览',409);
             if ($operation==='UpdateCloudGtmAddress' && array_key_exists('HealthTasks',$ticket['before']) && !array_key_exists('HealthTasks',$params)) throw new ApiError('此提交缺少原有探测配置，请重新打开地址后提交',409);

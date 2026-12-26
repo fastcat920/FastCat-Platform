@@ -7,12 +7,13 @@ type PlanCoverage struct {
 	Lines    []PlanLine `json:"lines"`
 }
 type PlanLine struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Assigned  bool   `json:"assigned"`
-	Enabled   bool   `json:"enabled"`
-	Available bool   `json:"available"`
-	Pending   bool   `json:"pending"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Assigned  bool     `json:"assigned"`
+	Sources   []string `json:"sources"`
+	Enabled   bool     `json:"enabled"`
+	Available bool     `json:"available"`
+	Pending   bool     `json:"pending"`
 }
 type PlanLinesChange struct {
 	Revision string   `json:"revision"`

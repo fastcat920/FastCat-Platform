@@ -1,3 +1,5 @@
+import { EditorBar } from './ui'
+import { usePageState } from './page-state'
 import { FieldFilter, type Fields, type Condition, matches, yesNo } from './field-filter'
 import './chain.css'
 import { ListFilter } from './list-tools'
@@ -14,10 +16,12 @@ import type { PageKey } from './workspace'
 import { PlanListDetails } from './plan-access'
 import type { Plan } from './plan-access'
 import { AuditTrail, Seats } from './team'
+import { Reception } from './reception'
+import { ServiceStats } from './service-stats'
 import { Dashboard, Alerts, Tasks } from './dashboard'
 import { Approvals, Ledger } from './business'
 import { ReferralCenter } from './referrals'
-import { SiteEditor, PlatformSettings } from './site'
+import { PlatformSettings } from './site'
 import { MachineConsole } from './machines'
 import { Members } from './members'
 import { lazy, Suspense, useState } from 'react'
@@ -104,6 +108,10 @@ function Content({ page }: { page: PageKey }) {
       return <Desk />
     case 'seats':
       return <Seats />
+    case 'reception':
+      return <Reception />
+    case 'serviceStats':
+      return <ServiceStats />
     case 'replies':
       return <Library section="reply" key="replies" />
     case 'assistant':
@@ -112,8 +120,6 @@ function Content({ page }: { page: PageKey }) {
       return <Models />
     case 'knowledge':
       return <KnowledgeBase />
-    case 'site':
-      return <SiteEditor />
     case 'library':
       return <Announcements />
     case 'documents':
@@ -160,10 +166,16 @@ function PlanReader() {
   )
 }
 function Inventory() {
-  const { target } = useSpace()
+  const { target, visit, can } = useSpace()
   const { api, notify, reload } = useApp()
   const { data: all, message, loading } = useLoad<Plan[]>('/v1/admin/catalog')
-  const [current, choose] = useState<Plan>()
+  const [coverage, setCoverage] = useState(false)
+  const [selectedPlan, pickPlan] = usePageState('record', target.id || '')
+  const current = all?.find((p) => p.plan === selectedPlan)
+  const choose = (p?: Plan) => {
+    if (!p) setCoverage(false)
+    pickPlan(p?.plan || '')
+  }
   const fields: Fields = {
     name: ['套餐名称', 'text'],
     id: ['套餐编号', 'text'],
@@ -182,7 +194,9 @@ function Inventory() {
     unbound: { field: 'enabled', op: '=', value: '0' },
     signup: { field: 'signup', op: '=', value: 'true' },
   }
-  const [criteria, setCriteria] = useState<Condition[]>(() => {
+  const [criteria, setCriteria] = usePageState<Condition[]>('filters', () => {
+    if (target.id) return [{ field: 'id', op: '=', value: target.id }]
+    if (target.filter === 'unbound') return [defaults.visible, defaults.unbound]
     const x = defaults[target.filter || '']
     return x ? [x] : []
   })
@@ -295,7 +309,13 @@ function Inventory() {
               [
                 '授权线路',
                 (p) => (
-                  <button onClick={() => choose(p)}>
+                  <button
+                    title="查看节点授权"
+                    onClick={() => {
+                      setCoverage(true)
+                      choose(p)
+                    }}
+                  >
                     {p.enabled_lines} / {p.line_count} 条启用
                   </button>
                 ),
@@ -314,6 +334,11 @@ function Inventory() {
                 (p) => (
                   <div className="actions">
                     <button onClick={() => edit(p)}>编辑套餐</button>
+                    {can('campaigns') && p.prices.length > 0 && (
+                      <button onClick={() => visit('campaigns', { trial: { plan: p.plan } })}>
+                        价格试算
+                      </button>
+                    )}
                     <RemovePlan plan={p} />
                   </div>
                 ),
@@ -324,7 +349,7 @@ function Inventory() {
           data && <Empty>{all?.length ? '没有符合条件的套餐' : '暂无套餐'}</Empty>
         )}
         {current && data && (
-          <PlanListDetails items={data} current={current} choose={choose} edit={(p) => edit(p)} />
+          <PlanListDetails items={data} current={current} choose={choose} coverage={coverage} />
         )}
       </Card>
       {editing !== undefined && (
@@ -488,9 +513,11 @@ function Inventory() {
             <p className="muted">
               数值越大，等级越高。全局订单设置及转入、转出两款套餐都允许时才会折抵。
             </p>
-            <button className="primary" disabled={busy || !access.data}>
-              保存
-            </button>
+            <EditorBar busy={busy}>
+              <button className="primary" disabled={busy || !access.data}>
+                保存
+              </button>
+            </EditorBar>
           </form>
         </Modal>
       )}
@@ -510,6 +537,52 @@ type PayMethod = {
   revision: number
   enabled: boolean
 }
+function PaymentCheck({ method, close }: { method: PayMethod; close: () => void }) {
+  const { visit } = useSpace()
+  const { data, message } = useLoad<{
+    revision: number
+    valid: boolean
+    last_paid?: number
+    pending: number
+    failure?: { time: number; revision: number; reason: string }
+  }>('/v1/admin/epay/' + encodeURIComponent(method.channel) + '/health')
+  return (
+    <Modal drawer title="收款核查" close={close}>
+      <div className="stack">
+        <div className="drawerLead">
+          <strong>{method.name}</strong>
+          <small>收款渠道</small>
+        </div>
+        {message}
+        {data && (
+          <>
+            <p>
+              第 {data.revision} 版 · {data.valid ? '本地配置校验通过' : '配置不完整'}
+            </p>
+            <small>只读检查配置和历史记录，不会向网关发送测试付款。统计包含该渠道的旧版本。</small>
+            <p>
+              最近渠道入账　{data.last_paid ? new Date(data.last_paid * 1000).toLocaleString() : '暂无'}
+            </p>
+            <p>
+              最近回调异常　
+              {data.failure
+                ? new Date(data.failure.time * 1000).toLocaleString() +
+                  ' · 第 ' +
+                  data.failure.revision +
+                  ' 版 · ' +
+                  data.failure.reason
+                : '暂无记录'}
+            </p>
+            <button onClick={() => visit('orders', { channel: method.channel, filter: 'pending' })}>
+              查看待支付订单（{data.pending}）
+            </button>
+            <button onClick={() => visit('orders', { channel: method.channel })}>全部关联订单</button>
+          </>
+        )}
+      </div>
+    </Modal>
+  )
+}
 function EPay() {
   const { api, notify, reload } = useApp()
   const { data: settings, message } = useLoad<{ methods: PayMethod[]; external: boolean }>(
@@ -517,6 +590,8 @@ function EPay() {
   )
   const { submit, busy } = useTask()
   const [data, edit] = useState<PayMethod>()
+  const [checking, check] = useState<PayMethod>()
+  const [draftDefault, predict] = useState('')
   const [status, limit] = useState(''),
     [kind, type] = useState(''),
     [term, find] = useState('')
@@ -528,6 +603,25 @@ function EPay() {
         v.name.toLowerCase().includes(term.trim().toLowerCase()),
     ) || []
   if (message || !settings) return message
+  const currentDefault = settings.methods.find((v) => v.enabled)
+  const nextDefault = (f: FormData) => {
+    if (!data) return
+    const list = [
+      ...settings.methods.filter((v) => v.channel !== data.channel),
+      {
+        ...data,
+        name: field(f, 'name') || '新增渠道',
+        enabled: f.has('enabled'),
+        priority: Number(field(f, 'priority')),
+      },
+    ]
+    const active = list
+      .filter((v) => v.enabled)
+      .sort((a, b) => (a.priority ?? 1000) - (b.priority ?? 1000))
+    if (active.length > 1 && active[0].priority === active[1].priority)
+      predict('同优先级按渠道创建顺序确定')
+    else predict(active[0]?.name || '无启用渠道')
+  }
   const add = () =>
     edit({
       channel: 'new',
@@ -546,7 +640,14 @@ function EPay() {
       extra={
         <div className="actions">
           <button onClick={reload}>刷新</button>
-          <button className="primary" disabled={settings.external} onClick={add}>
+          <button
+            className="primary"
+            disabled={settings.external}
+            onClick={() => {
+              predict('')
+              add()
+            }}
+          >
             <Plus />
             添加支付方式
           </button>
@@ -584,7 +685,17 @@ function EPay() {
           items={methods}
           rowKey={(v) => v.channel}
           columns={[
-            ['显示名称', (v) => <strong>{v.name}</strong>],
+            [
+              '显示名称',
+              (v) => (
+                <>
+                  <button className="itemName" title="收款核查" onClick={() => check(v)}>
+                    {v.name}
+                  </button>
+                  {!settings.external && v === currentDefault && <small>默认渠道</small>}
+                </>
+              ),
+            ],
             [
               '状态',
               (v) => (
@@ -605,9 +716,17 @@ function EPay() {
             [
               '操作',
               (v) => (
-                <button disabled={settings.external} onClick={() => edit(v)}>
-                  编辑
-                </button>
+                <>
+                  <button
+                    disabled={settings.external}
+                    onClick={() => {
+                      edit(v)
+                      predict('')
+                    }}
+                  >
+                    编辑
+                  </button>
+                </>
               ),
             ],
           ]}
@@ -618,6 +737,7 @@ function EPay() {
       ) : (
         <p className="caption">未指定支付方式时，默认使用列表中首个已启用的渠道。</p>
       )}
+      {checking && <PaymentCheck method={checking} close={() => check(undefined)} />}
       {data && (
         <Modal
           title={data.revision ? '编辑易支付' : '添加易支付'}
@@ -627,6 +747,7 @@ function EPay() {
           <form
             className="stack"
             key={data.revision}
+            onChange={(e) => nextDefault(new FormData(e.currentTarget))}
             onSubmit={submit(async (f) => {
               const url = field(f, 'url')
                 .replace(/\/+$/, '')
@@ -747,11 +868,15 @@ function EPay() {
               />
             </label>
             <p className="impact">
-              启用或停用会改变新订单可选的渠道。已提交给商户的订单仍按原渠道版本核对回调。
+              当前默认 {currentDefault?.name || '无启用渠道'} · 保存后{' '}
+              {draftDefault || currentDefault?.name || '无启用渠道'}
+              。已提交给商户的订单仍按原渠道版本核对回调。
             </p>
-            <button className="primary" disabled={busy}>
-              保存配置
-            </button>
+            <EditorBar busy={busy}>
+              <button className="primary" disabled={busy}>
+                保存配置
+              </button>
+            </EditorBar>
           </form>
         </Modal>
       )}

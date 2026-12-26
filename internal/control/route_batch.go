@@ -116,6 +116,7 @@ func (s *Server) applyRouteBatch(q *request) (any, error) {
 		if e := lockPlan(q, tx); e != nil {
 			return e
 		}
+		q.task = &taskContext{Reference: a.Input.Key}
 		var match bool
 		e := tx.QueryRow(q, `SELECT digest=$2 AND input=$3::jsonb FROM route_batches WHERE id=$1`, a.Input.Key, a.Digest, a.Input).Scan(&match)
 		if e == nil {
@@ -135,6 +136,7 @@ func (s *Server) applyRouteBatch(q *request) (any, error) {
 			return api.Error{Code: "replan"}
 		}
 		for _, b := range batch {
+			q.task.Jobs = append(q.task.Jobs, b.plan.Input.Key)
 			if _, e = stageRoute(q, tx, b); e != nil {
 				return e
 			}

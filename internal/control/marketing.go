@@ -18,6 +18,7 @@ func (s *Server) marketingRoutes(m *http.ServeMux) {
 	s.giftRoutes(m)
 	m.HandleFunc("GET /v1/marketing/version", s.wrap(s.marketingVersion, "user"))
 	m.HandleFunc("POST /v1/marketing/read", s.wrap(s.markMarketingRead, "user"))
+	m.HandleFunc("POST /v1/admin/marketing/trial", s.wrap(s.marketingTrial, "admin"))
 	m.HandleFunc("POST /v1/admin/marketing/quote", s.wrap(s.marketingQuote, "admin"))
 }
 

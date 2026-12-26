@@ -1,0 +1,21 @@
+# Direct distribution only. Store and extension targets never link Sparkle.
+include:
+  - project.yml
+targets:
+  FastCatMac:
+    settings:
+      base:
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+    info:
+      properties:
+        SUPublicEDKey: "$(FCP_SPARKLE_PUBLIC_KEY)"
+        SUEnableAutomaticChecks: false
+        SUAutomaticallyUpdate: false
+        SUVerifyUpdateBeforeExtraction: true
+        SUSendProfileInfo: false
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    dependencies:
+      - framework: ../../build/sparkle/Sparkle.xcframework
+        embed: true
+        codeSign: true

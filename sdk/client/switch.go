@@ -14,7 +14,7 @@ func SelectionError(n api.Network, line, group string) error {
 	if len(n.Lines) == 0 && n.Unavailable != "" {
 		return api.Error{Code: n.Unavailable}
 	}
-	for _, l := range Members(n, group) {
+	for _, l := range choiceMembers(n, line, group) {
 		if line == "" || line == l.ID {
 			return nil
 		}
@@ -22,7 +22,33 @@ func SelectionError(n api.Network, line, group string) error {
 	if group != "" {
 		return api.Error{Code: "group_empty"}
 	}
+	if line == "" && len(n.Lines) > 0 {
+		return api.Error{Code: "manual_only"}
+	}
 	return ErrUnavailable
+}
+
+// Explicit selections can reach every entitled line. Auto selection never
+// crosses a manual-only main group, even via a secondary legacy membership.
+func choiceMembers(n api.Network, line, group string) []api.Line {
+	if line != "" {
+		return n.Lines
+	}
+	excluded, manual := autoExclusions(n.DisplayGroups(), group)
+	if manual {
+		return nil
+	}
+	lines := Members(n, group)
+	if len(excluded) == 0 {
+		return lines
+	}
+	out := make([]api.Line, 0, len(lines))
+	for _, l := range lines {
+		if !excluded[l.ID] {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // Caller holds mu. Switching tears down existing streams; grant renewal may

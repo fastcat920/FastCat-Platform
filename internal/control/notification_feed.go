@@ -84,7 +84,7 @@ func (s *Server) noticeIdentity(q *request) (string, []string, error) {
 	}
 	var uid string
 	var admin, staff bool
-	if err := s.DB.QueryRow(q, `SELECT s.account_id,s.role='manager',s.employee OR s.role='support'
+	if err := s.DB.QueryRow(q, `SELECT s.account_id,s.role='manager',(s.employee OR s.role='support') AND NOT EXISTS(SELECT FROM notification_duty d WHERE d.staff_id=s.id AND NOT d.seat_enabled)
  FROM staff s JOIN accounts a ON a.id=s.account_id WHERE s.id=$1 AND s.enabled AND NOT s.pending_review AND NOT a.suspended AND a.closed_at=0`, q.staff.ID).Scan(&uid, &admin, &staff); err != nil {
 		return "", nil, forbidden
 	}

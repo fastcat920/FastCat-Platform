@@ -70,7 +70,7 @@ type noticeEvent struct {
 func defaultNoticeRule(k string) noticeRule {
 	r := noticeRule{Enabled: true, Channels: []string{"inbox"}, Mode: "parallel", Delay: 300, Groups: []int64{}, Members: []string{}}
 	switch k {
-	case "desktop.alert":
+	case "desktop.alert", "discovery.alert":
 		r.Channels = []string{"inbox", "telegram"}
 	case "client.update":
 		r.Channels = []string{"inbox", "push"}
@@ -116,7 +116,7 @@ func noticeAllowed(ctx context.Context, db channelReader, uid, audience string) 
 	var ok bool
 	err := db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM accounts a LEFT JOIN staff s ON s.account_id=a.id
  WHERE a.id=$1 AND NOT a.suspended AND a.closed_at=0 AND ($2='user' OR (s.enabled AND NOT s.pending_review AND
- (($2='admin' AND s.role='manager') OR ($2='support' AND (s.employee OR s.role='support'))))))`, uid, audience).Scan(&ok)
+ (($2='admin' AND s.role='manager') OR ($2='support' AND (s.employee OR s.role='support') AND NOT EXISTS(SELECT FROM notification_duty d WHERE d.staff_id=s.id AND NOT d.seat_enabled))))))`, uid, audience).Scan(&ok)
 	return ok, err
 }
 func noticeTemplate(ctx context.Context, db channelReader, k, channel, lang string) (n noticeText, rev int64, err error) {
@@ -179,7 +179,7 @@ func noticeRecipients(ctx context.Context, tx pgx.Tx, e noticeEvent, spec notice
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `SELECT account_id FROM staff WHERE enabled AND NOT pending_review AND account_id IS NOT NULL AND
- (($1='admin' AND role='manager') OR ($1='support' AND (employee OR role='support'))) ORDER BY id`, spec.Audience)
+ (($1='admin' AND role='manager') OR ($1='support' AND (employee OR role='support') AND NOT EXISTS(SELECT FROM notification_duty d WHERE d.staff_id=staff.id AND NOT d.seat_enabled))) ORDER BY id`, spec.Audience)
 	if err != nil {
 		return nil, err
 	}
@@ -289,9 +289,7 @@ func (s *Server) fanOutNotice(ctx context.Context, tx pgx.Tx, e noticeEvent, spe
 		if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "notify/"+e.Kind+"/"+uid); err != nil {
 			return false, err
 		}
-		var recent bool
-		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM notification_messages m JOIN notification_events e ON m.event_id=e.id
- WHERE m.recipient=$1 AND e.kind=$2 AND e.processed>$3 AND (e.kind NOT IN ('desk.new','desk.message','support.reply') OR (m.read_at=0 AND m.visible)) AND NOT e.fields?'preview' AND COALESCE(e.fields->>'resource','')=$4)`, uid, e.Kind, now-r.Cooldown, e.Fields["resource"]).Scan(&recent)
+		recent, err := recentNotice(ctx, tx, e, uid, now-r.Cooldown)
 		if err != nil || recent {
 			return false, err
 		}
@@ -353,14 +351,12 @@ func (s *Server) fanOutNotice(ctx context.Context, tx pgx.Tx, e noticeEvent, spe
 		}
 		endpoints := []string{""}
 		tag := ""
-		state, code, due := "queued", "", noticeDue(now, r, p)
+		state, code, due := "queued", "", now
 		if channel == "inbox" {
 			state, code, due = "accepted", "STORED", now
 		} else {
 			pos++
-			if r.Mode == "unread" && (visible || pos > 1) {
-				due = noticeDue(now+int64(pos)*r.Delay, r, p)
-			}
+			due = noticeChannelDue(now, r, p, pos, visible)
 			if publication.ID != "" {
 				due = annDeliveryTime(now, r, p, publication.Policy.Level, channel, pos)
 			}
@@ -389,13 +385,8 @@ func (s *Server) fanOutNotice(ctx context.Context, tx pgx.Tx, e noticeEvent, spe
 						return false, err
 					}
 				} else {
-					rows, err := tx.Query(ctx, `SELECT binding FROM push_devices d WHERE enabled AND last_seen>$3::bigint-2592000 AND (
- ($2='user' AND channel<>'staff_apns' AND (d.owner=$1 OR EXISTS(SELECT FROM support_threads t WHERE t.id=d.owner AND t.account_id=$1))) OR
- ($2<>'user' AND channel='staff_apns' AND EXISTS(SELECT FROM staff s WHERE d.owner=s.id AND s.account_id=$1))) UNION ALL SELECT endpoint FROM notification_clients WHERE $2='user' AND account_id=$1 AND last_seen>$3-90`, uid, spec.Audience, now)
-					if err != nil {
-						return false, err
-					}
-					endpoints, err = pgx.CollectRows(rows, pgx.RowTo[string])
+					endpoints, err = noticeBindings(ctx, tx, uid, spec.Audience, now)
+
 					if err != nil {
 						return false, err
 					}
@@ -409,9 +400,7 @@ func (s *Server) fanOutNotice(ctx context.Context, tx pgx.Tx, e noticeEvent, spe
 					endpoints = []string{strings.TrimPrefix(uid, "group:")}
 					tag = groupTag
 				} else {
-					var bot, linked int64
-					var chat string
-					err := tx.QueryRow(ctx, "SELECT a.bot,a.linked,a.chat FROM notification_bindings a JOIN notification_service_bot b USING(bot,identity_id) WHERE a.account_id=$1", uid).Scan(&bot, &linked, &chat)
+					bot, linked, chat, err := boundTelegram(ctx, tx, uid)
 					if errors.Is(err, pgx.ErrNoRows) {
 						state, code = "skipped", "NOT_BOUND"
 					} else if err != nil {

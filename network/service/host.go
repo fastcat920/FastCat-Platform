@@ -239,7 +239,28 @@ func (h *Host) probe(ctx context.Context, p *running) error {
 		}
 		return c.Close()
 	}
-	c, e := protocol.DialPeer(ctx, addr, s.ProbeName, h.Roots, nil)
+	var e error
+	if s.Role == "front" {
+		target, err := net.ResolveUDPAddr("udp", addr)
+		if err != nil {
+			return err
+		}
+		pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: target.IP, Zone: target.Zone})
+		if err != nil {
+			return err
+		}
+		defer pc.Close()
+		lifetime, stop := context.WithCancel(ctx)
+		defer p.front.TrackProbe(lifetime, pc.LocalAddr())()
+		defer stop()
+		e = protocol.ProbeLocal(ctx, pc, target, s.ProbeName, h.Roots)
+	} else {
+		c, err := protocol.DialPeer(ctx, addr, s.ProbeName, h.Roots, nil)
+		e = err
+		if err == nil {
+			e = c.CloseWithError(0, "health")
+		}
+	}
 	if h.Port != 0 && (s.Role == "front" || s.Role == "tunnel") {
 		if s.Role == "front" && s.Endpoint.Peer != "" {
 			// Never label total front-to-exit latency as the front-to-relay RTT.
@@ -256,10 +277,7 @@ func (h *Host) probe(ctx context.Context, p *running) error {
 			p.links = []api.LinkSample{sampleLink(s.ProbeName, time.Since(start), e)}
 		}
 	}
-	if e != nil {
-		return e
-	}
-	return c.CloseWithError(0, "health")
+	return e
 }
 
 func sampleLink(peer string, d time.Duration, err error) api.LinkSample {

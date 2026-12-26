@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"bytes"
 	"context"
 	"github.com/shadowsocks/go-shadowsocks2/core"
 	"github.com/shadowsocks/go-shadowsocks2/socks"
@@ -10,6 +11,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -122,24 +124,50 @@ type ssUDP struct {
 	dest    socks.Addr
 }
 
+// A blocking receive needs room for the entire encrypted datagram before
+// authentication. Borrow per operation so concurrent reads and writes never
+// share storage. Ordinary outbound frames use a smaller pool.
+const ssSmallFrame = 1536
+
+var ssSmallPool = sync.Pool{New: func() any { return new([ssSmallFrame]byte) }}
+var ssFullPool = sync.Pool{New: func() any { return new([65536]byte) }}
+
 func (c *ssUDP) Write(b []byte) (int, error) {
 	if len(b) > 65000 {
 		return 0, io.ErrShortBuffer
 	}
-	_, err := c.packets.WriteTo(append(append([]byte{}, c.dest...), b...), c.RemoteAddr())
+	size := len(c.dest) + len(b)
+	var frame []byte
+	if size <= ssSmallFrame {
+		block := ssSmallPool.Get().(*[ssSmallFrame]byte)
+		defer ssSmallPool.Put(block)
+		frame = block[:size]
+	} else {
+		if size > 65536 {
+			return 0, io.ErrShortBuffer
+		}
+		block := ssFullPool.Get().(*[65536]byte)
+		defer ssFullPool.Put(block)
+		frame = block[:size]
+	}
+	copy(frame, c.dest)
+	copy(frame[len(c.dest):], b)
+	_, err := c.packets.WriteTo(frame, c.RemoteAddr())
 	if err != nil {
 		return 0, err
 	}
 	return len(b), nil
 }
 func (c *ssUDP) Read(b []byte) (int, error) {
-	buf := make([]byte, 65536)
-	n, _, e := c.packets.ReadFrom(buf)
+	buf := ssFullPool.Get().(*[65536]byte)
+	defer ssFullPool.Put(buf)
+	n, _, e := c.packets.ReadFrom(buf[:])
 	if e != nil {
 		return 0, e
 	}
 	addr := socks.SplitAddr(buf[:n])
-	if addr == nil || addr.String() != c.dest.String() {
+	// A literal IP may be encoded as a domain or a numeric address.
+	if addr == nil || (!bytes.Equal(addr, c.dest) && addr.String() != c.dest.String()) {
 		return 0, ErrOutlet
 	}
 	return copy(b, buf[len(addr):n]), nil

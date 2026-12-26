@@ -32,26 +32,51 @@ type PoolSync struct {
 
 // LineGroup is an administrative draft. Only a filtered publication reaches devices.
 type LineGroup struct {
-	ClientName string            `json:"client_name,omitempty"`
-	Position   int               `json:"position,omitempty"`
-	Published  *GroupPublication `json:"published,omitempty"`
-	ID         string            `json:"id"`
-	Name       string            `json:"name"`
-	Version    int64             `json:"version"`
-	Lines      []string          `json:"lines"`
+	Icon        string            `json:"icon,omitempty"`
+	Description string            `json:"description,omitempty"`
+	ManualOnly  bool              `json:"manual_only,omitempty"`
+	Primary     []string          `json:"primary,omitempty"`
+	ClientName  string            `json:"client_name,omitempty"`
+	Position    int               `json:"position,omitempty"`
+	Published   *GroupPublication `json:"published,omitempty"`
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Version     int64             `json:"version"`
+	Lines       []string          `json:"lines"`
 }
 
 type GroupPublication struct {
-	Version  int64    `json:"version"`
-	Name     string   `json:"name"`
-	Position int      `json:"position"`
-	Lines    []string `json:"lines"`
-	Time     int64    `json:"time"`
+	Icon        string   `json:"icon,omitempty"`
+	Description string   `json:"description,omitempty"`
+	ManualOnly  bool     `json:"manual_only,omitempty"`
+	Primary     []string `json:"primary,omitempty"`
+	Ordered     bool     `json:"ordered,omitempty"`
+	Version     int64    `json:"version"`
+	Name        string   `json:"name"`
+	Position    int      `json:"position"`
+	Lines       []string `json:"lines"`
+	Time        int64    `json:"time"`
+}
+type GroupChange struct {
+	ID       string `json:"id"`
+	Version  int64  `json:"version"`
+	Withdraw bool   `json:"withdraw,omitempty"`
+}
+type GroupBatchPreview struct {
+	Changes []GroupPreview `json:"changes"`
+	Token   string         `json:"token"`
+}
+type GroupLayout struct {
+	Action string        `json:"action"`
+	Groups []GroupChange `json:"groups"`
+	Lines  []string      `json:"lines,omitempty"`
+	Target string        `json:"target,omitempty"`
 }
 type GroupReview struct {
-	Version  int64  `json:"version"`
-	Withdraw bool   `json:"withdraw"`
-	Token    string `json:"token,omitempty"`
+	Changes  []GroupChange `json:"changes,omitempty"`
+	Version  int64         `json:"version"`
+	Withdraw bool          `json:"withdraw"`
+	Token    string        `json:"token,omitempty"`
 }
 type GroupImpact struct {
 	Plan   string   `json:"plan"`

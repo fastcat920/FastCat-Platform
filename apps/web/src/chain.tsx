@@ -12,7 +12,7 @@ type Stage = {
   warn?: boolean
 }
 const captions = { front: '入口', tunnel: '中继', exit: '落地', outlet: '出口' }
-export function Topology({ stages }: { stages: Stage[] }) {
+export function Topology({ stages, navigate }: { stages: Stage[]; navigate?: boolean }) {
   return (
     <span className="chainGraph" aria-label="链路拓扑">
       {stages.map((s, i) => (
@@ -23,13 +23,44 @@ export function Topology({ stages }: { stages: Stage[] }) {
               <ArrowRight size={14} />
             </span>
           )}
-          <span className="chainHost" data-role={s.role} title={s.hint || s.names.join('、')}>
+          <span
+            className="chainHost"
+            data-role={s.role}
+            data-empty={!s.names.length}
+            data-warn={s.warn}
+            title={s.hint || s.names.join('、')}
+          >
             <span>
               {captions[s.role]}
               {s.names.length > 1 ? ' × ' + s.names.length : ''}
               {s.warn ? ' · 异常' : ''}
             </span>
             <strong>{s.names[0] || '待选择'}</strong>
+            {navigate && (
+              <button
+                type="button"
+                aria-label={'定位' + captions[s.role]}
+                onClick={(e) => {
+                  const target = e.currentTarget
+                    .closest('form')
+                    ?.querySelector<HTMLElement>('[data-stage="' + s.role + '"]')
+                  if (!target) return
+                  const details = target.querySelector('details')
+                  if (details) details.open = true
+                  const field =
+                    s.role === 'tunnel'
+                      ? target.querySelector<HTMLElement>(
+                          '[name="relay' + (i > 1 ? '_' + (i - 1) : '') + '"]',
+                        )
+                      : target
+                  field?.scrollIntoView({ block: 'center' })
+                  field
+                    ?.querySelector<HTMLElement>('select,button,input')
+                    ?.focus({ preventScroll: true })
+                  if (field?.matches('select')) field.focus({ preventScroll: true })
+                }}
+              />
+            )}
             {s.note && <span>{s.note}</span>}
           </span>
         </span>
@@ -76,7 +107,7 @@ export function ChainSummary({
   return <Topology stages={stages} />
 }
 
-export type StartMode = 'direct' | 'chain' | 'install'
+export type StartMode = 'direct' | 'chain' | 'install' | 'batch'
 export function CreateNode({
   choose,
   install,
@@ -86,18 +117,18 @@ export function CreateNode({
 }) {
   return (
     <RowActions label="新建节点" width={292}>
-      <button aria-label="链路节点" onClick={() => choose('chain')}>
+      <button aria-label="单个节点" onClick={() => choose('direct')}>
         <Network />
         <span>
-          <b>链路节点</b>
-          <small>多入口 → 可选中继 → 落地</small>
+          <b>单个节点</b>
+          <small>直连或链路，可选中继</small>
         </span>
       </button>
-      <button aria-label="直连节点" onClick={() => choose('direct')}>
+      <button aria-label="批量创建" onClick={() => choose('batch')}>
         <Server />
         <span>
-          <b>直连节点</b>
-          <small>客户端直连已接入的落地服务器</small>
+          <b>批量创建</b>
+          <small>按落地服务器分别创建节点</small>
         </span>
       </button>
       {install && (

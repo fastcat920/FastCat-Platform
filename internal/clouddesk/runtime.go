@@ -24,11 +24,11 @@ import (
 var code embed.FS
 
 const actions = `
- overview account.save account.delete billing regions network.catalog network.create
+ overview account.save account.verify account.delete billing regions network.catalog network.create
  server.options instances.count security.groups security.group.create security.group.template
  security.rules security.rule.edit instance.blueprint instance.quote instance.create
  instance.reinstall instances instance.renew.quote instance.renew.submit instance.refund.quote
- instance.refund.submit instance.renewal instance.action buckets objects object.upload
+ instance.refund.submit instance.renewal instance.action buckets objects object.impact object.upload
  object.delete object.download cf.zones cf.records cf.test cf.save cf.delete dns.list dns.save
  dns.delete gtm.list gtm.detail gtm.pools gtm.addresses gtm.monitors gtm.action gtm.catalog
  gtm.options gtm.resource gtm.references gtm.history gtm.preview target.save target.delete
@@ -87,6 +87,10 @@ func Execute(ctx context.Context, db *pgxpool.Pool, secret []byte, actor, action
 	return execute(ctx, db, secret, actor, action, input)
 }
 
+// Discovery is internal only. Do not expose the raw upload operation via Allowed.
+func Discovery(ctx context.Context, db *pgxpool.Pool, secret []byte, input json.RawMessage) (json.RawMessage, error) {
+	return execute(ctx, db, secret, "system", "system.discovery", input)
+}
 func execute(ctx context.Context, db *pgxpool.Pool, secret []byte, actor, action string, input json.RawMessage) (json.RawMessage, error) {
 	if len(secret) < 32 || !json.Valid(input) {
 		return nil, errProtocol

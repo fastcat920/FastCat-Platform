@@ -87,7 +87,7 @@ export function TaskCenter({
   data: OperationsData
   close?: () => void
   inspect: (j: RouteJob) => void
-  groups: () => void
+  groups: (id: string) => void
 }) {
   const [view, select] = useState('all')
   const accepts = (busy: boolean, failed: boolean) =>
@@ -104,6 +104,15 @@ export function TaskCenter({
       (s) => s.state !== 'deploying' && accepts(s.state !== 'failed', s.state === 'failed'),
     ) || []
   const jobs = data.jobs.data?.filter((j) => accepts(j.state === 'pending', j.state === 'failed')) || []
+  if (
+    !close &&
+    view === 'all' &&
+    ![hosts, tasks, jobs, sync, events, alerts].some((list) => list.length) &&
+    [data.tasks, data.sync, data.jobs, data.hosts, data.paths].every(
+      (item) => item.data && !item.message,
+    )
+  )
+    return <small>暂无维护与部署任务</small>
   const body = (
     <div className="stack">
       <div className="networkTabs" role="group" aria-label="任务状态">
@@ -172,7 +181,7 @@ export function TaskCenter({
               <span>
                 {s.name} · {human[s.state] || s.state}
               </span>
-              <button onClick={groups}>查看分组</button>
+              <button onClick={() => groups(s.pool)}>查看分组</button>
             </div>
           ))}
         </section>

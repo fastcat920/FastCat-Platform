@@ -69,7 +69,7 @@ func recordReleaseTargets(q context.Context, tx pgx.Tx, d remote.Document) error
 		for _, a := range r.Artifacts {
 			arches = append(arches, a.Arch)
 		}
-		if _, err := tx.Exec(q, "INSERT INTO release_offers(deployment,platform,version,build,rollout,minimum,arches,expires,notify) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)", d.Deployment, r.Platform, r.Version, r.Build, r.Rollout, r.RequiredBelow, arches, d.Expires, r.Desktop == nil || r.Desktop.Notify); err != nil {
+		if _, err := tx.Exec(q, "INSERT INTO release_offers(deployment,platform,version,build,rollout,minimum,arches,expires,notify) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)", d.Deployment, r.Platform, r.Version, r.Build, r.Rollout, r.RequiredBelow, arches, d.Expires, r.NotificationsEnabled()); err != nil {
 			return err
 		}
 	}
@@ -100,11 +100,11 @@ func (s *Server) releaseReport(q *request) (any, error) {
 		return nil, bad
 	}
 	t := v.Target
-	if len(v.Events) > 16 || len(v.Events) > 0 && !remote.DirectDesktop(t.Platform) {
+	if len(v.Events) > 16 {
 		return nil, bad
 	}
 	for _, event := range v.Events {
-		if !event.Valid() {
+		if !event.ValidFor(t.Platform) {
 			return nil, bad
 		}
 	}

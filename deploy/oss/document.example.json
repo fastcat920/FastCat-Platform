@@ -1,0 +1,168 @@
+{
+  "format": "fastcat.public.v1",
+  "deployment": "fastcat-demo",
+  "revision": 1,
+  "issued": 1797465600,
+  "expires": 1798070400,
+  "api": "https://api.example.invalid",
+  "sites": [
+    "https://www.example.invalid"
+  ],
+  "privacy": "https://www.example.invalid/privacy",
+  "terms": "https://www.example.invalid/terms",
+  "features": {
+    "registration": true,
+    "support": true,
+    "latency": "number"
+  },
+  "releases": [
+    {
+      "platform": "android",
+      "version": "0.1.1",
+      "build": 2,
+      "rollout_bps": 0,
+      "notes": "仅用于说明字段。正式签名前替换为实际发布信息。",
+      "artifacts": [
+        {
+          "arch": "arm64",
+          "format": "apk",
+          "url": "https://files.example.invalid/android/FastCat-arm64.apk",
+          "size": 10000,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "arch": "armv7",
+          "format": "apk",
+          "url": "https://files.example.invalid/android/FastCat-armv7.apk",
+          "size": 10000,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "arch": "x64",
+          "format": "apk",
+          "url": "https://files.example.invalid/android/FastCat-x64.apk",
+          "size": 10000,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "arch": "universal",
+          "format": "apk",
+          "url": "https://files.example.invalid/android/FastCat-universal.apk",
+          "size": 10000,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "platform": "ios",
+      "version": "0.1.1",
+      "build": 2,
+      "rollout_bps": 0,
+      "notes": "仅用于说明字段。正式签名前替换为实际发布信息。",
+      "artifacts": [
+        {
+          "arch": "universal",
+          "format": "appstore",
+          "url": "https://apps.apple.com/app/id1234567890"
+        }
+      ]
+    },
+    {
+      "platform": "tvos",
+      "version": "0.1.1",
+      "build": 2,
+      "rollout_bps": 0,
+      "notes": "仅用于说明字段。正式签名前替换为实际发布信息。",
+      "artifacts": [
+        {
+          "arch": "universal",
+          "format": "testflight",
+          "url": "https://testflight.apple.com/join/EXAMPLE1"
+        }
+      ]
+    },
+    {
+      "platform": "macos",
+      "version": "0.1.1",
+      "build": 2,
+      "rollout_bps": 0,
+      "notes": "仅用于说明字段。正式签名前替换为实际发布信息。",
+      "artifacts": [
+        {
+          "arch": "arm64",
+          "format": "dmg",
+          "url": "https://files.example.invalid/macos/FastCat-arm64.dmg",
+          "size": 10000,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "arch": "x64",
+          "format": "dmg",
+          "url": "https://files.example.invalid/macos/FastCat-x64.dmg",
+          "size": 10000,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "platform": "macos-store",
+      "version": "0.1.1",
+      "build": 2,
+      "rollout_bps": 0,
+      "notes": "仅用于说明字段。正式签名前替换为实际发布信息。",
+      "artifacts": [
+        {
+          "arch": "universal",
+          "format": "appstore",
+          "url": "https://apps.apple.com/app/id1234567899"
+        }
+      ]
+    },
+    {
+      "platform": "windows",
+      "version": "0.1.1",
+      "build": 2,
+      "rollout_bps": 0,
+      "notes": "仅用于说明字段。正式签名前替换为实际发布信息。",
+      "artifacts": [
+        {
+          "arch": "arm64",
+          "format": "exe",
+          "url": "https://files.example.invalid/windows/FastCat-arm64.exe",
+          "size": 10000,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "arch": "x64",
+          "format": "exe",
+          "url": "https://files.example.invalid/windows/FastCat-x64.exe",
+          "size": 10000,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "platform": "linux",
+      "version": "0.1.1",
+      "build": 2,
+      "rollout_bps": 0,
+      "notes": "仅用于说明字段。正式签名前替换为实际发布信息。",
+      "artifacts": [
+        {
+          "arch": "arm64",
+          "format": "deb",
+          "url": "https://files.example.invalid/linux/FastCat-arm64.deb",
+          "size": 10000,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "arch": "x64",
+          "format": "deb",
+          "url": "https://files.example.invalid/linux/FastCat-x64.deb",
+          "size": 10000,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    }
+  ]
+}

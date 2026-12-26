@@ -112,9 +112,7 @@ export function Promotions() {
             '活动名称',
             (x) => (
               <>
-                <button className="marketLink" onClick={() => edit({ row: x })}>
-                  {x.name}
-                </button>
+                <strong>{x.name}</strong>
                 <small>{x.legacy ? '原套餐活动' : '优先级 ' + x.priority}</small>
               </>
             ),

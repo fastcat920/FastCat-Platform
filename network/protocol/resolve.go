@@ -50,8 +50,18 @@ func endpoints(ips []netip.Addr, port string, allowed func(netip.Addr) bool) []s
 	return result
 }
 
-// DialPeer performs only the QUIC/TLS handshake. Clients authenticate the
-// winning transport separately before using it for any application traffic.
+// ProbeLocal uses a caller-owned socket to identify the self-check mapping.
+func ProbeLocal(ctx context.Context, pc net.PacketConn, addr *net.UDPAddr, name string, roots *x509.CertPool) error {
+	tr := quic.Transport{Conn: pc}
+	defer tr.Close()
+	c, err := tr.Dial(ctx, addr, &tls.Config{ServerName: name, RootCAs: roots, MinVersion: tls.VersionTLS13, NextProtos: []string{ALPN}}, config())
+	if err != nil {
+		return err
+	}
+	return c.CloseWithError(0, "health")
+}
+
+// DialPeer performs a transport handshake. Clients authenticate the winner separately.
 func DialPeer(ctx context.Context, addr, serverName string, roots *x509.CertPool, allow func(netip.Addr) bool) (*quic.Conn, error) {
 	if ctx == nil || serverName == "" {
 		return nil, ErrFrame

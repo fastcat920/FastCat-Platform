@@ -1,3 +1,6 @@
+import { EditorBar } from './ui'
+import { Metrics, CopyValue } from './detail'
+import { usePageState } from './page-state'
 import { ListFilter } from './list-tools'
 import { useState } from 'react'
 import { Search } from 'lucide-react'
@@ -5,11 +8,12 @@ import { AdminTable } from './admin-table'
 import { at, Card, Empty, Line, Modal, useApp, useTask, money, cycle, now, field, cents } from './ui'
 import type { Product, CatalogItem, Quote, Price, Campaign } from './contracts'
 import { useQuery, useSpace } from './workspace'
-import { dateValue } from './dashboard'
+import { dateInput, dateValue } from './calendar'
 import { Fault } from './api'
 
 const events: Record<string, string> = {
   order: '订单抵扣',
+  manual_adjust: '人工调整',
   deposit: '余额充值',
   referral: '订单返佣',
   referral_refund: '返佣退款',
@@ -100,13 +104,13 @@ function Filters({ options, filter, change, placeholder, ledger, withdraw }: Fil
           ))}
         </select>
         {withdraw && (
-          <select aria-label="提现方式" name="kind">
+          <select aria-label="提现方式" name="kind" defaultValue={filter.kind}>
             <option value="">全部方式</option>
             <option value="manual">人工转账</option>
           </select>
         )}
         {ledger && (
-          <select aria-label="业务类型" name="kind">
+          <select aria-label="业务类型" name="kind" defaultValue={filter.kind}>
             <option value="">全部业务</option>
             {Object.entries(events).map(([k, v]) => (
               <option key={k} value={k}>
@@ -119,11 +123,15 @@ function Filters({ options, filter, change, placeholder, ledger, withdraw }: Fil
           <summary>时间范围</summary>
           <label>
             开始日期
-            <input type="date" name="start" />
+            <input type="date" name="start" defaultValue={filter.from ? dateInput(filter.from) : ''} />
           </label>
           <label>
             结束日期
-            <input type="date" name="end" />
+            <input
+              type="date"
+              name="end"
+              defaultValue={filter.until ? dateInput(filter.until - 1) : ''}
+            />
           </label>
         </details>
         <button>
@@ -164,6 +172,8 @@ function Pager({
   )
 }
 type Entry = {
+  order_id?: string
+  refund_id?: string
   seq: number
   pocket: string
   delta: number
@@ -181,11 +191,33 @@ type Statement = {
 }
 export function Ledger() {
   const { target, can, visit } = useSpace()
-  const [filter, change] = useState(initial(target.email || target.id))
-  const { data, message } = useQuery<Statement>('/v1/admin/ledger', filter)
+  const [linked, link] = usePageState('linked', !!(target.member || target.id))
+  const [filter, change] = usePageState('filter', initial())
+  const { data, message } = useQuery<Statement>('/v1/admin/ledger', {
+    ...filter,
+    ...(linked ? { member: target.member, reference: target.id, source: target.filter } : {}),
+  })
   const [entry, show] = useState<Entry>()
   return (
     <Card title="钱包流水" extra={data && <small>{data.total} 笔</small>}>
+      {linked && (
+        <div className="actions">
+          <span>
+            限定
+            {target.member
+              ? '用户 #' + target.member + ' · ' + target.email
+              : '关联单号 ' + (target.orderNo || target.id)}
+          </span>
+          <button
+            onClick={() => {
+              link(false)
+              change(initial())
+            }}
+          >
+            查看全部流水
+          </button>
+        </div>
+      )}
       <Filters
         options={pockets}
         ledger
@@ -249,10 +281,25 @@ export function Ledger() {
         <Modal drawer title="流水详情" close={() => show(undefined)}>
           <strong>{entry.email}</strong>
           <Line label="业务">{events[entry.event] || entry.event}</Line>
-          <Line label="变动">
-            {pockets[entry.pocket]} · {money(entry.delta)}
+          <Metrics
+            items={[
+              ['变动前', money(entry.after_value - entry.delta)],
+              [pockets[entry.pocket] + '变动', money(entry.delta)],
+              ['变动后', money(entry.after_value)],
+            ]}
+          />
+          <Line label="关联编号">
+            {entry.reference ? <CopyValue label="关联编号" value={entry.reference} /> : '—'}
           </Line>
-          <Line label="关联编号">{entry.reference}</Line>
+          {entry.refund_id && <Line label="退款凭证">{entry.refund_id}</Line>}
+          {entry.refund_id && can('reconcile') && (
+            <button onClick={() => visit('reconcile', { filter: 'receipt', account: entry.refund_id })}>
+              查看退款回执
+            </button>
+          )}
+          {can('withdrawals') && ['withdraw', 'withdrawal_return'].includes(entry.event) && (
+            <button onClick={() => visit('withdrawals', { id: entry.reference })}>查看提现进度</button>
+          )}
           <Line label="时间">{at(entry.created)}</Line>
           {entry.peer && (
             <div className="impact">
@@ -261,8 +308,23 @@ export function Ledger() {
             </div>
           )}
           {can('orders') &&
-            ['order', 'deposit', 'referral', 'change_return', 'release'].includes(entry.event) && (
-              <button onClick={() => visit('orders', { id: entry.reference })}>查看关联订单</button>
+            [
+              'order',
+              'deposit',
+              'referral',
+              'change_return',
+              'release',
+              'purchase',
+              'refund',
+              'referral_refund',
+            ].includes(entry.event) && (
+              <button
+                onClick={() =>
+                  visit('orders', entry.order_id ? { id: entry.order_id } : { orderNo: entry.reference })
+                }
+              >
+                查看关联订单
+              </button>
             )}
         </Modal>
       )}
@@ -271,6 +333,9 @@ export function Ledger() {
 }
 
 type Row = {
+  member_no?: number
+  order_id?: string
+  source?: string
   suffix: string
   amount: number
   email: string
@@ -306,13 +371,17 @@ const options: Record<View, string[]> = {
   commissions: ['credited'],
 }
 export function MarketingBook({ view: initialView, templateID }: { view: View; templateID?: number }) {
-  const { target } = useSpace()
+  const { target, can, visit } = useSpace()
+  const [linked, limit] = useState(
+    initialView === 'coupons' && target.filter === 'records' && !templateID,
+  )
   const [view, select] = useState(initialView)
-  const [filter, change] = useState(initial(target.email))
+  const [filter, change] = useState(initial(linked ? '' : target.email))
   const { data, message } = useQuery<{ data: Row; total: number }[]>('/v1/admin/marketing', {
     ...filter,
     view,
     kind: templateID ? String(templateID) : filter.kind,
+    ...(linked ? { member: target.member, orderID: target.id } : {}),
   })
   const rows = data?.map((r) => r.data) || []
   const columns: [string, (x: Row) => React.ReactNode][] =
@@ -335,9 +404,32 @@ export function MarketingBook({ view: initialView, templateID }: { view: View; t
       : view === 'coupons'
         ? [
             ['优惠券', (x) => x.title],
-            ['会员', (x) => x.email],
+            [
+              '会员',
+              (x) =>
+                x.member_no && can('members') ? (
+                  <button
+                    className="itemName"
+                    onClick={() => visit('members', { member: x.member_no, email: x.email })}
+                  >
+                    {x.email}
+                  </button>
+                ) : (
+                  x.email
+                ),
+            ],
             ['有效期', (x) => at(x.expires)],
-            ['关联订单', (x) => x.reference || '—'],
+            [
+              '关联订单',
+              (x) =>
+                x.order_id && can('orders') ? (
+                  <button className="itemName" onClick={() => visit('orders', { id: x.order_id })}>
+                    {x.reference}
+                  </button>
+                ) : (
+                  x.reference || '—'
+                ),
+            ],
           ]
         : view === 'commissions'
           ? [
@@ -389,6 +481,22 @@ export function MarketingBook({ view: initialView, templateID }: { view: View; t
         ) : null
       }
     >
+      {linked && (
+        <div className="actions">
+          限定{' '}
+          {target.member
+            ? '用户 #' + target.member + ' · ' + target.email
+            : '订单 ' + (target.orderNo || target.id)}
+          <button
+            onClick={() => {
+              limit(false)
+              change(initial())
+            }}
+          >
+            全部记录
+          </button>
+        </div>
+      )}
       <Filters
         key={view}
         placeholder={searches[view]}
@@ -608,14 +716,16 @@ export function CampaignForm({
               </div>
             ))}
             <p>结算选择合规组合中总价最低的一项。互斥优惠不会同时计入，金额相同时优先保留优惠券。</p>
-            <button
-              className="primary full"
-              type="button"
-              disabled={busy}
-              onClick={() => save(preview.price)}
-            >
-              确认保存活动
-            </button>
+            <EditorBar busy={busy}>
+              <button
+                className="primary full"
+                type="button"
+                disabled={busy}
+                onClick={() => save(preview.price)}
+              >
+                确认保存活动
+              </button>
+            </EditorBar>
           </div>
         )}
         {item && (
@@ -648,15 +758,121 @@ type Payout = {
   reviewer: string
   reason: string
   suffix: string
+  payment: string
+  revision: number
+  payments: { stage: string; operator: string; receipt: string; note: string; recorded: number }[]
   decision_at: number
   total: number
 }
+const stages: Record<string, string> = {
+  waiting: '待打款',
+  processing: '付款处理中',
+  verify: '付款待核实',
+  paid: '已打款',
+}
 const results: Record<string, string> = { requested: '待审核', approved: '审核通过', declined: '已退回' }
+function PaymentProgress({
+  item,
+  busy,
+  action,
+  choose,
+  record,
+}: {
+  item: Payout
+  busy: boolean
+  action: string
+  choose: (v: string) => void
+  record: (stage: string, receipt: string, note: string) => void
+}) {
+  const next: Record<string, string[]> = {
+    waiting: ['processing'],
+    processing: ['paid', 'verify'],
+    verify: ['paid', 'waiting'],
+    paid: [],
+  }
+  const labels: Record<string, string> = {
+    processing: '登记开始处理',
+    paid: '录入已付款凭证',
+    verify: '失败或结果不明',
+    waiting: '核实未付款，转待打款',
+  }
+  return (
+    <section className="stack">
+      <Line label="付款进度">
+        <strong>{stages[item.payment]}</strong>
+      </Line>
+      {item.revision === 0 && <p role="alert">历史申请缺少付款记录，请核实原转账结果，避免重复打款。</p>}
+      {item.payment !== 'paid' && <small>仅登记线下付款结果。不会发起转账，也不会再次扣除佣金。</small>}
+      {!action ? (
+        <div className="actions">
+          {next[item.payment]?.map((k) => (
+            <button key={k} disabled={busy} onClick={() => choose(k)}>
+              {labels[k]}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault()
+            const f = new FormData(e.currentTarget)
+            record(action, field(f, 'receipt'), field(f, 'note'))
+          }}
+        >
+          <strong>
+            {labels[action]} · {money(item.amount)}
+          </strong>
+          {action === 'paid' && (
+            <label>
+              付款凭证号
+              <input
+                name="receipt"
+                required
+                maxLength={128}
+                pattern="\S+"
+                placeholder="银行或支付渠道的唯一流水号"
+              />
+            </label>
+          )}
+          <label>
+            {action === 'processing' ? '备注（可选）' : '核实说明'}
+            <textarea required={action !== 'processing'} name="note" maxLength={150} />
+          </label>
+          <div className="actions">
+            <button disabled={busy} className="primary">
+              确认登记
+            </button>
+            <button disabled={busy} type="button" onClick={() => choose('')}>
+              返回
+            </button>
+          </div>
+        </form>
+      )}
+      {item.payments.map((p, i) => (
+        <div className="memberEntry" key={i}>
+          <span>
+            {stages[p.stage]} · {p.operator}
+            <small>{at(p.recorded)}</small>
+          </span>
+          <div>
+            {p.receipt && <strong>凭证号 {p.receipt}</strong>}
+            {p.note && <p>{p.note}</p>}
+          </div>
+        </div>
+      ))}
+    </section>
+  )
+}
 export function Approvals() {
   const { api, reload, notify } = useApp()
   const { target, visit } = useSpace()
-  const [filter, change] = useState({ ...initial(target.email), state: target.filter || '' })
-  const { message, data } = useQuery<Payout[]>('/v1/admin/withdrawals/search', filter)
+  const [filter, change] = usePageState('filter', {
+    ...initial(target.id),
+    state: target.filter || '',
+  })
+  const [owner, restrict] = usePageState('owner', target.email || '')
+  const { message, data } = useQuery<Payout[]>('/v1/admin/withdrawals/search', { ...filter, owner })
   const [item, show] = useState<Payout & { destination?: string }>()
   const [action, choose] = useState('')
   const { busy, run, submit } = useTask()
@@ -675,9 +891,22 @@ export function Approvals() {
     })
   return (
     <Card title="提现审核" extra={<small>待审核优先 · 先申请先处理</small>}>
+      {owner && (
+        <div className="actions">
+          限定 {owner}
+          <button
+            onClick={() => {
+              restrict('')
+              change(initial())
+            }}
+          >
+            查看全部提现
+          </button>
+        </div>
+      )}
       <Filters
         filter={filter}
-        options={results}
+        options={{ ...results, ...stages }}
         withdraw
         change={change}
         placeholder="会员邮箱或提现编号"
@@ -703,7 +932,22 @@ export function Approvals() {
                   ),
                 ],
                 ['申请时间', (v) => stamp(v.created)],
-                ['状态', (v) => results[v.state]],
+                ['审核状态', (v) => results[v.state]],
+                [
+                  '付款进度',
+                  (v) =>
+                    v.payment ? (
+                      <strong
+                        className={
+                          v.payment === 'paid' ? 'success' : v.payment === 'verify' ? 'warning' : ''
+                        }
+                      >
+                        {stages[v.payment]}
+                      </strong>
+                    ) : (
+                      '—'
+                    ),
+                ],
                 ['处理人', (v) => v.reviewer || '—'],
                 [
                   '操作',
@@ -726,12 +970,29 @@ export function Approvals() {
           <div className="stack">
             <div className="drawerLead">
               <strong>{item.email}</strong>
-              <small>{item.id}</small>
+              <CopyValue label="提现编号" value={item.id} />
             </div>
             <Line label="申请金额">{money(item.amount)}</Line>
             <Line label="申请时间">{stamp(item.created)}</Line>
             <Line label="收款账号">{item.destination || '••••' + item.suffix}</Line>
-            <button onClick={() => visit('ledger', { id: item.id })}>查看佣金流水</button>
+            {item.payment === 'processing' && !item.destination && (
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    const result = await api.request<{ destination: string }>(
+                      '/v1/admin/withdrawals/' + encodeURIComponent(item.id),
+                    )
+                    show({ ...item, destination: result.destination })
+                  })
+                }
+              >
+                经办人查看收款账号
+              </button>
+            )}
+            <button onClick={() => visit('ledger', { id: item.id, filter: 'withdrawal' })}>
+              查看佣金流水
+            </button>
             {item.state === 'requested' ? (
               <>
                 <p className="impact">通过仅登记审核结果，款项仍需单独支付。退回时，佣金会原路返还。</p>
@@ -794,6 +1055,35 @@ export function Approvals() {
                 <Line label="处理人">{item.reviewer || '历史记录'}</Line>
                 {!!item.decision_at && <Line label="处理时间">{stamp(item.decision_at)}</Line>}
                 <p>{item.reason}</p>
+                {item.payment && (
+                  <PaymentProgress
+                    key={item.id}
+                    item={item}
+                    busy={busy}
+                    choose={choose}
+                    action={action}
+                    record={(stage, receipt, note) =>
+                      run(async () => {
+                        try {
+                          await api.request(
+                            '/v1/admin/withdrawals/' + encodeURIComponent(item.id) + '/payment',
+                            { stage, receipt, note, revision: item.revision, amount: item.amount },
+                          )
+                          notify('付款进度已登记')
+                          clear()
+                        } catch (e) {
+                          if (e instanceof Fault && e.code === 'conflict') {
+                            clear()
+                            throw new Error('付款进度已变化或已使用该凭证，请核实记录。')
+                          }
+                          throw e
+                        } finally {
+                          reload()
+                        }
+                      })
+                    }
+                  />
+                )}
               </>
             )}
           </div>

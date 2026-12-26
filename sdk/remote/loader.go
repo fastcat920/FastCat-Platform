@@ -30,6 +30,7 @@ func (t Target) Valid() bool {
 }
 
 type Update struct {
+	Prompt       *PromptPolicy  `json:"prompt,omitempty"`
 	Installation string         `json:"installation,omitempty"` // Computed only in the native engine.
 	Desktop      *DesktopPolicy `json:"desktop,omitempty"`
 	Proof        *DesktopProof  `json:"proof,omitempty"`
@@ -63,7 +64,7 @@ func (d Document) Check(t Target, device string) *Update {
 			}
 		}
 		if use.Arch != "" {
-			u := &Update{Version: v.Version, Build: v.Build, Required: t.Build < v.RequiredBelow, Notes: v.Notes, Artifact: use, Desktop: v.Desktop}
+			u := &Update{Version: v.Version, Build: v.Build, Required: t.Build < v.RequiredBelow, Notes: v.Notes, Artifact: use, Desktop: v.Desktop, Prompt: v.Prompt}
 			if p, ok := v.Proofs[use.Arch]; ok {
 				u.Proof = &p
 			}

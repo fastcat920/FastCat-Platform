@@ -9,6 +9,8 @@ on:
       - 'api/**'
       - 'sdk/client/**'
       - 'internal/install/**'
+      - 'internal/racing/**'
+      - 'internal/maintenance/**'
       - 'internal/release/**'
       - 'go.*'
       - 'deploy/node-*'
@@ -36,7 +38,9 @@ jobs:
       - name: Check and build
         run: |
           set -euo pipefail
-          go test ./internal/install ./internal/release ./network/...
+          go test ./internal/install ./internal/release ./internal/racing ./internal/maintenance ./network/...
+          bash tools/test-node-ports.sh
+          bash tools/test-node-package.sh
           for arch in amd64 arm64; do
             mkdir -p build/linux-$arch
             CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags="-s -w" -o build/linux-$arch/ ./cmd/agent ./cmd/fastcat

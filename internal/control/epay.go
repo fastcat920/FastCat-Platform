@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -60,6 +61,7 @@ func (s *Server) epayRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/admin/reconcile/channels", s.wrap(func(q *request) (any, error) {
 		return projection(q, s.DB, "SELECT channel,display_name AS name FROM "+currentEPay+" ORDER BY priority,position")
 	}, "admin"))
+	m.HandleFunc("GET /v1/admin/epay/{channel}/health", s.wrap(s.epayHealth, "admin"))
 	m.HandleFunc("GET /v1/admin/epay", s.wrap(func(q *request) (any, error) {
 		rows, err := s.DB.Query(q, "SELECT "+epayColumns+" FROM "+currentEPay+" ORDER BY priority,position")
 		if err != nil {
@@ -289,6 +291,27 @@ func (s *Server) startEPay(q *request) (any, error) {
 	return o, err
 }
 
+// One diagnostic per known configuration, without storing raw callbacks or secrets.
+func (s *Server) observePaymentFailure(q *request, rev int64, reason string) {
+	ctx, cancel := context.WithTimeout(q, 250*time.Millisecond)
+	defer cancel()
+	_, _ = s.DB.Exec(ctx, `INSERT INTO epay_last_failure(revision,occurred,reason) VALUES($1,$2,$3)
+ ON CONFLICT(revision) DO UPDATE SET occurred=excluded.occurred,reason=excluded.reason
+ WHERE epay_last_failure.occurred < excluded.occurred`, rev, time.Now().Unix(), reason)
+}
+func (s *Server) epayHealth(q *request) (any, error) {
+	channel := q.r.PathValue("channel")
+	a, err := s.readEPay(s.DB.QueryRow(q, "SELECT "+epayColumns+" FROM "+currentEPay+" WHERE channel=$1", channel))
+	if err != nil {
+		return nil, err
+	}
+	return s.inspectRow(q, `SELECT $2::bigint revision,$3::boolean valid, count(*) FILTER(WHERE o.status='pending' AND o.expires>$4) pending,
+  max(o.paid) FILTER(WHERE o.status='paid' AND left(o.payment_ref,9)<>'internal-') last_paid,
+  (SELECT jsonb_build_object('reason',f.reason,'time',f.occurred,'revision',f.revision)
+   FROM epay_last_failure f JOIN epay_settings c USING(revision) WHERE c.channel=$1 ORDER BY f.occurred DESC LIMIT 1) failure
+  FROM epay_settings cfg LEFT JOIN epay_orders ep ON ep.revision=cfg.revision LEFT JOIN orders o ON o.id=ep.order_id WHERE cfg.channel=$1`, channel, a.Revision, a.Validate(), time.Now().Unix())
+}
+
 func (s *Server) epayCallback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -326,7 +349,12 @@ func (s *Server) processEPay(r *http.Request, v url.Values) bool {
 	}
 	amount, ok := a.Verify(v)
 	if !ok {
+		s.observePaymentFailure(q, rev, "回调参数或签名未通过校验")
 		return false
 	}
-	return s.recordPayment(q, api.Payment{Order: order, Amount: amount, Reference: v.Get("trade_no"), Currency: "CNY"}, true) == nil
+	if s.recordPayment(q, api.Payment{Order: order, Amount: amount, Reference: v.Get("trade_no"), Currency: "CNY"}, true) != nil {
+		s.observePaymentFailure(q, rev, "入账失败，请核对金额、订单状态和流水号")
+		return false
+	}
+	return true
 }

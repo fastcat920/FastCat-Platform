@@ -1,4 +1,8 @@
-import { RowActions, ListFilter } from './list-tools'
+import { EditorBar } from './ui'
+import { useSpace } from './workspace'
+import { FieldFilter, matches, type Condition, type Fields } from './field-filter'
+import { AdminTable } from './admin-table'
+import { usePageState } from './page-state'
 import { useState } from 'react'
 import { Card, Modal, Empty, useApp, useLoad, useTask, field, cycle } from './ui'
 import { Breakdown } from './commerce'
@@ -38,7 +42,14 @@ export function Permissions() {
   const { data, message } = useLoad<AccessData>('/v1/admin/access-groups')
   const plans = useLoad<CatalogItem[]>('/v1/admin/catalog')
   const [edit, pick] = useState<Group>()
-  const [term, filter] = useState('')
+  const { visit, can } = useSpace()
+  const [criteria, filter] = usePageState<Condition[]>('filters', [])
+  const fields: Fields = {
+    name: ['权限组', 'text'],
+    plans: ['关联套餐', 'text'],
+    lines: ['节点', 'text'],
+    users: ['指定用户数', 'number'],
+  }
   const [remove, setRemove] = useState(false)
   function open(g: Group, del = false) {
     pick(g)
@@ -52,11 +63,30 @@ export function Permissions() {
       .map((x) => x.name)
       .join('、')
   const shown = data.groups.filter((g) =>
-    [g.name, names(g, 'plans'), names(g, 'lines')]
-      .join(' ')
-      .toLowerCase()
-      .includes(term.toLowerCase().trim()),
+    matches(criteria, {
+      name: g.name,
+      plans: names(g, 'plans'),
+      lines: names(g, 'lines'),
+      users: g.users || 0,
+    }),
   )
+  const links = (g: Group, k: keyof typeof items) =>
+    g[k].length ? (
+      <div className="actions">
+        {g[k].map((id) => {
+          const name = items[k].find((v) => v.id === id)?.name || id
+          return can(k) ? (
+            <button key={id} className="itemName" onClick={() => visit(k, { id })}>
+              {name}
+            </button>
+          ) : (
+            <span key={id}>{name}</span>
+          )
+        })}
+      </div>
+    ) : (
+      '未关联'
+    )
   return (
     <Card
       title="权限组管理"
@@ -73,39 +103,49 @@ export function Permissions() {
         <small>
           在套餐和节点的编辑界面选择权限组。同组套餐共享该组节点，解除所有关联后可删除权限组。
         </small>
-        <ListFilter>
-          <input
-            type="search"
-            placeholder="搜索权限组、套餐或节点"
-            onChange={(e) => filter(e.target.value)}
+        <FieldFilter fields={fields} initial={criteria} apply={filter} />
+        {!shown.length ? (
+          <Empty>暂无匹配的权限组</Empty>
+        ) : (
+          <AdminTable
+            label="权限组列表"
+            items={shown}
+            rowKey={(g) => g.id}
+            columns={[
+              ['权限组', (g) => <strong>{g.name}</strong>],
+              ['关联套餐', (g) => links(g, 'plans')],
+              ['授权节点', (g) => links(g, 'lines')],
+              [
+                '指定用户',
+                (g) =>
+                  g.users && can('members') ? (
+                    <button
+                      className="itemName"
+                      onClick={() => visit('members', { id: g.id, filter: 'access' })}
+                    >
+                      {g.users} 人
+                    </button>
+                  ) : (
+                    '0 人'
+                  ),
+              ],
+              [
+                '操作',
+                (g) => (
+                  <>
+                    <button onClick={() => open(g)}>编辑</button>
+                    <button
+                      disabled={!!(g.plans.length + g.lines.length + (g.users || 0))}
+                      onClick={() => open(g, true)}
+                    >
+                      删除
+                    </button>
+                  </>
+                ),
+              ],
+            ]}
           />
-        </ListFilter>
-        {!shown.length && <Empty>暂无匹配的权限组</Empty>}
-        {shown.map((g) => (
-          <section className="stack" key={g.id}>
-            <div className="actions">
-              <strong>{g.name}</strong>
-              <small>单独授权 {g.users || 0} 人</small>
-              <RowActions>
-                {' '}
-                <button onClick={() => open(g)}>编辑</button>
-                <button
-                  disabled={!!(g.plans.length + g.lines.length + (g.users || 0))}
-                  onClick={() => open(g, true)}
-                >
-                  删除
-                </button>
-              </RowActions>{' '}
-            </div>
-            <div>
-              订阅套餐（{g.plans.length}）　{names(g, 'plans') || '未关联'}
-            </div>
-            <div>
-              授权节点（{g.lines.length}）　{names(g, 'lines') || '未关联'}
-            </div>
-            <hr />
-          </section>
-        ))}
+        )}
       </div>
       {edit && (
         <Modal
@@ -137,9 +177,11 @@ export function Permissions() {
                 </label>
               </>
             )}
-            <button className="primary" disabled={busy}>
-              {remove ? '确认删除' : '保存'}
-            </button>
+            <EditorBar busy={busy}>
+              <button className="primary" disabled={busy}>
+                {remove ? '确认删除' : '保存'}
+              </button>
+            </EditorBar>
           </form>
         </Modal>
       )}
@@ -202,9 +244,11 @@ export function AddUser({ done }: { done: () => Promise<void> }) {
               到期时间
               <input required type="datetime-local" name="expires" />
             </label>
-            <button disabled={busy} className="primary">
-              创建用户
-            </button>
+            <EditorBar busy={busy}>
+              <button disabled={busy} className="primary">
+                创建用户
+              </button>
+            </EditorBar>
           </form>
         </Modal>
       )}
@@ -247,12 +291,17 @@ export function AssignOrder({ done, initial }: { done: () => void; initial?: str
   const { api, notify } = useApp()
   const { busy, submit, run } = useTask()
   const plans = useLoad<CatalogItem[]>('/v1/admin/catalog')
-  const [visible, open] = useState(false)
-  const [plan, select] = useState('')
+  const {
+    target: { trial },
+  } = useSpace()
+  const [visible, open] = useState(!!trial)
+  const [plan, select] = useState(trial?.plan || '')
+  const [carried, carry] = useState(!!trial)
   const [preview, set] = useState<{ cart: Cart; email: string; quote: Quote; key: string }>()
   const path = '/v1/admin/orders/assign'
   function close() {
     open(false)
+    carry(false)
     select('')
     set(undefined)
   }
@@ -266,11 +315,16 @@ export function AssignOrder({ done, initial }: { done: () => void; initial?: str
           <form
             className="stack"
             hidden={!!preview}
+            onChange={() => carry(false)}
             style={preview ? { display: 'none' } : undefined}
             onSubmit={submit(async (f) => {
               const email = field(f, 'email'),
                 months = Number(f.get('months'))
-              const cart = { plan, months, action: months ? 'purchase' : 'reset' }
+              const coupon =
+                carried && email === initial && plan === trial?.plan && months === trial.months
+                  ? trial.coupon || ''
+                  : ''
+              const cart = { plan, months, action: months ? 'purchase' : 'reset', coupon }
               const quote = await api.request<Quote>(path, { email, cart })
               set({ email, cart, quote, key: crypto.randomUUID() })
             })}
@@ -294,7 +348,12 @@ export function AssignOrder({ done, initial }: { done: () => void; initial?: str
             </label>
             <label>
               购买周期
-              <select required key={plan} name="months">
+              <select
+                required
+                key={plan + String(!!plans.data)}
+                defaultValue={plan === trial?.plan ? trial.months : undefined}
+                name="months"
+              >
                 <option value="">请选择</option>
                 {plans.data
                   ?.find((p) => p.plan === plan)
@@ -305,6 +364,17 @@ export function AssignOrder({ done, initial }: { done: () => void; initial?: str
                   ))}
               </select>
             </label>
+            {trial && (
+              <small>
+                优惠券 ·{' '}
+                {carried && trial.coupon
+                  ? trial.coupon === '-'
+                    ? '不使用优惠券'
+                    : trial.title || '已指定'
+                  : '自动选择'}
+                。修改条件后自动重新选券，核对时以实时价格为准。
+              </small>
+            )}
             <button className="primary" disabled={busy}>
               核对金额
             </button>
@@ -384,7 +454,9 @@ export function SortRecords({
             <small>
               {kind === 'front-pools'
                 ? '拖动或使用上下按钮调整显示顺序。组内成员顺序和节点调度保持不变。'
-                : '拖动调整顺序，保存后同步到客户端。'}
+                : kind === 'lines'
+                  ? '调整默认顺序和未分组节点。分组内的顺序请在「编辑分组」中调整。'
+                  : '拖动调整顺序，保存后同步到客户端。'}
             </small>
             {draft.after.map((id, i) => (
               <div
@@ -431,16 +503,22 @@ export function SortRecords({
 }
 export function BatchMembers({
   more,
-  users,
+  allMatches,
+  users: loaded,
   done,
 }: {
   more: boolean
+  allMatches: () => Promise<import('./contracts').MemberInfo[]>
   users: import('./contracts').MemberInfo[]
   done: () => Promise<void>
 }) {
   const { api, notify } = useApp()
-  const { busy, submit } = useTask()
+  const { busy, submit, run } = useTask()
   const [visible, open] = useState(false)
+  const [snapshot, capture] = useState<typeof loaded>()
+  const [start, move] = useState(0)
+  const [processed, mark] = useState<string[]>([])
+  const users = snapshot ?? loaded
   const manager = api.staff?.role === 'manager'
 
   const [action, change] = useState('suspend')
@@ -461,14 +539,23 @@ export function BatchMembers({
     excluded.set(reason, (excluded.get(reason) || 0) + 1)
     return false
   })
-  const chosen = eligible.filter((u) => ids.includes(u.id))
+  const remaining = eligible.filter((u) => !processed.includes(u.id))
+  const block = remaining.slice(start, start + 100)
+  const chosen = block.filter((u) => ids.includes(u.id))
+  const resetScope = (rows?: typeof loaded) => {
+    capture(rows)
+    select([])
+    move(0)
+  }
   return (
     <>
       <button
         onClick={() => {
-          select([])
+          resetScope()
+          mark([])
           open(true)
         }}
+        disabled={!loaded.length}
       >
         批量操作
       </button>
@@ -486,18 +573,30 @@ export function BatchMembers({
                 group: action === 'group' && f.get('group') !== ':default' ? String(f.get('group')) : '',
                 members: chosen.map(({ id, revision }) => ({ id, revision })),
               })
-              open(false)
-              notify(action === 'mail' ? '邮件已加入发送队列' : '操作已完成')
+              const handled = chosen.map((u) => u.id)
+              if (remaining.length > 100 || processed.length) {
+                capture(users)
+                mark([...processed, ...handled])
+                select([])
+                move(0)
+              } else open(false)
+              notify(
+                (action === 'mail' ? '邮件已加入发送队列' : '操作已完成') +
+                  ' · ' +
+                  handled.length +
+                  ' 人',
+              )
               await done()
             })}
           >
             <select
               aria-label="批量操作类型"
-              disabled={busy}
+              disabled={busy || !!processed.length}
               value={action}
               onChange={(e) => {
                 change(e.target.value)
                 select([])
+                move(0)
               }}
             >
               <option value="suspend">批量停用</option>
@@ -522,33 +621,78 @@ export function BatchMembers({
             )}
             <div aria-live="polite">
               <div>
-                {more ? '当前已加载' : '筛选结果'} {users.length} 人 · 可操作 {eligible.length} 人 ·
-                已排除 {users.length - eligible.length} 人 · 已选 {chosen.length} 人
+                {snapshot ? '已固定范围' : more ? '当前已加载' : '筛选结果'} {users.length} 人 · 可操作{' '}
+                {eligible.length} 人 · 已排除 {users.length - eligible.length} 人 · 已选 {chosen.length}{' '}
+                人
               </div>
               {excluded.size > 0 && (
                 <small>
                   排除原因：{Array.from(excluded, ([label, n]) => label + ' ' + n + ' 人').join('、')}
                 </small>
               )}
-              {more && (
-                <p className="caption">仅处理已加载的用户。可返回列表加载更多，或缩小筛选范围。</p>
+              {more && !processed.length && (
+                <div className="actions">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      snapshot ? resetScope() : run(async () => resetScope(await allMatches()))
+                    }
+                  >
+                    {snapshot ? '仅用已加载用户' : '载入全部筛选结果'}
+                  </button>
+                  <small>切换范围会清空勾选，提交仅处理本批已选用户。</small>
+                </div>
               )}
-              {eligible.length > 100 && <p className="caption">每次最多选择 100 人，请分批处理。</p>}
+              {(remaining.length > 100 || processed.length > 0) && (
+                <div className="recordStep">
+                  <button
+                    type="button"
+                    disabled={busy || start === 0}
+                    onClick={() => {
+                      select([])
+                      move(start - 100)
+                    }}
+                  >
+                    上一批
+                  </button>
+                  <span>
+                    已提交 {processed.length} 人 · 剩余 {remaining.length} 人
+                    {block.length === 1
+                      ? ' · 当前第 ' + (start + 1) + ' 人'
+                      : block.length > 0 && ' · 当前 ' + (start + 1) + '–' + (start + block.length)}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy || start + 100 >= remaining.length}
+                    onClick={() => {
+                      select([])
+                      move(start + 100)
+                    }}
+                  >
+                    下一批
+                  </button>
+                </div>
+              )}
+              {remaining.length > 100 && (
+                <small>分批操作，每批最多 100 人。切换批次清空勾选，未选用户不会自动处理。</small>
+              )}
             </div>
             <div className="actions">
               <button
                 type="button"
-                disabled={busy || !eligible.length || eligible.length > 100}
-                onClick={() => select(eligible.map((u) => u.id))}
+                disabled={busy || !block.length}
+                title="仅选中本批的可操作用户"
+                onClick={() => select(block.map((u) => u.id))}
               >
-                全选
+                {remaining.length > 100 ? '全选本批' : '全选'}
               </button>
               <button type="button" disabled={busy || !chosen.length} onClick={() => select([])}>
                 清空
               </button>
             </div>
             <div className="checkList lineChecks">
-              {eligible.map((u) => (
+              {block.map((u) => (
                 <label key={u.id}>
                   <input
                     type="checkbox"
@@ -595,7 +739,7 @@ export function BatchMembers({
   )
 }
 
-function GroupOptions() {
+export function GroupOptions() {
   const groups = useLoad<AccessData>('/v1/admin/access-groups')
   return (
     <>

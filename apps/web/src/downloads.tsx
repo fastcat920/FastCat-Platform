@@ -12,7 +12,7 @@ import {
 import { bytes, useLoad } from './ui'
 import type { WebDownload, WebArtifact } from './contracts'
 
-const platforms = [
+export const platforms = [
   {
     id: 'android',
     label: 'Android',
@@ -56,7 +56,7 @@ const platforms = [
       '在运行 tvOS 17 或更新版本的 Apple TV 上，从 App Store 安装。打开应用，登录后选择线路并允许 VPN 配置。',
   },
 ]
-const detect = () => {
+export const detect = () => {
   const agent = navigator.userAgent
   if (/android/i.test(agent)) return 'android'
   if (/ipad|ipod|iphone/i.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1))
@@ -64,63 +64,73 @@ const detect = () => {
   if (/mac/i.test(agent)) return 'macos'
   if (/windows/i.test(agent)) return 'windows'
   if (/linux/i.test(agent)) return 'linux'
-  return 'android'
+  return ''
 }
 function packageLabel(p: WebArtifact) {
   if (p.format === 'appstore') return 'App Store'
   return (p.arch === 'universal' ? '通用版' : p.arch.toUpperCase()) + ' · ' + p.format.toUpperCase()
 }
+export function useDownloads() {
+  return useLoad<WebDownload[]>('/v1/public/downloads', 60000)
+}
 export function Downloads() {
-  const { data: releases = [], message } = useLoad<WebDownload[]>('/v1/public/downloads', 60000)
+  return <DownloadList result={useDownloads()} />
+}
+export function DownloadList({ result }: { result: ReturnType<typeof useDownloads> }) {
+  const { data: releases = [], message, loading } = result
   const [current, choose] = useState(detect)
-  const platform = platforms.find((p) => p.id === current) || platforms[0]
+  const platform = platforms.find((p) => p.id === current)
   const visible = releases.filter(
-    (v) => v.platform === platform.id || (platform.id === 'macos' && v.platform === 'macos-store'),
+    (v) => v.platform === platform?.id || (platform?.id === 'macos' && v.platform === 'macos-store'),
   )
   return (
     <div className="client-files">
       <div role="group" aria-label="设备平台" className="platforms">
         {platforms.map(({ id, label, icon: Icon }) => (
-          <button key={id} aria-pressed={platform.id === id} onClick={() => choose(id)}>
+          <button key={id} aria-pressed={platform?.id === id} onClick={() => choose(id)}>
             <Icon />
             {label}
           </button>
         ))}
       </div>
-      <div className="setup-guide" aria-live="polite">
-        <div>
-          <h3>{platform.label} 安装指南</h3>
-          <p>{platform.instruction}</p>
+      {!platform ? (
+        <p>请选择设备平台，查看安装指南。</p>
+      ) : (
+        <div className="setup-guide" aria-live="polite">
+          <div>
+            <h3>{platform.label} 安装指南</h3>
+            <p>{platform.instruction}</p>
+          </div>
+          <div>
+            {message ||
+              (visible.length === 0 ? (
+                <p>{loading ? '正在获取版本…' : '此平台暂无公开下载'}</p>
+              ) : (
+                visible.map((v) => (
+                  <div className="release" key={v.platform}>
+                    <strong>
+                      {v.version} <small>构建 {v.build}</small>
+                    </strong>
+                    {v.artifacts.map((a) => (
+                      <div key={a.arch}>
+                        <a href={a.url} target="_blank" rel="noopener noreferrer">
+                          {a.size ? <Download /> : <ArrowUpRight />}
+                          {packageLabel(a)} {a.size ? ' · ' + bytes(a.size) : ''}
+                        </a>
+                        {a.sha256 && (
+                          <details>
+                            <summary>查看 SHA-256</summary>
+                            <code>{a.sha256}</code>
+                          </details>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ))
+              ))}
+          </div>
         </div>
-        <div>
-          {message ||
-            (visible.length === 0 ? (
-              <p>此平台暂无公开下载</p>
-            ) : (
-              visible.map((v) => (
-                <div className="release" key={v.platform}>
-                  <strong>
-                    {v.version} <small>构建 {v.build}</small>
-                  </strong>
-                  {v.artifacts.map((a) => (
-                    <div key={a.arch}>
-                      <a href={a.url} target="_blank" rel="noopener noreferrer">
-                        {a.size ? <Download /> : <ArrowUpRight />}
-                        {packageLabel(a)} {a.size ? ' · ' + bytes(a.size) : ''}
-                      </a>
-                      {a.sha256 && (
-                        <details>
-                          <summary>查看 SHA-256</summary>
-                          <code>{a.sha256}</code>
-                        </details>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              ))
-            ))}
-        </div>
-      </div>
+      )}
     </div>
   )
 }

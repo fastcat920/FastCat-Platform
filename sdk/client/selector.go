@@ -6,7 +6,7 @@ import (
 	"errors"
 	"net"
 	"sort"
-	"sync"
+
 	"time"
 
 	"fastcat.local/platform/api"
@@ -66,46 +66,30 @@ func classify(e error) string {
 // Selected latency excludes the control API. Never treats a UDP write alone
 // as connectivity and never interprets a failed connection as a region.
 func (c Client) Choose(ctx context.Context, candidates []api.Line, roots *x509.CertPool, target string, timeout time.Duration) (*Selection, error) {
-	return c.choose(ctx, candidates, roots, target, timeout, false)
+	return c.choose(ctx, candidates, roots, target, timeout, false, 6)
 }
 
 // Full diagnostics wait for every candidate. During repair one authorized
 // path suffices. Cancel remaining work and close late successful handshakes.
-func (c Client) choose(ctx context.Context, candidates []api.Line, roots *x509.CertPool, target string, timeout time.Duration, first bool) (*Selection, error) {
+func (c Client) choose(ctx context.Context, candidates []api.Line, roots *x509.CertPool, target string, timeout time.Duration, first bool, initial int) (*Selection, error) {
 	attempts, stop := context.WithCancel(ctx)
 	defer stop()
 	if timeout <= 0 {
 		timeout = 6 * time.Second
 	}
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, 6)
+	// Launch a small first wave for normal connections. A slow wave
+	// expands after 350ms. Diagnostics still visit every candidate.
 	type outcome struct {
 		conn   *Selection
 		report Result
 	}
 	out := make([]outcome, len(candidates))
-	for i, l := range candidates {
-		wg.Go(func() {
-			select {
-			case slots <- struct{}{}:
-			case <-attempts.Done():
-				out[i].report = Result{Line: l.ID, Status: "cancelled", Stage: "grant"}
-				return
-			}
-			defer func() { <-slots }()
-			if attempts.Err() != nil {
-				out[i].report = Result{Line: l.ID, Status: "cancelled", Stage: "grant"}
-				return
-			}
-			deadline, cancel := context.WithTimeout(attempts, timeout)
-			defer cancel()
-			out[i].conn, out[i].report = c.probe(deadline, l, roots, target)
-			if first && out[i].conn != nil && out[i].conn.Conn.Context().Err() == nil {
-				stop()
-			}
-		})
-	}
-	wg.Wait()
+	schedule(attempts, len(candidates), initial, first, func(call context.Context, i int) bool {
+		deadline, cancel := context.WithTimeout(call, timeout)
+		defer cancel()
+		out[i].conn, out[i].report = c.probe(deadline, candidates[i], roots, target)
+		return out[i].conn != nil && out[i].conn.Conn.Context().Err() == nil
+	})
 	sort.SliceStable(out, func(i, j int) bool {
 		if (out[i].conn != nil) != (out[j].conn != nil) {
 			return out[i].conn != nil
@@ -123,7 +107,9 @@ func (c Client) choose(ctx context.Context, candidates []api.Line, roots *x509.C
 				o.conn.Close()
 			}
 		}
-		s.Results = append(s.Results, o.report)
+		if o.report.Stage != "" {
+			s.Results = append(s.Results, o.report)
+		}
 	}
 	if ctx.Err() != nil {
 		s.Close()
@@ -249,4 +235,44 @@ func (c Client) openLine(ctx context.Context, l api.Line, roots *x509.CertPool, 
 func (c Client) probe(ctx context.Context, l api.Line, roots *x509.CertPool, destination string) (*Selection, Result) {
 	sel, r, _ := c.openLine(ctx, l, roots, destination)
 	return sel, r
+}
+
+// All workers finish before returning, including late successful dials.
+func schedule(ctx context.Context, total, initial int, first bool, probe func(context.Context, int) bool) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan bool, 6)
+	next, active := 0, 0
+	limit := initial
+	fill := func() {
+		for active < limit && next < total && ctx.Err() == nil {
+			i := next
+			next++
+			active++
+			go func() { results <- probe(ctx, i) }()
+		}
+	}
+	fill()
+	timer := time.NewTimer(350 * time.Millisecond)
+	defer timer.Stop()
+	won := false
+	for active > 0 {
+		select {
+		case ok := <-results:
+			active--
+			if first && ok {
+				won = true
+				cancel()
+			}
+			if !won {
+				if initial == 1 && active == 0 {
+					limit = 3
+				}
+				fill()
+			}
+		case <-timer.C:
+			limit = 6
+			fill()
+		}
+	}
 }

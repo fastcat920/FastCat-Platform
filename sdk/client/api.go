@@ -21,6 +21,7 @@ import (
 )
 
 type Client struct {
+	Origins  *Origins
 	Version  string
 	Build    int64
 	Platform string
@@ -102,7 +103,28 @@ func (c Client) NetworkIfChanged(ctx context.Context, previous string) (api.Netw
 	return n, n.Version != previous, nil
 }
 
+// AgentConfig accepts full responses from older panels and reuses only
+// the live service's last applied deployment on a matching 304.
+func (c Client) AgentConfig(ctx context.Context, cached api.Deployment) (api.Deployment, error) {
+	version := ""
+	if cached.Agent == c.Agent && c.Agent != "" && cached.Revision > 0 && len(cached.Spec) > 0 {
+		version = cached.ConfigVersion()
+	}
+	var d api.Deployment
+	err := c.do(ctx, "GET", "/v1/agent/config", nil, &d, version)
+	if errors.Is(err, notModified) {
+		return cached, nil
+	}
+	return d, err
+}
+
 func (c Client) do(ctx context.Context, method, path string, input, out any, version string) error {
+	if c.Origins != nil {
+		return c.withOrigins(ctx, method, path, input, out, version)
+	}
+	return c.single(ctx, method, path, input, out, version)
+}
+func (c Client) single(ctx context.Context, method, path string, input, out any, version string) error {
 	r, e := c.Request(ctx, method, path, input)
 	if e != nil {
 		return e
@@ -117,9 +139,15 @@ func (c Client) do(ctx context.Context, method, path string, input, out any, ver
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, e := transport.Do(r)
 	if e != nil {
+		if c.Origins != nil {
+			return originError{e}
+		}
 		return e
 	}
 	defer resp.Body.Close()
+	if c.Origins != nil && resp.StatusCode >= 502 && resp.StatusCode <= 504 {
+		return originError{fmt.Errorf("HTTP %d", resp.StatusCode)}
+	}
 	if resp.StatusCode == http.StatusNotModified && version != "" && resp.Header.Get("ETag") == r.Header.Get("If-None-Match") {
 		return notModified
 	}

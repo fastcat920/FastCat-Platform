@@ -30,6 +30,22 @@ function App() {
       }),
   )
   useEffect(() => {
+    if (!authenticated || !api.consoleMode) return
+    let next = 0
+    function active(e: Event) {
+      if (!e.isTrusted || document.hidden || Date.now() < next) return
+      // A logout gesture must not start a concurrent renewal of the same session.
+      if (e.target instanceof Element && e.target.closest('[data-sign-out]')) return
+      next = Date.now() + 15 * 60 * 1000
+      void api.renew().catch(() => {
+        next = Date.now() + 60000
+      })
+    }
+    const events = ['pointerdown', 'keydown', 'wheel']
+    events.forEach((k) => window.addEventListener(k, active, { passive: true }))
+    return () => events.forEach((k) => window.removeEventListener(k, active))
+  }, [api, authenticated])
+  useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => tell(undefined), 4600)
     return () => clearTimeout(timer)
@@ -68,7 +84,10 @@ function App() {
           return
         }
         if (path === '#/site' && entry.website && entry.website !== location.origin) {
-          location.replace(entry.website + '/#/site')
+          const guide = new URLSearchParams(query).get('guide') || ''
+          location.replace(
+            entry.website + '/#/site' + (/^[\w-]{1,64}$/.test(guide) ? '?guide=' + guide : ''),
+          )
           return
         }
         const signedIn =
@@ -153,7 +172,7 @@ function App() {
       {features ? (
         <AppScope.Provider value={{ api, features, revision, reload, signOut, notify }}>
           {publicPage ? (
-            <Website signedIn={authenticated} />
+            <Website signedIn={authenticated} guide={params.get('guide') || ''} />
           ) : authenticated ? (
             api.consoleMode ? (
               <Suspense fallback={<Empty>正在打开工作台…</Empty>}>

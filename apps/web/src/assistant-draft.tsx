@@ -14,6 +14,8 @@ export function AssistantDraft({ selected, thread, onDraft, current, close }: Pr
   const { busy, submit, run } = useTask()
   const { data, message } = useLoad<Choice[]>(selected ? null : aiBase + 'options')
   const [agent, set] = useState('')
+  const [elapsed, record] = useState(0)
+  const [failed, manual] = useState(false)
   const [answer, show] = useState<AIAnswer>()
   const [matches, found] = useState<KnowledgeMatch[]>()
   const [question, ask] = useState('')
@@ -39,12 +41,20 @@ export function AssistantDraft({ selected, thread, onDraft, current, close }: Pr
             if (!choice) return
             show(undefined)
             found(undefined)
-            const result = await api.request<AIAnswer>(aiBase + (thread ? 'draft' : 'debug'), {
-              agent: choice.id,
-              revision: choice.revision,
-              thread,
-              question: field(f, 'question'),
-            })
+            manual(false)
+            const start = performance.now()
+            const result = await api
+              .request<AIAnswer>(aiBase + (thread ? 'draft' : 'debug'), {
+                agent: choice.id,
+                revision: choice.revision,
+                thread,
+                question: field(f, 'question'),
+              })
+              .catch((err) => {
+                manual(true)
+                throw err
+              })
+              .finally(() => record(Math.round(performance.now() - start)))
             show(result)
           })}
         >
@@ -128,16 +138,31 @@ export function AssistantDraft({ selected, thread, onDraft, current, close }: Pr
           ) : (
             <Empty>没有找到相关知识</Empty>
           ))}
+        {failed && !busy && (
+          <div role="status" className="stack">
+            <strong>生成失败 · {elapsed} ms</strong>
+            <span>请人工核对并撰写回复，现有草稿已保留。</span>
+            {thread && (
+              <button type="button" onClick={close}>
+                返回会话
+              </button>
+            )}
+          </div>
+        )}
         {answer && (
           <>
             <div className="viewHeading">
               <strong>{thread ? '回复草稿' : '调试结果'}</strong>
               <small>
                 {answer.fallback ? '备用模型 · ' : ''}
-                {answer.model}
+                {answer.model} · {elapsed} ms
               </small>
             </div>
             <div className="aiResult aiPlain">{answer.text}</div>
+            <small>
+              {!answer.sources.length ? '未匹配到知识，请先核对事实。' : '请核对引用内容。'}
+              涉及退款、账号安全或权益变更时交由人工处理。
+            </small>
             {onDraft && (
               <button type="button" className="primary" onClick={() => insert(answer.text)}>
                 {current?.trim() ? '追加到草稿' : '填入草稿'}

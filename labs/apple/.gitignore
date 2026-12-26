@@ -1,0 +1,4 @@
+*.xcodeproj/
+*.plist
+*.entitlements
+endpoint.txt

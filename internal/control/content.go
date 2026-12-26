@@ -18,10 +18,12 @@ CREATE TABLE IF NOT EXISTS articles (
  revision bigint NOT NULL, updated bigint NOT NULL);
  CREATE TABLE IF NOT EXISTS article_edits (
  id text NOT NULL REFERENCES articles, revision bigint NOT NULL, data jsonb NOT NULL, actor text NOT NULL,
- PRIMARY KEY(id,revision));`
+ PRIMARY KEY(id,revision));
+ CREATE TABLE IF NOT EXISTS support_reply_usage(article_id text PRIMARY KEY REFERENCES articles,uses bigint NOT NULL CHECK(uses>=0));`
 
 func (s *Server) contentRoutes(m *http.ServeMux) {
 	s.announcementRoutes(m)
+	s.referenceRoutes(m)
 	m.HandleFunc("GET /v1/admin/support/reply-categories", s.wrap(s.replyCategories, "admin"))
 	m.HandleFunc("POST /v1/admin/support/reply-categories", s.wrap(s.replyCategories, "admin"))
 	m.HandleFunc("GET /v1/public/content", s.wrap(s.articles, "public"))
@@ -47,7 +49,7 @@ func (s *Server) replyCategories(q *request) (any, error) {
 		_, err := s.DB.Exec(q, "INSERT INTO support_reply_categories(name) VALUES($1) ON CONFLICT DO NOTHING", name)
 		return true, err
 	}
-	rows, err := s.DB.Query(q, "SELECT name FROM support_reply_categories ORDER BY name")
+	rows, err := s.DB.Query(q, "SELECT name FROM support_reply_categories UNION SELECT coalesce(nullif(category,''),'未分类') FROM articles WHERE kind='reply' AND (private_owner='' OR private_owner=$1) ORDER BY name", q.staff.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -99,8 +101,15 @@ func (s *Server) articles(q *request) (any, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[api.Article])
 }
 func (s *Server) editArticle(q *request) (any, error) {
-	var v api.Article
-	if q.decode(&v) != nil || !shortName.MatchString(v.ID) || v.Revision < 0 ||
+	var in struct {
+		api.Article
+		ConfirmReferences string `json:"confirm_references,omitempty"`
+	}
+	if q.decode(&in) != nil {
+		return nil, bad
+	}
+	v := in.Article
+	if !shortName.MatchString(v.ID) || v.Revision < 0 ||
 		(v.Kind != "notice" && v.Kind != "guide" && v.Kind != "reply") || len(v.Title) > 180 || len(v.Body) > 4800 || (v.Kind != "reply" && strings.TrimSpace(v.Title) == "") || strings.TrimSpace(v.Body) == "" {
 		return nil, bad
 	}
@@ -143,6 +152,37 @@ func (s *Server) editArticle(q *request) (any, error) {
 	v.Updated = time.Now().Unix()
 	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		var changed int64
+		if v.Kind == "guide" && v.Revision != 0 && (!v.Published || v.Audience == "app" || v.Starts > v.Updated) {
+			var live bool
+			err := tx.QueryRow(q, "SELECT ("+publicGuide+") FROM articles WHERE id=$1 FOR UPDATE", v.ID).Scan(&live)
+			if err == pgx.ErrNoRows {
+				return conflict
+			}
+			if err != nil {
+				return err
+			}
+			if live {
+				impact, err := guideImpact(q, tx, v.ID)
+				if err != nil {
+					return err
+				}
+				if impact.Active > 0 && in.ConfirmReferences != impact.Revision {
+					return conflict
+				}
+			}
+		}
+		if v.Kind == "reply" && v.Published {
+			for _, m := range guideLink.FindAllStringSubmatch(v.Body, -1) {
+				var k string
+				err := tx.QueryRow(q, "SELECT id FROM articles WHERE id=$1 AND "+publicGuide+" FOR SHARE", m[1]).Scan(&k)
+				if err == pgx.ErrNoRows {
+					return conflict
+				}
+				if err != nil {
+					return err
+				}
+			}
+		}
 		if v.Revision == 0 {
 			tag, e := tx.Exec(q, `INSERT INTO articles(id,kind,title,body,published,revision,updated,locale,audience,starts,category,private_owner) VALUES($1,$2,$3,$4,$5,1,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`, v.ID, v.Kind, v.Title, v.Body, v.Published, v.Updated, v.Locale, v.Audience, v.Starts, v.Category, owner)
 			if e != nil {
@@ -163,7 +203,12 @@ func (s *Server) editArticle(q *request) (any, error) {
 		if _, e := tx.Exec(q, "INSERT INTO article_edits(id,revision,data,actor) VALUES($1,$2,$3,$4)", v.ID, v.Revision, v, q.staff.ID); e != nil {
 			return e
 		}
-		_, e := tx.Exec(q, "UPDATE audit_events SET target=$2 WHERE id=$1", q.auditID, v.ID)
+		op := v.Kind
+		if v.Kind == "guide" && v.Published {
+			op = "guide-publish"
+			q.task = &taskContext{Reference: v.ID, State: "saved"}
+		}
+		_, e := tx.Exec(q, "UPDATE audit_events SET target=$2,reason=$3 WHERE id=$1", q.auditID, v.ID, op)
 		return e
 	})
 	return v, e

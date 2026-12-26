@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"fastcat.local/platform/network/internal/retrylog"
 	"net"
 	"net/netip"
 	"os"
@@ -52,14 +52,18 @@ func (s *Supervisor) Reconcile(parent context.Context) (api.Observation, error) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h := s.Host
-	var d api.Deployment
 	var o api.Observation
-	if e := h.Remote.Do(parent, "GET", "/v1/agent/config", nil, &d); e != nil {
-		if errors.Is(e, api.Error{Code: "unauthorized"}) {
+	cached := api.Deployment{}
+	if s.current.alive() {
+		cached = s.last
+	}
+	d, err := h.Remote.AgentConfig(parent, cached)
+	if err != nil {
+		if errors.Is(err, api.Error{Code: "unauthorized"}) {
 			s.current.close()
 			s.current = nil
 		}
-		return o, e
+		return o, err
 	}
 	if d.Agent != h.Remote.Agent || d.Revision < 1 {
 		return o, ErrConfig
@@ -230,13 +234,16 @@ func (s *Supervisor) Reconcile(parent context.Context) (api.Observation, error) 
 }
 func (s *Supervisor) Run(ctx context.Context) error {
 	defer s.Close()
+	failures := retrylog.New("deployment sync failed")
+	defer failures.Flush()
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
-		if _, e := s.Reconcile(ctx); e != nil && ctx.Err() == nil {
-			if !errors.Is(e, api.Error{Code: "unauthorized"}) || s.Host.Port == 0 {
-				log.Printf("deployment sync failed (%T)", e)
-			}
+		_, err := s.Reconcile(ctx)
+		if ctx.Err() == nil && (!errors.Is(err, api.Error{Code: "unauthorized"}) || s.Host.Port == 0) {
+			failures.Observe(err)
+		} else {
+			failures.Flush()
 		}
 		select {
 		case <-ctx.Done():

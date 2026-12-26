@@ -1,0 +1,12 @@
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+rootProject.name = 'FastCat'
+dependencyResolutionManagement {
+ repositories {
+   if (System.getenv("FCP_LAB_MAVEN")) maven { url = uri(System.getenv("FCP_LAB_MAVEN")) }
+   google()
+   mavenCentral()
+ }
+}
+
+// Standalone client of the system VPN. Never linked into the distributed app.
+if (System.getenv('FCP_OS_PROBE') == '1') include ':osprobe'

@@ -78,6 +78,7 @@ export const errors: Record<string, string> = {
   ai_url: '请填写公开的 HTTPS 地址，服务地址不能包含用户名、密钥或查询参数。',
   ai_protocol: '该模型类型与服务协议不匹配，请核对服务配置。',
   ai_referenced: '该记录仍被其他配置引用，请先解除关联后再删除。',
+  ai_sensitive: '请移除账号、支付或诊断等敏感信息，改用通用问题生成草稿。',
   ai_disabled: '模型或服务未启用，请先检查模型管理中的配置。',
   ai_discovery: '未能获取模型列表，请检查地址和密钥，也可以手动输入模型标识。',
   ai_import: '问答格式有误。请使用包含 question 和 answer 的 JSON 数组或 CSV 文件，每次 1 至 100 条。',
@@ -136,6 +137,7 @@ export interface EntryLinks {
   member: string
 }
 export interface Features {
+  client_features?: { links?: { privacy?: string; terms?: string } }
   entry?: EntryLinks
   signup: boolean
   invite_required?: boolean
@@ -181,10 +183,16 @@ export class API {
     }
   }
 
+  async renew() {
+    const id = this.session.id
+    const result = await this.request<{ expires: number }>('/v1/admin/session/renew', {})
+    if (id && this.session.id === id) await this.session.extend(result.expires)
+  }
   async request<T>(
     path: string,
     data?: unknown,
     method = data === undefined ? 'GET' : 'POST',
+    verifying = false,
   ): Promise<T> {
     if (!/^\/v1\/[a-zA-Z0-9_/-]+$/.test(path)) throw new Fault('invalid_input')
     const headers = new Headers({ Accept: 'application/json' })
@@ -232,6 +240,12 @@ export class API {
         this.token === token &&
         path !== '/v1/auth/password'
       ) {
+        if (this.consoleMode && response.headers.get('X-FCP-Session') !== 'expired') {
+          if (verifying) throw new Fault('failed')
+          const check = await this.request<Staff>('/v1/admin/me', undefined, 'GET', true)
+          if (path === '/v1/admin/me') return check as T
+          throw new Fault('failed')
+        }
         this.clear()
         this.expired()
       }
@@ -272,7 +286,7 @@ export class API {
     this.token = session.token
     this.guest = true
   }
-  async login(email: string, password: string, invite?: string, code?: string) {
+  async login(email: string, password: string, invite?: string, code?: string, remember = false) {
     const visitor = this.guest ? this.token : ''
     this.token = ''
     try {
@@ -285,11 +299,11 @@ export class API {
         public_key: await this.publicKey(),
       }
       const session = this.consoleMode
-        ? await this.request<StaffAuth>('/v1/staff/login', body)
+        ? await this.request<StaffAuth>('/v1/staff/login', { ...body, browser: true, remember })
         : await this.request<Session>('/v1/auth/web', body)
       if ('staff' in session) this.staff = session.staff
       this.token = session.token
-      await this.session.save(session.token, session.expires, this.identity!)
+      await this.session.save(session.token, session.expires, this.identity!, remember)
     } catch (e) {
       this.token = visitor
       throw e

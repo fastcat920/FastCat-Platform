@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/quic-go/quic-go"
 	"io"
+	"sync"
 	"time"
 )
 
@@ -64,7 +65,22 @@ func Target(s *quic.Stream) (string, string, error) {
 
 // Packet framing preserves UDP boundaries on a dedicated ordered QUIC stream.
 // The fast datagram probe is deliberately independent of this reliable mode.
-func WritePacket(w io.Writer, b []byte) error { return put(w, b, maxPayload) }
+var wirePool = sync.Pool{New: func() any { return new([1538]byte) }}
+
+func WritePacket(w io.Writer, b []byte) error {
+	if len(b) == 0 || len(b) > 1536 {
+		return put(w, b, maxPayload)
+	}
+	frame := wirePool.Get().(*[1538]byte)
+	binary.BigEndian.PutUint16(frame[:2], uint16(len(b)))
+	copy(frame[2:], b)
+	n, err := w.Write(frame[:len(b)+2])
+	wirePool.Put(frame)
+	if err == nil && n != len(b)+2 {
+		return io.ErrShortWrite
+	}
+	return err
+}
 func ReadPacket(r io.Reader, dst []byte) (int, error) {
 	var head [2]byte
 	if _, e := io.ReadFull(r, head[:]); e != nil {
@@ -75,4 +91,23 @@ func ReadPacket(r io.Reader, dst []byte) (int, error) {
 		return 0, ErrFrame
 	}
 	return io.ReadFull(r, dst[:n])
+}
+
+// ReadSizedPacket borrows scratch for common frames. Large frames allocate
+// only after the length is checked, without pinning a maximum buffer per flow.
+func ReadSizedPacket(r io.Reader, scratch []byte) ([]byte, error) {
+	var header [2]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return nil, err
+	}
+	n := int(binary.BigEndian.Uint16(header[:]))
+	if n == 0 || n > maxPayload {
+		return nil, ErrFrame
+	}
+	if n > cap(scratch) {
+		scratch = make([]byte, n)
+	}
+	b := scratch[:n]
+	_, err := io.ReadFull(r, b)
+	return b, err
 }

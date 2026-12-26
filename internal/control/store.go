@@ -37,6 +37,7 @@ func (s *Server) storeRoutes(m *http.ServeMux) {
 	admin("gifts", s.issueGift)
 	admin("withdrawals/search", s.staffWithdrawals)
 	admin("withdrawals/{id}", s.decide)
+	admin("withdrawals/{id}/payment", s.paymentRecord)
 	m.HandleFunc("GET /v1/admin/withdrawals", s.wrap(s.withdrawalList, "admin"))
 	m.HandleFunc("POST /v1/payments/callback", s.wrap(s.payment, "payment"))
 	user("GET", "store", s.catalog)
@@ -150,45 +151,7 @@ func lockAccount(q *request, tx pgx.Tx, uid string) error {
 	var id string
 	return tx.QueryRow(q, "SELECT id FROM accounts WHERE id=$1 FOR UPDATE", uid).Scan(&id)
 }
-func (s *Server) priceFor(q *request, tx pgx.Tx, v api.Cart, now, at int64) (api.Quote, error) {
-	st, e := customerStatus(q, tx)
-	if e != nil {
-		return api.Quote{}, e
-	}
-	var p api.CatalogItem
-	if v.Action != "deposit" {
-		e = tx.QueryRow(q, `SELECT config,l.name,l.device_limit,l.quota FROM products p JOIN plans l ON p.plan_id=l.id WHERE l.id=$1 FOR SHARE OF p,l`, v.Plan).Scan(&p.Product, &p.Name, &p.Devices, &p.Quota)
-		if errors.Is(e, pgx.ErrNoRows) {
-			return api.Quote{}, pricing.Unavailable
-		}
-		if e != nil {
-			return api.Quote{}, e
-		}
-		if v.Action == "purchase" {
-			st.Promotions, e = activePromotions(q, tx, q.account, now, true)
-			if e != nil {
-				return api.Quote{}, e
-			}
-		}
-		st.Coupons, e = customerCoupons(q, tx, now)
-		if e != nil {
-			return api.Quote{}, e
-		}
-		if v.Action == "purchase" {
-			if e = priceChange(q, tx, &st, p, now, at); e != nil {
-				return api.Quote{}, e
-			}
-		}
-		if v.Plan != st.Plan {
-			var n int
-			if e = tx.QueryRow(q, "SELECT count(*) FROM devices WHERE account_id=$1 AND NOT revoked", q.account).Scan(&n); e != nil {
-				return api.Quote{}, e
-			}
-			if n > p.Devices {
-				return api.Quote{}, api.Error{Code: "remove_devices_first"}
-			}
-		}
-	}
+func checkoutQuote(st pricing.Status, p api.CatalogItem, v api.Cart, now int64) (api.Quote, error) {
 	quote, err := pricing.Build(st, p, v, now)
 	if err != nil {
 		return api.Quote{}, err
@@ -201,6 +164,60 @@ func (s *Server) priceFor(q *request, tx pgx.Tx, v api.Cart, now, at int64) (api
 		if quote.Bonus != nil {
 			quote.EstimatedUntil = withBonus(quote.EstimatedUntil, *quote.Bonus)
 		}
+	}
+
+	return quote, nil
+}
+func priceInputs(q *request, tx pgx.Tx, v api.Cart, now, at int64) (pricing.Status, api.CatalogItem, error) {
+	var p api.CatalogItem
+	st, e := customerStatus(q, tx)
+	if e != nil {
+		return st, p, e
+	}
+	if v.Action != "deposit" {
+		e = tx.QueryRow(q, `SELECT config,l.name,l.device_limit,l.quota FROM products p JOIN plans l ON p.plan_id=l.id WHERE l.id=$1 FOR SHARE OF p,l`, v.Plan).Scan(&p.Product, &p.Name, &p.Devices, &p.Quota)
+		if errors.Is(e, pgx.ErrNoRows) {
+			return st, p, pricing.Unavailable
+		}
+		if e != nil {
+			return st, p, e
+		}
+		if v.Action == "purchase" {
+			st.Promotions, e = activePromotions(q, tx, q.account, now, true)
+			if e != nil {
+				return st, p, e
+			}
+		}
+		st.Coupons, e = customerCoupons(q, tx, now)
+		if e != nil {
+			return st, p, e
+		}
+		if v.Action == "purchase" {
+			if e = priceChange(q, tx, &st, p, now, at); e != nil {
+				return st, p, e
+			}
+		}
+		if v.Plan != st.Plan {
+			var n int
+			if e = tx.QueryRow(q, "SELECT count(*) FROM devices WHERE account_id=$1 AND NOT revoked", q.account).Scan(&n); e != nil {
+				return st, p, e
+			}
+			if n > p.Devices {
+				return st, p, api.Error{Code: "remove_devices_first"}
+			}
+		}
+	}
+	return st, p, nil
+}
+
+func (s *Server) priceFor(q *request, tx pgx.Tx, v api.Cart, now, at int64) (api.Quote, error) {
+	st, p, err := priceInputs(q, tx, v, now, at)
+	if err != nil {
+		return api.Quote{}, err
+	}
+	quote, err := checkoutQuote(st, p, v, now)
+	if err != nil {
+		return api.Quote{}, err
 	}
 	if quote.Change != nil {
 		// A change price locks the valuation instant. Bind it to the account

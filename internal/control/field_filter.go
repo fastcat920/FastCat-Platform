@@ -15,12 +15,21 @@ type filterCondition struct {
 }
 type filterColumn struct{ expr, kind string }
 
+const memberStateSQL = `CASE
+ WHEN a.closed_at>0 THEN 'closed'
+ WHEN a.suspended THEN 'suspended'
+ WHEN a.plan_id='未开通' THEN 'no_plan'
+ WHEN a.expires<=$4 THEN 'expired'
+ WHEN a.used>=p.quota+a.bonus_bytes THEN 'quota_exhausted'
+ ELSE 'active' END`
+
 var memberFilterFields = map[string]filterColumn{
 	"email":   {"a.email", "text"},
 	"id":      {"a.member_no", "number"},
 	"account": {"a.id", "text"},
-	"state":   {"CASE WHEN a.closed_at>0 THEN 'closed' WHEN a.suspended THEN 'suspended' WHEN a.expires<=$4 THEN 'expired' ELSE 'active' END", "choice"},
+	"state":   {memberStateSQL, "choice"},
 	"plan":    {"a.plan_id", "choice"},
+	"access":  {"coalesce((SELECT group_id FROM account_access WHERE account_id=a.id),'')", "text"},
 	"group":   {"coalesce((SELECT g.name FROM access_groups g JOIN account_access u ON u.group_id=g.id WHERE u.account_id=a.id),'跟随套餐')", "text"},
 	"admin":   {"EXISTS(SELECT FROM staff s WHERE s.account_id=a.id AND s.enabled AND s.role='manager')", "bool"},
 	"staff":   {"EXISTS(SELECT FROM staff s WHERE s.account_id=a.id AND s.enabled AND s.employee)", "bool"},
@@ -31,12 +40,13 @@ var memberFilterFields = map[string]filterColumn{
 	"registered": {"a.registered_at", "date"}, "expires": {"a.expires", "date"},
 }
 var orderFilterFields = map[string]filterColumn{
+	"channel":   {"(SELECT channel FROM epay_settings WHERE revision=ep.revision)", "text"},
 	"promotion": {"(o.quote->>'promotion_id')::bigint", "number"},
 	"number":    {"coalesce(o.order_no,o.id)", "text"}, "id": {"o.id", "text"}, "email": {"a.email", "text"}, "member": {"a.member_no", "number"},
 	"merchant": {"coalesce(ep.merchant_number,'')", "text"}, "reference": {"coalesce(o.payment_ref,'')", "text"},
 	"plan":   {"coalesce(nullif(o.quote->>'plan_name',''),p.name,'')", "text"},
 	"action": {"CASE WHEN o.quote->>'action'='purchase' THEN coalesce(o.quote->>'kind','legacy') ELSE o.quote->>'action' END", "choice"},
-	"state":  {"o.status", "choice"}, "refunded": {"EXISTS(SELECT FROM refunds r WHERE r.order_id=o.id)", "bool"},
+	"state":  {"CASE WHEN o.status='pending' AND o.expires<=extract(epoch FROM now())::bigint THEN 'expired' ELSE o.status END", "choice"}, "refunded": {"EXISTS(SELECT FROM refunds r WHERE r.order_id=o.id)", "bool"},
 	"months":     {"(o.quote->>'months')::bigint", "number"},
 	"amount":     {"(o.quote->>'final')::bigint", "money"},
 	"payable":    {"CASE WHEN o.status='paid' THEN (o.quote->>'payable')::bigint END", "money"},
@@ -64,7 +74,7 @@ func filterSQL(fields map[string]filterColumn, conditions []filterCondition, arg
 		switch op {
 		case "=", "!=":
 		case ">", ">=", "<", "<=":
-			if col.kind == "choice" || col.kind == "text" || col.kind == "bool" {
+			if col.kind == "choice" || col.kind == "roles" || col.kind == "text" || col.kind == "bool" {
 				return "", nil, bad
 			}
 		case "contains":
@@ -78,6 +88,13 @@ func filterSQL(fields map[string]filterColumn, conditions []filterCondition, arg
 		}
 		var param string
 		switch col.kind {
+		case "roles":
+			lookup := bind(val) + "::text = ANY(string_to_array(" + expr + ",','))"
+			if op == "!=" {
+				lookup = "NOT (" + lookup + ")"
+			}
+			sql.WriteString(" AND " + lookup)
+			continue
 		case "text", "choice":
 			param = bind(val) + "::text"
 		case "bool":

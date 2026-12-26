@@ -1,0 +1,4 @@
+# Packaging only. Runtime tests continue to use the GTK image.
+ARG BASE=fcp-gtk-lab:17
+FROM ${BASE}
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install file desktop-file-utils librsvg2-bin

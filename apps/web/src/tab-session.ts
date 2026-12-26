@@ -45,6 +45,7 @@ function drop(id: string) {
 export class TabSession {
   private readonly name: string
   id = ''
+  private seal?: CryptoKey
   constructor(consoleMode: boolean) {
     this.name = consoleMode ? 'fcp.staff.v1' : 'fcp.member.v1'
   }
@@ -64,19 +65,69 @@ export class TabSession {
       /* optional browser history */
     }
   }
+  // Bind search context to this login and page. Do not put personal data or
+  // reusable credentials in URLs, plaintext storage or browser history.
+  async sealView(scope: string, data: string) {
+    if (!this.seal || !this.id) throw Error('session unavailable')
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const body = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: encode.encode([this.id, 'admin-view', scope].join('/')) },
+      this.seal,
+      encode.encode(data),
+    )
+    return { iv, body }
+  }
+  async readView(scope: string, view: { iv: Uint8Array; body: ArrayBuffer }) {
+    if (!this.seal || !this.id) throw Error('session unavailable')
+    const plain = await crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: new Uint8Array(view.iv),
+        additionalData: encode.encode([this.id, 'admin-view', scope].join('/')),
+      },
+      this.seal,
+      view.body,
+    )
+    return JSON.parse(new TextDecoder().decode(plain))
+  }
+  async extend(expires: number) {
+    const id = this.id
+    if (!id || !Number.isSafeInteger(expires)) return
+    await withKeys((db) => {
+      const req = db.get(id)
+      req.onsuccess = () => {
+        const keys = req.result as Keys | undefined
+        if (this.id === id && keys && keys.expires > Date.now() && keys.expires < expires * 1000)
+          db.put({ ...keys, expires: expires * 1000 }, id)
+      }
+      return req
+    })
+  }
   clear() {
     const id = this.id
     this.id = ''
+    this.seal = undefined
     try {
       // Synchronous removal also covers a tab closed during network logout.
       sessionStorage.removeItem(this.name)
+      if (
+        this.name === 'fcp.staff.v1' &&
+        id &&
+        JSON.parse(localStorage.getItem(this.name) || 'null')?.id === id
+      )
+        localStorage.removeItem(this.name)
     } catch {
       // Storage may be disabled by the browser.
     }
     if (id) drop(id)
   }
 
-  async save(token: string, expires: number, identity: CryptoKeyPair): Promise<boolean> {
+  async save(
+    token: string,
+    expires: number,
+    identity: CryptoKeyPair,
+    remember = false,
+  ): Promise<boolean> {
     this.clear()
     const id = this.name + '.' + crypto.randomUUID()
     try {
@@ -92,8 +143,10 @@ export class TabSession {
       )
       const ticket: Ticket = { id, iv: pack(iv), body: pack(new Uint8Array(data)) }
       await withKeys((db) => db.put({ identity, seal, expires: expires * 1000 } satisfies Keys, id))
-      sessionStorage.setItem(this.name, JSON.stringify(ticket))
+      const storage = remember && this.name === 'fcp.staff.v1' ? localStorage : sessionStorage
+      storage.setItem(this.name, JSON.stringify(ticket))
       this.id = id
+      this.seal = seal
       return true
     } catch {
       // A browser that cannot clone WebCrypto keys may still sign in. Never
@@ -105,7 +158,9 @@ export class TabSession {
 
   async read() {
     try {
-      const raw = sessionStorage.getItem(this.name)
+      const raw =
+        sessionStorage.getItem(this.name) ||
+        (this.name === 'fcp.staff.v1' ? localStorage.getItem(this.name) : null)
       if (!raw) return
       const ticket: Ticket = JSON.parse(raw)
       if (
@@ -118,6 +173,7 @@ export class TabSession {
         return
       }
       const { id, iv, body } = ticket
+      this.id = id
       const keys: Keys | undefined = await withKeys((db) => db.get(id))
       if (
         !keys ||
@@ -136,6 +192,7 @@ export class TabSession {
       const token = new TextDecoder().decode(data)
       if (!/^[a-f0-9]{48}$/.test(token)) throw new Error('invalid session')
       this.id = id
+      this.seal = keys.seal
       return { token, identity: keys.identity }
     } catch {
       this.clear()

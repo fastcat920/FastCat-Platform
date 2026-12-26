@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { usePageState } from './page-state'
+import { useHistorySearch } from './history-search'
 import { Boxes, Plus, RefreshCw } from 'lucide-react'
 import { SecondaryActions } from './list-tools'
 import { AdminTable } from './admin-table'
@@ -45,7 +47,7 @@ export function Models() {
   const { api, notify, reload } = useApp()
   const { data, message } = useLoad<Catalog>(aiBase + 'catalog')
   const { busy, run } = useTask()
-  const [view, change] = useState<keyof typeof modes>('services')
+  const [view, change] = usePageState<keyof typeof modes>('modelView', 'services')
   const [provider, providerForm] = useState<{ item?: AIProvider }>()
   const [model, modelForm] = useState<{ item?: AIModel; provider?: string }>()
   const [remove, confirm] = useState<Removal>()
@@ -104,7 +106,7 @@ export function Models() {
         ))}
       </div>
       {view === 'usage' ? (
-        <Usage items={data.usage} />
+        <Usage />
       ) : view === 'services' ? (
         !data.providers.length ? (
           <div className="aiEmpty">
@@ -122,14 +124,7 @@ export function Models() {
             items={services}
             widths={{ 服务名称: 164, 协议: 160, 服务地址: 240, 模型数: 84, 状态: 90, 操作: 94 }}
             columns={[
-              [
-                '服务名称',
-                (p) => (
-                  <button className="itemName" onClick={() => providerForm({ item: p })}>
-                    {p.name}
-                  </button>
-                ),
-              ],
+              ['服务名称', (p) => <strong>{p.name}</strong>],
               ['协议', (p) => protocol(p.protocol)],
               [
                 '服务地址',
@@ -170,14 +165,24 @@ export function Models() {
               '模型名称',
               (m) => (
                 <>
-                  <button className="itemName" onClick={() => modelForm({ item: m })}>
-                    {m.name}
-                  </button>{' '}
-                  {m.default && <span className="pill green">默认</span>}
+                  <strong>{m.name}</strong> {m.default && <span className="pill green">默认</span>}
                 </>
               ),
             ],
-            ['模型标识', (m) => m.model],
+            [
+              '模型标识',
+              (m) => (
+                <>
+                  {m.model}
+                  <small>
+                    引用{' '}
+                    {data.agents.filter((a) => a.model === m.id || a.fallback === m.id).length +
+                      data.collections.filter((c) => c.embedding === m.id).length}{' '}
+                    项
+                  </small>
+                </>
+              ),
+            ],
             ['供应商', (m) => parent(m.provider)?.name],
             ['类型', (m) => typeName(m.kind)],
             [
@@ -222,7 +227,9 @@ export function Models() {
       ) : (
         <Empty>{data.models.length ? '没有匹配的模型' : '暂无模型，请先连接服务并添加模型。'}</Empty>
       )}
-      {provider && <ProviderForm item={provider.item} close={() => providerForm(undefined)} />}
+      {provider && (
+        <ProviderForm data={data} item={provider.item} close={() => providerForm(undefined)} />
+      )}
       {model && (
         <ModelForm
           data={data}
@@ -236,48 +243,65 @@ export function Models() {
     </Card>
   )
 }
-function Usage({ items }: { items: AIUsage[] }) {
-  if (!items.length) return <Empty>暂无调用记录</Empty>
-  const purposes: Record<string, string> = {
-    test: '连接测试',
-    debug: '智能体调试',
-    draft: '会话草稿',
-    index: '知识索引',
-    retrieve: '知识检索',
-  }
+const purposes: Record<string, string> = {
+  test: '连接测试',
+  debug: '智能体调试',
+  draft: '会话草稿',
+  auto: '自动接待',
+  index: '知识索引',
+  retrieve: '知识检索',
+}
+function Usage() {
+  const h = useHistorySearch<AIUsage & { seq: number }>('/v1/admin/support/ai/usage', {
+    model: ['模型标识', 'text'],
+    provider: ['服务名称', 'text'],
+    purpose: ['调用场景', purposes],
+    success: ['结果', { true: '成功', false: '失败' }],
+    at: ['调用时间', 'date'],
+    duration: ['耗时（毫秒）', 'number'],
+    input: ['输入 Token', 'number'],
+    output: ['输出 Token', 'number'],
+  })
   return (
     <>
-      <AdminTable
-        label="调用记录"
-        items={items.map((x, i) => ({ ...x, i }))}
-        rowKey={(x) => String(x.i)}
-        widths={{ 时间: 182, 模型: 185, 场景: 110, 结果: 84, 输入: 80, 输出: 80, 耗时: 92 }}
-        columns={[
-          ['时间', (x) => timestamp(x.at)],
-          [
-            '模型',
-            (x) => (
-              <>
-                {x.model}
-                <small className="aiSubline">{x.provider}</small>
-              </>
-            ),
-          ],
-          ['场景', (x) => purposes[x.purpose] || x.purpose],
-          [
-            '结果',
-            (x) => (
-              <span className={'pill ' + (x.success ? 'green' : 'red')}>
-                {x.success ? '成功' : '失败'}
-              </span>
-            ),
-          ],
-          ['输入', (x) => x.input],
-          ['输出', (x) => x.output],
-          ['耗时', (x) => x.duration + ' ms'],
-        ]}
-      />
-      <small>显示最近 100 次调用，输入、输出按服务返回的 Token 数统计。</small>
+      {h.filter}
+      {h.message ??
+        (h.data?.length ? (
+          <AdminTable
+            label="调用记录"
+            items={h.data}
+            rowKey={(x) => String(x.seq)}
+            widths={{ 时间: 182, 模型: 185, 场景: 110, 结果: 84, 输入: 80, 输出: 80, 耗时: 92 }}
+            columns={[
+              ['时间', (x) => timestamp(x.at)],
+              [
+                '模型',
+                (x) => (
+                  <>
+                    {x.model}
+                    <small className="aiSubline">{x.provider}</small>
+                  </>
+                ),
+              ],
+              ['场景', (x) => purposes[x.purpose] || x.purpose],
+              [
+                '结果',
+                (x) => (
+                  <span className={'pill ' + (x.success ? 'green' : 'red')}>
+                    {x.success ? '成功' : '失败'}
+                  </span>
+                ),
+              ],
+              ['输入', (x) => x.input],
+              ['输出', (x) => x.output],
+              ['耗时', (x) => x.duration + ' ms'],
+            ]}
+          />
+        ) : (
+          <Empty>{h.filtered ? '无符合条件的调用' : '暂无调用记录'}</Empty>
+        ))}
+      {h.pages}
+      <small>共 {h.total ?? '—'} 次调用。名称取自调用时的配置，Token 数按服务返回值统计。</small>
     </>
   )
 }
@@ -289,7 +313,142 @@ const services = [
   ['百川智能', 'https://api.baichuan-ai.com/v1', 'Baichuan4'],
   ['Anthropic', 'https://api.anthropic.com/v1', 'claude-sonnet-4-5'],
 ]
-function ProviderForm({ item: p, close }: Closing & { item?: AIProvider }) {
+type Binding = {
+  id: string
+  kind: string
+  name: string
+  target: string
+  target_id: string
+  active: boolean
+  role: 'primary' | 'fallback' | 'collection' | 'default'
+}
+type Impact = {
+  bindings: Binding[]
+  revision: string
+  calls: number
+  failures: number
+  last_failure: number
+  last_purpose: string
+}
+const roles = {
+  primary: '智能体主模型',
+  fallback: '智能体备用模型',
+  collection: '知识库向量模型',
+  default: '默认模型',
+}
+function Dependencies({ source, data, stopping }: { source: string; data: Catalog; stopping: boolean }) {
+  const { data: impact, message } = useLoad<Impact>(aiBase + 'impact/' + source)
+  const { busy, run } = useTask()
+  const { api } = useApp()
+  const [choice, select] = useState('')
+  const [verified, set] = useState('')
+  if (!impact || message) return message
+  const active = impact.bindings.filter((x) => x.active)
+  const alternatives = data.models.filter(
+    (m) =>
+      usable(data, m) &&
+      active.some((x) => x.kind === m.kind) &&
+      'model/' + m.id !== source &&
+      'provider/' + m.provider !== source,
+  )
+  const selected = alternatives.find((m) => m.id === choice)
+  return (
+    <div className="stack">
+      <strong>调用与引用</strong>
+      <small>
+        按固定标识统计 · 调用 {impact.calls} 次 · 失败 {impact.failures} 次
+        {impact.last_failure > 0 && (
+          <>
+            {' '}
+            · 最近失败 {timestamp(impact.last_failure)} ·{' '}
+            {purposes[impact.last_purpose] || impact.last_purpose}
+          </>
+        )}
+        <br />
+        旧记录可在「调用记录」中按当时名称查询。
+      </small>
+      {impact.bindings.length ? (
+        impact.bindings.map((b) => (
+          <small key={b.id + b.role + b.target_id}>
+            {roles[b.role]} · {b.target}
+            {b.role !== 'default' && ' → ' + b.name}
+            {!b.active && ' · 未生效'}
+          </small>
+        ))
+      ) : (
+        <small>暂无引用</small>
+      )}
+      {stopping && active.length > 0 && (
+        <>
+          <div className="stale">
+            将影响 {active.length} 项配置。请先在智能体或知识库中调整引用，向量模型变更后需重建索引。
+          </div>
+          {alternatives.length ? (
+            <>
+              <label>
+                替代模型
+                <select
+                  aria-label="替代模型"
+                  value={choice}
+                  onChange={(e) => {
+                    select(e.target.value)
+                    set('')
+                  }}
+                  disabled={busy}
+                >
+                  <option value="">选择同类型的可用模型</option>
+                  {alternatives.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} · {typeName(m.kind)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <small>仅发送固定测试内容，可能产生费用。测试不会更改当前配置。</small>
+              <button
+                type="button"
+                disabled={!selected || busy}
+                onClick={() =>
+                  selected &&
+                  run(async () => {
+                    set('')
+                    try {
+                      const res = await api.request<{ duration: number }>(
+                        aiBase + 'test',
+                        record(selected),
+                      )
+                      set(selected.name + ' 连接成功 · ' + res.duration + ' ms')
+                    } catch (e) {
+                      set('验证失败，请检查模型服务。')
+                      throw e
+                    }
+                  })
+                }
+              >
+                测试替代模型
+              </button>
+              {verified && <small role="status">{verified}</small>}
+            </>
+          ) : (
+            <small>暂无可用的同类型替代模型。</small>
+          )}
+          <label className="check">
+            <input
+              type="checkbox"
+              key={impact.revision}
+              required
+              name="confirm_impact"
+              value={impact.revision}
+            />
+            已核对影响，确认停用
+          </label>
+        </>
+      )}
+    </div>
+  )
+}
+function ProviderForm({ item: p, close, data }: Closing & { item?: AIProvider; data: Catalog }) {
+  const [enabled, toggle] = useState(p?.enabled ?? true)
   const save = useSaveAI(close)
   const [type, select] = useState(p?.protocol || 'openai')
   const [url, change] = useState(p?.endpoint || '')
@@ -309,7 +468,8 @@ function ProviderForm({ item: p, close }: Closing & { item?: AIProvider }) {
             endpoint: url,
             key: field(f, 'key'),
             initial_model: field(f, 'initial_model'),
-            enabled: f.has('enabled'),
+            enabled,
+            confirm_impact: field(f, 'confirm_impact'),
           },
           '模型服务已保存',
         )
@@ -400,10 +560,20 @@ function ProviderForm({ item: p, close }: Closing & { item?: AIProvider }) {
         </label>
       )}
       <label className="check">
-        <input name="enabled" type="checkbox" defaultChecked={p?.enabled ?? true} />
+        <input
+          name="enabled"
+          type="checkbox"
+          checked={enabled}
+          onChange={(e) => toggle(e.target.checked)}
+        />
         启用模型服务
       </label>
-      {p && <small>停用服务会同时停用其下所有模型的调用。</small>}
+      {p && (
+        <>
+          <small>停用服务会同时停用其下所有模型的调用。</small>
+          <Dependencies source={'provider/' + p.id} data={data} stopping={p.enabled && !enabled} />
+        </>
+      )}
     </FormPanel>
   )
 }
@@ -442,6 +612,7 @@ function ModelForm({
             model: code,
             name: name.trim() || code,
             enabled,
+            confirm_impact: field(f, 'confirm_impact'),
             max_tokens: kind === 'chat' ? Number(field(f, 'max_tokens')) : 0,
             default: f.has('default'),
           },
@@ -580,6 +751,7 @@ function ModelForm({
         />
         设为默认{typeName(kind)}模型
       </label>
+      {m && <Dependencies source={'model/' + m.id} data={data} stopping={m.enabled && !enabled} />}
       {defaultModel && (
         <small>当前默认模型为 {defaultModel.name}。切换默认模型会保留智能体已选的模型。</small>
       )}

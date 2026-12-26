@@ -1,0 +1,44 @@
+.adminShell .receptionForm {
+  display: grid;
+  gap: 18px;
+}
+.receptionForm fieldset {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 0 0 16px;
+  gap: 12px;
+}
+.receptionForm legend {
+  padding: 0 0 14px;
+  font-size: 1rem;
+  font-weight: 650;
+}
+.receptionForm fieldset > label:not(.check) {
+  max-width: 420px;
+}
+.receptionColumns {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+}
+.receptionForm :is(label, select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+}
+.receptionForm textarea {
+  min-height: 78px;
+}
+.receptionForm footer {
+  flex-wrap: wrap;
+  padding: 12px 0;
+  background: var(--surface);
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+}
+.receptionForm footer .actions {
+  margin: 0 0 0 auto;
+}

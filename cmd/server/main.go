@@ -162,6 +162,15 @@ func main() {
 				log.Fatal("use an independent desktop signing key")
 			}
 		}
+		if path := os.Getenv("FCP_DISCOVERY_BOOTSTRAP"); path != "" {
+			var cfg struct {
+				OSS remote.Bootstrap `json:"oss"`
+			}
+			raw, e := os.ReadFile(path)
+			if e != nil || remote.Decode(raw, &cfg) != nil || s.ConfigureDiscovery(cfg.OSS, os.Getenv("FCP_DISCOVERY_SEED_FILE")) != nil {
+				log.Fatal("invalid discovery bootstrap or signing file")
+			}
+		}
 		if endpoint, token := os.Getenv("FCP_MAIL_URL"), os.Getenv("FCP_MAIL_TOKEN"); endpoint != "" || token != "" {
 			if token == s.Admin || strings.EqualFold(token, os.Getenv("FCP_SEED")) || strings.EqualFold(token, os.Getenv("FCP_CA_SEED")) || strings.EqualFold(token, os.Getenv("FCP_PAYMENT_KEY")) {
 				log.Fatal("mail requires separate credentials")
@@ -194,7 +203,9 @@ func main() {
 		go s.RunCloudMonitoring(ctx)
 		go s.RunPush(ctx)
 		go s.RunNotifications(ctx)
+		go s.RunDeskAI(ctx)
 		go s.RunDownloads(ctx)
+		go s.RunDiscovery(ctx)
 		go s.RunReleaseControl(ctx)
 		go s.RunRoutes(ctx)
 		go func() {

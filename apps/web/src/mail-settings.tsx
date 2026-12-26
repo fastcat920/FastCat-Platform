@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useSpace } from './workspace'
 import { Mail, Settings2 } from 'lucide-react'
 import { Card, Modal, field, useApp, useLoad, useTask } from './ui'
 import { AdminTable } from './admin-table'
@@ -29,6 +30,7 @@ type Channel = {
 }
 
 export function MailSettings() {
+  const { visit, can } = useSpace()
   const { data, message } = useLoad<Channel>(base)
   const [editing, edit] = useState<Channel>()
   const [testing, test] = useState<Channel>()
@@ -104,6 +106,9 @@ export function MailSettings() {
         </div>
         <p className="noticeHint">
           建议先保存并发送测试邮件，确认收件后再启用。注册邮箱验证仍在用户管理中设置。
+          {can('members') && (
+            <button onClick={() => visit('members', { filter: 'registration' })}>前往注册设置</button>
+          )}
         </p>
       </Card>
       <Card title="通知场景">

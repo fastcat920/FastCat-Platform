@@ -1,0 +1,13 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'com.fastcat.platform.osprobe'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.fastcat.platform.osprobe'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+}

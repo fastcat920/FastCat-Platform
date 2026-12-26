@@ -84,6 +84,7 @@ func (p announcementOptions) refs(ctx context.Context, tx pgx.Tx) error {
 }
 func (s *Server) announcementTargets(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/admin/announcements/options", s.wrap(s.announcementOptions, "admin"))
+	m.HandleFunc("POST /v1/admin/announcements/distribution", s.wrap(s.announcementDistribution, "admin"))
 	m.HandleFunc("POST /v1/admin/announcements/preview", s.wrap(s.announcementPreview, "admin"))
 }
 func (s *Server) announcementOptions(q *request) (any, error) {
@@ -93,6 +94,29 @@ func (s *Server) announcementOptions(q *request) (any, error) {
  'groups',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name) ORDER BY name,id) FROM access_groups),'[]'::jsonb),
  'nodes',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name) ORDER BY display_rank,name,id) FROM lines),'[]'::jsonb))`).Scan(&raw)
 	return raw, err
+}
+
+// Return the effective channel policy without exposing recipient settings or addresses.
+func (s *Server) announcementDistribution(q *request) (any, error) {
+	var p announcementOptions
+	if q.decode(&p) != nil {
+		return nil, bad
+	}
+	a := announcement{ID: "preview", Title: "preview", Body: "preview", Policy: p}
+	if !a.normalize() {
+		return nil, bad
+	}
+	p = a.Policy
+	kind := "announcement." + p.Level
+	r, _, e := readNoticeRule(q, s.DB, kind)
+	if e != nil {
+		return nil, e
+	}
+	effective := p.delivery(r)
+	if !r.Enabled || (!p.Member && !p.App) {
+		effective.Channels = []string{}
+	}
+	return map[string]any{"enabled": r.Enabled, "saved": r.saved, "channels": effective.Channels, "mode": effective.Mode, "delay": effective.Delay}, nil
 }
 func (s *Server) announcementPreview(q *request) (any, error) {
 	var policy announcementOptions

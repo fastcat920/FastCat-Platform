@@ -1,7 +1,9 @@
+import { accountStatus, probeFields, wireProbe, describeObject } from './resource-review.js'
 import { migrateConfig } from './config-migrate.js'
 import { preferredZone, networkFields, attachServerNetwork } from './server-network.js'
 import { createCertificates } from './certificates.js'
 import { dnsPrefix, dnsFullName } from './dns.js'
+import { recordName, recordSummary, receiptView, recordFilter, filterRows } from './record-review.js'
 import { createGtm } from './gtm.js'
 import {
   setParameterTitle,
@@ -54,15 +56,22 @@ const defaults = {
   ucloud: 'cn-bj2',
 }
 
-export function mountCloud(scope, route, request, go, selected) {
+export function mountCloud(scope, route, request, go, selected, place = {}) {
   const root = scope.querySelector('#app')
   const dialog = scope.querySelector('#dialog')
+  dialog.addEventListener('cancel', (event) => {
+    if (
+      dialog.querySelector('#modal-form[data-dirty=true]') &&
+      !window.confirm('有未保存的修改，确定放弃并关闭？')
+    )
+      event.preventDefault()
+  })
   const { toast, modal, confirm, showJson, ask } = dialogs(scope)
   let state = {},
     loading = 0,
     configId = 0,
     planId = 0,
-    configTab = 'editor',
+    configTab = place.filter === 'targets' ? 'targets' : 'editor',
     editorMode = 'form',
     resource = {}
   function showLoading() {
@@ -148,7 +157,7 @@ export function mountCloud(scope, route, request, go, selected) {
     })
 
   const gtm = createGtm({ api, ctx, render, queryResources, scope, modal, toast, ask })
-  const certificates = createCertificates({ api, render, pageHead, modal, toast })
+  const certificates = createCertificates({ api, render, pageHead, modal, toast, go })
   const accountLogo = (a) =>
     `<div class="provider-logo ${e(a.provider)}">${e({ aliyun: '阿', tencent: '腾', ucloud: 'U', cloudflare: 'C' }[a.provider])}</div>`
 
@@ -285,7 +294,7 @@ export function mountCloud(scope, route, request, go, selected) {
                         ?.trim() || '',
                     )}</button>`
                   : ''
-              }<div class="balance">${bill ? e(new Intl.NumberFormat('zh-CN', { style: 'currency', currency: bill.currency }).format(bill.balance)) : '—'}</div><div class="balance-label">${a.provider === 'cloudflare' ? '使用 API Token 访问授权域名' : '可用余额 · ' + (bill ? date(bill.synced_at) : '尚未查询')}</div>${a.billing_error ? `<div class="notice warn">账单：${e(a.billing_error)}。不影响其他已授权功能。</div>` : ''}<div class="account-meta"><div><label>本月消费</label>${bill ? e(bill.current.toFixed(2)) : '—'}</div><div><label>上月消费</label>${bill ? e(bill.previous.toFixed(2)) : '—'}</div><div><label>配置引用</label>${a.references.length}</div></div><div class="account-actions">${a.provider === 'cloudflare' ? button('管理解析', 'account.open', { id: a.id, route: 'cloudflare' }, 'text') : button('查看资源', 'account.open', { id: a.id, route: 'servers' }, 'text')}${a.provider === 'cloudflare' ? button('验证', 'account.test', { id: a.id }, 'text') : button('余额', 'account.billing', { id: a.id }, 'text')}${a.provider === 'tencent' ? button('账单详情', 'account.billing.details', { id: a.id }, 'text') : ''}${button('编辑', 'account.edit', { id: a.id }, 'text')}${button('删除', 'account.delete', { id: a.id }, 'text danger')}</div></article>`
+              }<div class="balance">${bill ? e(new Intl.NumberFormat('zh-CN', { style: 'currency', currency: bill.currency }).format(bill.balance)) : '—'}</div><div class="balance-label">${a.provider === 'cloudflare' ? '使用 API Token 访问授权域名' : '可用余额 · ' + (bill ? date(bill.synced_at) : '尚未查询')}</div>${a.billing_error ? `<div class="notice warn">账单：${e(a.billing_error)}。不影响其他已授权功能。</div>` : ''}<div class="account-meta"><div><label>本月消费</label>${bill ? e(bill.current.toFixed(2)) : '—'}</div><div><label>上月消费</label>${bill ? e(bill.previous.toFixed(2)) : '—'}</div><div><label>配置引用</label>${a.references.length}</div></div>${accountStatus(a)}<div class="account-actions">${a.enabled ? button('校验', 'account.probe', { id: a.id }, 'text') : ''}${a.provider === 'cloudflare' ? button('管理解析', 'account.open', { id: a.id, route: 'cloudflare' }, 'text') : button('查看资源', 'account.open', { id: a.id, route: 'servers' }, 'text')}${a.provider === 'cloudflare' ? button('令牌状态', 'account.test', { id: a.id }, 'text') : button('余额', 'account.billing', { id: a.id }, 'text')}${a.provider === 'tencent' ? button('账单详情', 'account.billing.details', { id: a.id }, 'text') : ''}${button('编辑', 'account.edit', { id: a.id }, 'text')}${button('删除', 'account.delete', { id: a.id }, 'text danger')}</div></article>`
             })
             .join(
               '',
@@ -401,6 +410,16 @@ export function mountCloud(scope, route, request, go, selected) {
   function resourceError() {
     return ctx().error ? `<div class="notice error" role="alert">${e(ctx().error)}</div>` : ''
   }
+  function impact(a) {
+    if (!a?.machine) return ' 请另行核对未关联的服务。'
+    return (
+      ' 托管服务器 ' +
+      (a.machine_name || a.machine) +
+      '。受影响节点（当前及部署中）' +
+      (a.nodes.length ? a.nodes.join('、') : '暂无') +
+      '。'
+    )
+  }
   function serversView() {
     const c = ctx()
     if (supportsServerTools(c.account) && c.regionScan?.accountId !== c.account) {
@@ -422,6 +441,14 @@ export function mountCloud(scope, route, request, go, selected) {
           : '',
       ) +
       resourceControls('servers') +
+      (c.instance && !c.loading
+        ? '<div class="notice">定位实例 ' +
+          e(c.instance) +
+          (c.items.some((r) => r.id === c.instance)
+            ? ' · 已在本页标记'
+            : ' · 当前页未找到，请核对地域及分页') +
+          '</div>'
+        : '') +
       `<div class="notice">按地域查询授权实例。开关机和重启会改变云端运行状态，提交后请刷新确认结果。</div>` +
       resourceError() +
       (c.regionScan?.error
@@ -430,10 +457,31 @@ export function mountCloud(scope, route, request, go, selected) {
       panel(
         '实例列表',
         table(
-          ['服务器', '运行状态', 'IP 地址', '配置', '可用区', '到期时间', '自动续费', '操作'],
+          [
+            '云主机',
+            '运行状态',
+            '托管服务器',
+            'IP 地址',
+            '配置',
+            '可用区',
+            '到期时间',
+            '自动续费',
+            '操作',
+          ],
           c.items.map((r) => [
-            `<strong>${e(r.name)}</strong><span class="secondary mono">${e(r.id)}</span>`,
+            `<strong>${r.id === c.instance ? '当前实例 · ' : ''}${e(r.name)}</strong><span class="secondary mono">${e(r.id)}</span>`,
             badge(r.status_label || '未知状态', r.status_kind || ''),
+            r.association
+              ? button(
+                  r.association.machine
+                    ? (r.association.machine_name || '已关联') +
+                        (r.association.online ? ' · 在线' : ' · 未在线')
+                    : '关联服务器',
+                  'instance.managed',
+                  { id: r.association.id },
+                  'text',
+                )
+              : '—',
             `<span class="mono">${e(r.ip || '无公网 IP')}</span><span class="secondary mono">${e(r.private_ip || '')}</span>`,
             e(`${r.cpu ?? '—'} 核 / ${r.memory ?? '—'} GB`),
             e(r.zone),
@@ -490,7 +538,7 @@ export function mountCloud(scope, route, request, go, selected) {
                 e(r.modified),
                 r.directory
                   ? ''
-                  : `<div class="toolbar">${button('下载', 'object.download', { key: r.key }, 'text')}${button('删除', 'object.delete', { key: r.key }, 'text danger')}</div>`,
+                  : `<div class="toolbar">${button('文件引用', 'object.impact', { key: r.key }, 'text')}${button('下载', 'object.download', { key: r.key }, 'text')}${button('删除', 'object.delete', { key: r.key }, 'text danger')}</div>`,
               ]),
             )}<div class="pagination">${c.history.length ? button('上一页', 'object.prev') : ''}${c.next ? button('下一页', 'object.next') : ''}<span>每页最多 100 项</span></div>`,
           ))
@@ -502,6 +550,7 @@ export function mountCloud(scope, route, request, go, selected) {
       pageHead(c.domain ? button('新增记录', 'dns.edit', {}, 'primary', 'plus') : '') +
       resourceControls('dns') +
       resourceError() +
+      receiptView(c) +
       panel(
         c.domain || '域名列表',
         c.domain
@@ -522,6 +571,7 @@ export function mountCloud(scope, route, request, go, selected) {
                 button('管理解析', 'domain.open', { name: r.DomainName }, 'text'),
               ]),
             ),
+        recordFilter(c.items.length),
       ) +
       pagination(c.total, 50, c.page)
     )
@@ -537,6 +587,7 @@ export function mountCloud(scope, route, request, go, selected) {
           : '',
       ) +
       resourceError() +
+      receiptView(c) +
       panel(
         c.zone ? c.zoneName || '解析记录' : '授权域名',
         c.zone
@@ -559,6 +610,7 @@ export function mountCloud(scope, route, request, go, selected) {
                 button('管理解析', 'zone.open', { id: r.id, name: r.name }, 'text'),
               ]),
             ),
+        recordFilter(c.items.length),
       ) +
       pagination(c.total, 50, c.page)
     )
@@ -580,7 +632,9 @@ export function mountCloud(scope, route, request, go, selected) {
   function activePlan() {
     return state.plans?.find((p) => p.id === Number(planId)) || state.plans?.[0]
   }
+  const systemTargets = place.filter === 'systemTargets'
   function configsView() {
+    if (systemTargets) return targetsView()
     const plan = activePlan()
     if (plan) planId = plan.id
     const r = currentVersion()
@@ -667,16 +721,21 @@ export function mountCloud(scope, route, request, go, selected) {
   function targetsView() {
     return panel(
       '多云发布目标',
-      table(
-        ['名称', '云账号', '存储位置', '公开地址', '操作'],
-        state.targets.map((t) => [
-          e(t.name),
-          e(account(t.account_id)?.name || '账号已删除'),
-          `<span class="mono">${e(t.bucket + '/' + t.key)}</span><span class="secondary">${e(t.region)}</span>`,
-          `<a href="${e(t.url)}" target="_blank" rel="noreferrer">打开链接 ↗</a>`,
-          `<div class="toolbar">${button('测试', 'target.test', { id: t.id }, 'text')}${button('编辑', 'target.edit', { id: t.id }, 'text')}${button('删除', 'target.delete', { id: t.id }, 'text danger')}</div>`,
-        ]),
-      ),
+      (systemTargets
+        ? '<div class="notice">保存目标后，在下方选择同步目标并发布。公开地址必须与预置配置源一致。新增配置源需更新服务端引导文件并重新构建客户端。</div>'
+        : '<div class="notice">此处仅管理自定义文件。FastCat 客户端请前往「内容与发布 → 客户端配置」。</div>') +
+        table(
+          ['名称', '云账号', '存储位置', '公开地址', '操作'],
+          state.targets
+            .filter((t) => /(^|\/)fastcat-v2\.json$/.test(t.key) === systemTargets)
+            .map((t) => [
+              e(t.name),
+              e(account(t.account_id)?.name || '账号已删除'),
+              `<span class="mono">${e(t.bucket + '/' + t.key)}</span><span class="secondary">${e(t.region)}</span>`,
+              `<a href="${e(t.url)}" target="_blank" rel="noreferrer">打开链接 ↗</a>`,
+              `<div class="toolbar">${button('测试', 'target.test', { id: t.id }, 'text')}${button('编辑', 'target.edit', { id: t.id }, 'text')}${button('删除', 'target.delete', { id: t.id }, 'text danger')}</div>`,
+            ]),
+        ),
       button('添加目标', 'target.edit', {}, 'primary', 'plus'),
     )
   }
@@ -891,7 +950,9 @@ export function mountCloud(scope, route, request, go, selected) {
     const a = account(id)
     modal(
       a ? '编辑云账号' : '添加云账号',
-      '凭证加密保存在平台。编辑时留空会沿用原凭证，请按需授予云端权限。',
+      a
+        ? '留空沿用原凭证。更换凭证或站点时，先只读校验所选接口。校验失败保留原配置。'
+        : '凭证加密保存在平台。按实际用途授予云端权限。保存后可在账号卡片校验。',
       `<div class="form-grid">${field('name', '账号名称', a?.name || '', 'text', 'required maxlength="100"')}${select(
         'provider',
         '云厂商',
@@ -905,11 +966,12 @@ export function mountCloud(scope, route, request, go, selected) {
           { value: 'international', label: '国际站' },
         ],
         a?.site || 'china',
-      )}${field('key', 'AccessKey ID / SecretId / 公钥', '', 'password', 'autocomplete="new-password"')}${field('secret', 'AccessKey Secret / SecretKey / 私钥', '', 'password', 'autocomplete="new-password"')}<div class="span-2">${field('token', 'Cloudflare API Token / 临时安全令牌', '', 'password', 'autocomplete="new-password"')}</div><div class="span-2">${field('note', '备注（最多 2000 字）', a?.note || '', 'textarea', 'maxlength="2000" rows="5"')}<p class="help">卡片显示第一行非空备注。请勿填写密码、AccessKey 等敏感凭证。</p></div></div>${check('clear_token', '清除临时令牌')}${check('enabled', '启用此账号', a?.enabled ?? true)}`,
+      )}${field('key', 'AccessKey ID / SecretId / 公钥', '', 'password', 'autocomplete="new-password"')}${field('secret', 'AccessKey Secret / SecretKey / 私钥', '', 'password', 'autocomplete="new-password"')}<div class="span-2">${field('token', 'Cloudflare API Token / 临时安全令牌', '', 'password', 'autocomplete="new-password"')}</div><div class="span-2">${field('note', '备注（最多 2000 字）', a?.note || '', 'textarea', 'maxlength="2000" rows="5"')}<p class="help">卡片显示第一行非空备注。请勿填写密码、AccessKey 等敏感凭证。</p></div></div>${check('clear_token', '清除临时令牌')}${check('enabled', '启用此账号', a?.enabled ?? true)}${a ? '<div data-probe></div>' : ''}`,
       async (data) => {
         const accountId = await api('account.save', {
           ...Object.fromEntries(data),
           id: a?.id || 0,
+          revision: a?.revision || 0,
           enabled: data.has('enabled'),
           clear_token: data.has('clear_token'),
         })
@@ -953,6 +1015,10 @@ export function mountCloud(scope, route, request, go, selected) {
       )
       token.closest('.span-2').hidden = token.disabled
       showField(clear_token, !required && temporary)
+      if (a) {
+        form.querySelector('[data-probe]').innerHTML = probeFields({ ...a, provider: kind }, true)
+        wireProbe(form, true)
+      }
     }
     provider.addEventListener('change', changeProvider)
     changeProvider()
@@ -968,8 +1034,12 @@ export function mountCloud(scope, route, request, go, selected) {
         accountOptions((a) => a.provider !== 'cloudflare'),
         t?.account_id || '',
         'required',
-      )}${field('region', '存储地域', t?.region || (account(t?.account_id || accountOptions((a) => a.provider !== 'cloudflare')[0]?.value)?.provider === 'ucloud' ? 'cn-bj' : 'cn-hangzhou'), 'text', 'required')}${field('bucket', 'Bucket', t?.bucket || '', 'text', 'required')}</div><div class="toolbar" data-spacing="bottom">${button('读取已有 Bucket', 'target.buckets', {}, '', 'folder')}<div id="target-buckets"></div></div>${field('key', '发布对象路径', t?.key || 'config.json', 'text', 'required')}${field('url', '公开访问地址 / CDN（留空自动生成）', t?.url || '', 'url')}${check('public_read', '发布时将配置对象设为公开可读', t?.public_read ?? false)}${check('enabled', '启用此目标', t?.enabled ?? true)}`,
+      )}${field('region', '存储地域', t?.region || (account(t?.account_id || accountOptions((a) => a.provider !== 'cloudflare')[0]?.value)?.provider === 'ucloud' ? 'cn-bj' : 'cn-hangzhou'), 'text', 'required')}${field('bucket', 'Bucket', t?.bucket || '', 'text', 'required')}</div><div class="toolbar" data-spacing="bottom">${button('读取已有 Bucket', 'target.buckets', {}, '', 'folder')}<div id="target-buckets"></div></div>${field('key', '发布对象路径', t?.key || (systemTargets ? 'fastcat-v2.json' : 'config.json'), 'text', 'required')}${field('url', '公开访问地址 / CDN（留空自动生成）', t?.url || '', 'url')}${check('public_read', '发布时将配置对象设为公开可读', t?.public_read ?? false)}${check('enabled', '启用此目标', t?.enabled ?? true)}`,
       async (data) => {
+        if (/(^|\/)fastcat-v2\.json$/.test(String(data.get('key')).trim()) !== systemTargets)
+          throw new Error(
+            systemTargets ? '对象路径须以 fastcat-v2.json 结尾' : '此文件名由客户端配置专用',
+          )
         await api('target.save', {
           ...Object.fromEntries(data),
           id: t?.id || 0,
@@ -981,10 +1051,47 @@ export function mountCloud(scope, route, request, go, selected) {
       },
     )
   }
+  async function commitDns(c, cf, r, next, name) {
+    const request = {
+      account_id: c.account,
+      ...(cf ? { zone: c.zone } : { domain: c.domain }),
+      page: c.page,
+      record: (cf ? r?.id : r?.RecordId) || '',
+      ...(next ? { payload: next } : { confirmed: true }),
+    }
+    const reply = await api((cf ? 'cf' : 'dns') + (next ? '.save' : '.delete'), request)
+    ctx().dnsReceipt = {
+      account: c.account,
+      domain: c.domain,
+      zone: c.zone,
+      name,
+      when: Date.now(),
+      ok: reply?.fcp_verification === 'confirmed',
+    }
+    await queryResources()
+  }
+  async function removeRecord(index, cf) {
+    const c = { ...ctx() },
+      r = c.items[Number(index)]
+    const root = cf ? c.zoneName : c.domain
+    const name = recordName(r, root)
+    const impact = await api('refs', { domains: [name] })
+    if (!scope.isConnected || ctx().serial !== c.serial || dialog.open) return
+    modal(
+      '删除解析记录',
+      '删除后依赖此解析的服务可能无法访问。请核对关联范围。',
+      recordSummary(impact, r, null, root),
+      async () => commitDns(c, cf, r, null, name),
+      '确认删除',
+      true,
+    )
+  }
   function editDns(index, cf) {
     const c = ctx(),
       r = index !== undefined ? c.items[Number(index)] : null
-    const target = { account: c.account, domain: c.domain, zone: c.zone }
+    const target = { ...c }
+    let reviewed = '',
+      revision = 0
     const rootDomain = cf ? c.zoneName : c.domain
     const prefix = r ? (cf ? dnsPrefix(r.name, rootDomain) : r.RR) : ''
     const types = ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'NS', 'SRV', 'CAA']
@@ -1031,57 +1138,79 @@ export function mountCloud(scope, route, request, go, selected) {
     )
     modal(
       r ? '编辑解析记录' : '添加解析记录',
-      cf ? '保存后将直接更新 Cloudflare 上的记录。' : '保存后将直接更新阿里云上的解析记录。',
+      (cf ? 'Cloudflare' : '阿里云') + ' · 先预览记录和面板关联，确认后才会提交。',
       `<div class="form-grid">${field('name', '主机记录（前缀）', prefix, 'text', 'required placeholder="@ 或 www"')}${field('root_domain', '根域名', rootDomain, 'text', 'readonly aria-readonly="true"')}${select(
         'type',
         '记录类型',
         types.map((v) => ({ value: v, label: v })),
         r ? (cf ? r.type : r.Type) : 'A',
       )}</div>${field('value', '记录值', r ? (cf ? r.content : r.Value) : '', 'textarea')}${ttl}${field('priority', '优先级（MX / SRV 等）', r?.priority ?? r?.Priority ?? 10, 'number', 'min="0"')}${cf ? check('proxied', '启用 Cloudflare 代理', r?.proxied) : ''}${cf ? `<details><summary>高级记录参数（SRV / CAA 等）</summary>${field('advanced', 'JSON 参数', r?.data ? JSON.stringify({ data: r.data }, null, 2) : '{}', 'textarea', 'class="code"')}</details>` : ''}`,
-      async (data) => {
-        if (cf) {
-          const extra = JSON.parse(String(data.get('advanced') || '{}'))
-          const payload = {
-            type: data.get('type'),
-            name: dnsFullName(data.get('name'), rootDomain),
-            content: data.get('value'),
-            ttl: Number(data.get('ttl')),
-            proxied: data.has('proxied'),
-            ...extra,
-          }
-          if (['MX', 'SRV'].includes(payload.type)) payload.priority = Number(data.get('priority'))
-          payload.name = dnsFullName(data.get('name'), rootDomain)
-          if (payload.proxied) payload.ttl = 1
-          if (payload.data) delete payload.content
-          await api('cf.save', {
-            account_id: target.account,
-            zone: target.zone,
-            record: r?.id || '',
-            payload,
-          })
-        } else
-          await api('dns.save', {
-            account_id: target.account,
-            domain: target.domain,
-            record: r?.RecordId || '',
-            payload: {
-              RR: dnsPrefix(dnsFullName(data.get('name'), rootDomain), rootDomain),
-              Type: data.get('type'),
-              Value: data.get('value'),
-              TTL: Number(data.get('ttl')),
-              Priority: Number(data.get('priority')),
-            },
-          })
-        toast('解析记录已保存')
-        await queryResources()
+      async (data, form) => {
+        const version = revision
+        const name = dnsFullName(data.get('name'), rootDomain)
+        const extra = cf ? JSON.parse(String(data.get('advanced') || '{}')) : {}
+        if (!extra || typeof extra !== 'object' || Array.isArray(extra))
+          throw new Error('高级参数应为 JSON 对象')
+        const type = data.get('type'),
+          ttl = Number(data.get('ttl')),
+          value = data.get('value')
+        const payload = cf
+          ? {
+              content: value,
+              ...extra,
+              name,
+              type,
+              ttl,
+              proxied: data.has('proxied'),
+            }
+          : { RR: dnsPrefix(name, rootDomain), Type: type, Value: value, TTL: ttl }
+        if (['MX', 'SRV'].includes(type))
+          payload[cf ? 'priority' : 'Priority'] = Number(data.get('priority'))
+        if (payload.proxied) payload.ttl = 1
+        if (payload.data) delete payload.content
+        if (!payload.data && !String(cf ? payload.content : payload.Value).trim())
+          throw new Error('请填写记录值')
+        const domains = [...new Set(r ? [recordName(r, rootDomain), name] : [name])]
+        const impact = await api('refs', { domains })
+        if (!dialog.open || !form.isConnected || version !== revision) return false
+        const key = JSON.stringify([payload, impact])
+        if (reviewed !== key) {
+          const block = form.querySelector('[data-dns-review]')
+          block.innerHTML = recordSummary(impact, r, payload, rootDomain, extra)
+          if (reviewed)
+            block.insertAdjacentHTML(
+              'afterbegin',
+              '<p class="notice warn">面板关联有变化，请重新核对。</p>',
+            )
+          reviewed = key
+          form.querySelector('[type=submit]').textContent = '确认保存'
+          block.querySelector('.dns-impact').focus()
+          block.scrollIntoView({ block: 'nearest' })
+          return false
+        }
+        reviewed = ''
+        form.querySelector('[type=submit]').textContent = '预览变更'
+        await commitDns(target, cf, r, payload, name)
       },
-      '保存',
-      false,
-      { drawer: true },
+      '预览变更',
     )
+    const form = dialog.querySelector('form')
+    const syncPriority = () => {
+      const field = form.elements.priority
+      field.disabled = !['MX', 'SRV'].includes(form.elements.type.value)
+      field.closest('.field').hidden = field.disabled
+    }
+    form.elements.type.addEventListener('change', syncPriority)
+    syncPriority()
+    form.querySelector('.dialog-body').insertAdjacentHTML('beforeend', '<div data-dns-review></div>')
+    form.addEventListener('input', () => {
+      revision++
+      reviewed = ''
+      form.querySelector('[data-dns-review]').replaceChildren()
+      form.querySelector('[type=submit]').textContent = '预览变更'
+    })
     if (cf) {
-      const form = scope.querySelector('#modal-form'),
-        ttlInput = form.elements.ttl,
+      const ttlInput = form.elements.ttl,
         proxy = form.elements.proxied
       let dnsOnlyTtl = String(r?.ttl ?? 1)
       const sync = () => {
@@ -1201,7 +1330,7 @@ export function mountCloud(scope, route, request, go, selected) {
     modal(
       row ? '重装系统' : copy ? '新建同款服务器' : '创建服务器',
       row
-        ? `${row.name} · ${region}。重装会清除系统盘数据，请先备份。`
+        ? `${row.name} · ${region}。重装会清除系统盘数据，请先备份。` + impact(row.association)
         : `${region} · 创建 1 台实例，请先选择计费方式并查询价格。`,
       `${copy ? `<input type="hidden" name="source_instance" value="${e(copy.source_id)}"><input type="hidden" name="source_checksum" value="${e(copy.checksum)}"><div class="notice">仅复制配置，不复制文件或软件，不复用 IP。系统盘类型：${e(copy.system_disk.type)}；新建空数据盘：${e(copy.data_disks.map((d) => d.type + ' / ' + d.size + ' GiB').join('、') || '无')}。原安全组全部保留，可另外选择附加安全组。购买时长与自动续费请重新确认。</div>` : ''}<div class="form-grid">${
         row
@@ -1364,6 +1493,7 @@ export function mountCloud(scope, route, request, go, selected) {
           account_id: accountId,
           region,
           instance: reinstallId,
+          impact_version: row?.association?.impact_version,
           token,
           confirmed: true,
           vpc: subnets.find((item) => item.value === form.get('subnet'))?.vpc || '',
@@ -1837,6 +1967,7 @@ export function mountCloud(scope, route, request, go, selected) {
       })
     },
     'instance.same': ({ id }) => instanceForm('', id),
+    'instance.managed': (d) => go('managed', d.id),
     'instance.create': () => instanceForm(),
     'instance.reinstall': ({ id }) => instanceForm(id),
     'security.rule.edit': (d) => {
@@ -1952,7 +2083,9 @@ export function mountCloud(scope, route, request, go, selected) {
         )
       }
     },
-    'modal.close': () => dialog.close(),
+    'modal.close': () => {
+      if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close()
+    },
     refresh: () => refresh(),
     'account.filter': () =>
       modal(
@@ -2033,6 +2166,22 @@ export function mountCloud(scope, route, request, go, selected) {
       )
       await refresh()
     },
+    'account.probe': ({ id }) => {
+      const a = account(id)
+      modal(
+        '校验云账号',
+        a.name + ' · 只读检查所选接口。其他操作仍需相应的云端权限。',
+        probeFields(a, false),
+        async (data) => {
+          const result = await api('account.verify', { account_id: id, ...Object.fromEntries(data) })
+          await refresh()
+          if (!result.ok) throw new Error(result.reason)
+          toast('所选接口校验通过')
+        },
+        '开始校验',
+      )
+      wireProbe(dialog.querySelector('form'))
+    },
     'account.test': async (d) => {
       await api('cf.test', { account_id: d.id })
       toast('Cloudflare Token 验证通过')
@@ -2041,7 +2190,10 @@ export function mountCloud(scope, route, request, go, selected) {
       const a = account(d.id)
       confirm(
         '删除云账号',
-        '删除本地凭证，不会删除云端资源。被发布目标引用的账号不能删除。',
+        '删除本地凭证，不会删除云端资源。' +
+          (a.references.length
+            ? '请先解除分发目标引用 · ' + a.references.join('、')
+            : '关联托管服务器的云账号受保护。'),
         a.name,
         async (confirmed) => {
           await api('account.delete', { id: a.id, confirmed })
@@ -2097,18 +2249,56 @@ export function mountCloud(scope, route, request, go, selected) {
       ctx().marker = ctx().history.pop() || ''
       await queryResources()
     },
+    'object.impact': async ({ key }) => {
+      const c = ctx(),
+        obj = c.items.find((x) => x.key === key)
+      const review = await api('object.impact', {
+        account_id: c.account,
+        region: c.region,
+        bucket: c.bucket,
+        key,
+      })
+      modal(
+        '文件与引用',
+        c.bucket + ' / ' + key,
+        `<p>${e(obj.modified)} · ${bytes(obj.size)}</p>${obj.etag ? '<p class="help">ETag · ' + e(obj.etag) + '</p>' : ''}${describeObject(review)}`,
+        async () => {},
+        '关闭',
+      )
+    },
     'object.upload': () => {
       const c = { ...ctx() }
+      let reviewed = ''
       modal(
         '上传文件',
         `上传到 ${c.bucket}。同名对象会被覆盖；单文件最大 20 MB，不修改公开访问权限。`,
         field('file', '选择文件', '', 'file', 'required') +
-          field('key', '对象路径（留空使用当前目录 + 文件名）', c.prefix),
+          field('key', '对象路径（留空使用当前目录 + 文件名）', c.prefix) +
+          '<div data-references></div>',
         async (data, form) => {
           const file = form.querySelector('[type=file]').files[0]
           if (file.size > 20 * 1024 * 1024) throw new Error('单文件最大 20 MB')
           let key = String(data.get('key') || '')
           if (!key || key.endsWith('/')) key += file.name
+          const preview = await api('object.impact', {
+            account_id: c.account,
+            region: c.region,
+            bucket: c.bucket,
+            key,
+          })
+          if (
+            !form.isConnected ||
+            !dialog.open ||
+            form.elements.key.value !== data.get('key') ||
+            form.elements.file.files[0] !== file
+          )
+            return false
+          if ((preview.references.length || preview.published) && preview.review !== reviewed) {
+            reviewed = preview.review
+            form.querySelector('[data-references]').innerHTML = describeObject(preview)
+            form.querySelector('[type=submit]').textContent = '已核对引用，确认覆盖'
+            return false
+          }
           await api(
             'object.upload',
             {
@@ -2116,6 +2306,7 @@ export function mountCloud(scope, route, request, go, selected) {
               region: c.region,
               bucket: c.bucket,
               key,
+              review: preview.review,
               confirmed: true,
             },
             { file },
@@ -2125,6 +2316,12 @@ export function mountCloud(scope, route, request, go, selected) {
         },
         '上传并确认覆盖',
       )
+      const form = dialog.querySelector('form')
+      form.addEventListener('input', () => {
+        reviewed = ''
+        form.querySelector('[data-references]').replaceChildren()
+        form.querySelector('[type=submit]').textContent = '上传并确认覆盖'
+      })
     },
     'object.download': async (d) => {
       const c = ctx()
@@ -2134,39 +2331,39 @@ export function mountCloud(scope, route, request, go, selected) {
         { download: d.key.split('/').at(-1) },
       )
     },
-    'object.delete': (d) => {
+    'object.delete': async ({ key }) => {
       const c = { ...ctx() }
-      confirm(
+      const destination = { account_id: c.account, region: c.region, bucket: c.bucket, key }
+      const preview = await api('object.impact', destination)
+      modal(
         '删除云端文件',
-        '此操作直接删除云端对象，请确认你已有需要的备份。',
-        d.key,
-        async (confirmed) => {
-          await api('object.delete', {
-            account_id: c.account,
-            region: c.region,
-            bucket: c.bucket,
-            key: d.key,
-            confirmed,
-          })
+        '核对引用和备份后再确认删除。',
+        `<strong>${e(c.bucket)} / ${e(key)}</strong>${describeObject(preview)}`,
+        async () => {
+          await api('object.delete', { ...destination, review: preview.review, confirmed: true })
           toast('文件已删除')
           await queryResources()
         },
+        '确认删除',
+        true,
       )
     },
     'instance.refund': async (d) => {
       const c = { ...ctx() }
       const args = { account_id: c.account, region: c.region, instance: d.id }
+      const association = c.items.find((r) => r.id === d.id)?.association
       const quote = await api('instance.refund.quote', args)
       let usable = true
       modal(
         '退订退款',
-        '云端报价有效期 5 分钟；提交后停止服务，请先备份。',
+        '云端报价有效期 5 分钟，提交后停止服务，请先备份。' + impact(association),
         `<p><strong>${e(quote.name)}</strong> · ${e(quote.instance)} · ${e(c.region)}</p><p>可退金额：<strong>${e(quote.amount)} ${e(quote.currency)}</strong></p><p>当前状态：${e(quote.status)}</p><div class="notice warn">${e(quote.impact)}</div>${quote.detail ? `<p>${e(quote.detail)}</p>` : ''}`,
         async (_data, form) => {
           if (!usable) return
           usable = false
           try {
             const result = await api('instance.refund.submit', {
+              impact_version: association?.impact_version,
               ...args,
               quote_token: quote.token,
               confirmed: true,
@@ -2187,13 +2384,16 @@ export function mountCloud(scope, route, request, go, selected) {
       )
     },
     'instance.action': (d) => {
+      const association = ctx().items.find((r) => r.id === d.id)?.association
       const c = { ...ctx() }
       confirm(
         { start: '开机', stop: '关机', reboot: '重启' }[d.operation] + '实例',
-        `实例 ${d.id} · ${c.region}。操作可能产生费用或中断业务，提交后请刷新确认最终状态。`,
+        `实例 ${d.id} · ${c.region}。操作可能产生费用或中断业务，提交后请刷新确认最终状态。` +
+          (d.operation === 'start' ? '' : impact(association)),
         d.id,
         async (confirmed) => {
           await api('instance.action', {
+            impact_version: association?.impact_version,
             account_id: c.account,
             region: c.region,
             project: c.project || '',
@@ -2212,18 +2412,7 @@ export function mountCloud(scope, route, request, go, selected) {
       await queryResources()
     },
     'dns.edit': (d) => editDns(d.index, false),
-    'dns.delete': (d) => {
-      const c = { ...ctx() },
-        r = c.items[Number(d.index)]
-      confirm('删除解析记录', `${r.RR} / ${r.Type} / ${r.Value}`, r.RecordId, async (confirmed) => {
-        await api('dns.delete', {
-          account_id: c.account,
-          record: r.RecordId,
-          confirmed,
-        })
-        await queryResources()
-      })
-    },
+    'dns.delete': (d) => removeRecord(d.index, false),
     'zone.open': async (d) => {
       const zone = ctx().items.find((row) => row.id === d.id)
       Object.assign(ctx(), {
@@ -2240,24 +2429,7 @@ export function mountCloud(scope, route, request, go, selected) {
       await queryResources()
     },
     'cf.edit': (d) => editDns(d.index, true),
-    'cf.delete': (d) => {
-      const c = { ...ctx() },
-        r = c.items[Number(d.index)]
-      confirm(
-        '删除 Cloudflare 记录',
-        `${r.name} / ${r.type} / ${r.content || ''}`,
-        r.id,
-        async (confirmed) => {
-          await api('cf.delete', {
-            account_id: c.account,
-            zone: c.zone,
-            record: r.id,
-            confirmed,
-          })
-          await queryResources()
-        },
-      )
-    },
+    'cf.delete': (d) => removeRecord(d.index, true),
     'config.tab': async (d) => {
       if (d.tab === configTab || (dirtyConfig() && !(await ask('配置尚未保存，确定切换配置页？'))))
         return
@@ -3158,6 +3330,7 @@ export function mountCloud(scope, route, request, go, selected) {
   })
 
   scope.addEventListener('input', (event) => {
+    if (event.target.matches('.dns-filter input')) return filterRows(event.target)
     if (!event.target.closest('#config-form')) return
     const revision = currentVersion()
     if (revision) revision._uiDirty = true
@@ -3202,10 +3375,19 @@ export function mountCloud(scope, route, request, go, selected) {
       await refresh()
       if (!scope.isConnected) return
       const initial = account(selected)
-      if (initial && initial.enabled && ['servers', 'cloudflare'].includes(route)) {
+      if (
+        initial &&
+        initial.enabled &&
+        ['servers', 'cloudflare', 'gtm', 'storage', 'dns'].includes(route)
+      ) {
         const c = ctx()
         c.account = String(initial.id)
-        c.region = defaults[initial.provider] || 'cn-hangzhou'
+        c.region = place.region || defaults[initial.provider] || 'cn-hangzhou'
+        if (route === 'servers') {
+          c.project = place.project || ''
+          c.page = place.page || 1
+          c.instance = place.instance
+        }
         render()
         await queryResources()
       }

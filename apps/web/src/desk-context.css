@@ -1,0 +1,58 @@
+.deskFacts {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.deskFacts .deskFactTabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 8px;
+}
+.deskFacts .deskFactTabs button {
+  flex: 1;
+  border: 0;
+  padding: 7px;
+  background: transparent;
+}
+.deskFacts .deskFactTabs button[aria-pressed='true'] {
+  color: var(--primary);
+  background: var(--bg2);
+  font-weight: 650;
+}
+.deskFacts dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+}
+.deskFacts dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.deskFacts :is(small, dt) {
+  color: var(--quiet);
+}
+.deskFacts article {
+  border-top: 1px solid var(--border);
+  padding: 12px 0;
+  line-height: 1.6;
+}
+.deskFacts article p {
+  white-space: pre-wrap;
+  margin: 5px 0;
+}
+.deskFacts select,
+.deskFacts input {
+  min-width: 0;
+  max-width: 100%;
+}
+.deskFacts .deskReference {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr) auto;
+}

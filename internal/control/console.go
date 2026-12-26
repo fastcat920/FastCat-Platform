@@ -2,6 +2,7 @@ package control
 
 import (
 	"encoding/json"
+	"fastcat.local/platform/sdk/remote"
 	"net/http"
 	"time"
 
@@ -11,7 +12,46 @@ import (
 
 // The website and self-service applications share the wallet, profile and store.
 // A browser never needs a VPN enrollment, network document or session key.
+type clientFeatures struct {
+	Links    remote.SiteLinks `json:"links"`
+	Revision int64            `json:"revision"`
+	Support  bool             `json:"support"`
+	Store    bool             `json:"store"`
+	Invite   bool             `json:"invite"`
+	Latency  string           `json:"latency"`
+}
+
+const clientFeatureQuery = "SELECT revision,support,store,invite,latency,links FROM client_features WHERE singleton"
+
+func (s *Server) clientFeatures(q *request) (any, error) {
+	var f clientFeatures
+	if q.r.Method == "GET" {
+		err := s.DB.QueryRow(q, clientFeatureQuery).Scan(&f.Revision, &f.Support, &f.Store, &f.Invite, &f.Latency, &f.Links)
+		return f, err
+	}
+	var in struct {
+		Links    *remote.SiteLinks `json:"links"`
+		Revision int64             `json:"revision"`
+		Support  *bool             `json:"support"`
+		Store    *bool             `json:"store"`
+		Invite   *bool             `json:"invite"`
+		Latency  *string           `json:"latency"`
+	}
+	if q.decode(&in) != nil || in.Links != nil && (!in.Links.Valid() || in.Invite != nil) || in.Revision < 1 || in.Invite == nil && (in.Support == nil || in.Store == nil || in.Latency == nil) || in.Invite != nil && (in.Support != nil || in.Store != nil || in.Latency != nil) || in.Latency != nil && *in.Latency != "" && *in.Latency != "number" && *in.Latency != "icon" {
+		return nil, bad
+	}
+	tag, err := s.DB.Exec(q, "UPDATE client_features SET revision=revision+1,support=coalesce($2,support),store=coalesce($3,store),invite=coalesce($4,invite),latency=coalesce($5,latency),links=coalesce($6,links) WHERE singleton AND revision=$1", in.Revision, in.Support, in.Store, in.Invite, in.Latency, in.Links)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() != 1 {
+		return nil, conflict
+	}
+	return api.Result{OK: true}, nil
+}
 func (s *Server) webRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /v1/admin/client-features", s.wrap(s.clientFeatures, "admin"))
+	m.HandleFunc("POST /v1/admin/client-features", s.wrap(s.clientFeatures, "admin"))
 	m.HandleFunc("GET /v1/public/features", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -25,7 +65,12 @@ func (s *Server) webRoutes(m *http.ServeMux) {
 			sendError(w, err)
 			return
 		}
-		fields := map[string]any{"signup": cfg.Enabled, "invite_required": cfg.Invite, "verify_email": cfg.Verify, "payments": enabled || s.BeginPayment != nil || s.Gateway != nil, "simulation": s.Simulation}
+		var f clientFeatures
+		if err := s.DB.QueryRow(r.Context(), clientFeatureQuery).Scan(&f.Revision, &f.Support, &f.Store, &f.Invite, &f.Latency, &f.Links); err != nil {
+			sendError(w, err)
+			return
+		}
+		fields := map[string]any{"client_features": f, "signup": cfg.Enabled, "invite_required": cfg.Invite, "verify_email": cfg.Verify, "payments": enabled || s.BeginPayment != nil || s.Gateway != nil, "simulation": s.Simulation}
 		if r.Header.Get("X-FCP-Platform") != "" {
 			c, err := panelCatalog(r.Context(), s.DB)
 			if err != nil {
@@ -119,7 +164,8 @@ func (s *Server) lookup(q *request) (any, error) {
 }
 func (s *Server) reviewWithdrawal(q *request) (any, error) {
 	var destination string
-	e := s.DB.QueryRow(q, "SELECT destination FROM withdrawals WHERE id=$1 AND status='requested'", q.r.PathValue("id")).Scan(&destination)
+	e := s.DB.QueryRow(q, `SELECT destination FROM withdrawals w WHERE id=$1 AND (status='requested' OR (status='approved' AND
+ (SELECT stage='processing' AND actor=$2 FROM payout_events WHERE withdrawal=w.id ORDER BY revision DESC LIMIT 1)))`, q.r.PathValue("id"), q.staff.ID).Scan(&destination)
 	if e == pgx.ErrNoRows {
 		return nil, conflict
 	}

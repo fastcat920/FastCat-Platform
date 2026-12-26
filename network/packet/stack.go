@@ -142,7 +142,7 @@ func (p *Stack) Write(b []byte) bool {
 	default:
 		return false
 	}
-	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), b...))})
+	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(b)})
 	defer pkt.DecRef()
 	p.nic.InjectInbound(proto, pkt)
 	return true
@@ -155,10 +155,46 @@ func (p *Stack) Read() []byte {
 		return nil
 	}
 	defer pkt.DecRef()
-	v := pkt.ToView()
-	defer v.Release()
-	return append([]byte(nil), v.AsSlice()...)
+	dst := make([]byte, pkt.Size())
+	copyPacketViews(dst, pkt)
+	return dst
 }
+
+// ReadInto copies directly from the packet views into caller-owned storage.
+func (p *Stack) ReadInto(dst []byte, wait bool) int {
+	var pkt *stack.PacketBuffer
+	if wait {
+		pkt = p.nic.ReadContext(p.ctx)
+	} else {
+		pkt = p.nic.Read()
+	}
+	if pkt == nil {
+		return 0
+	}
+	defer pkt.DecRef()
+	if pkt.Size() > len(dst) {
+		return 0
+	}
+	return copyPacketViews(dst, pkt)
+}
+
+// dst must fit pkt.Size(). The reserved prefix is not part of the packet.
+// Borrow the views only while the caller holds its packet reference.
+func copyPacketViews(dst []byte, pkt *stack.PacketBuffer) int {
+	views, skip := pkt.AsViewList()
+	n := 0
+	for v := views.Front(); v != nil; v = v.Next() {
+		part := v.AsSlice()
+		if skip >= len(part) {
+			skip -= len(part)
+			continue
+		}
+		n += copy(dst[n:], part[skip:])
+		skip = 0
+	}
+	return n
+}
+
 func (p *Stack) bridge(network string, id stack.TransportEndpointID, conn net.Conn) {
 	defer conn.Close()
 	end := context.AfterFunc(p.ctx, func() { conn.Close() })
@@ -235,8 +271,14 @@ func (p *Stack) resolve(c net.Conn, network string) {
 	}
 }
 func datagrams(c net.Conn, r Pipe) {
-	renew := func() { until := time.Now().Add(60 * time.Second); c.SetDeadline(until); r.SetDeadline(until) }
-	renew()
+	// One idle clock per bidirectional flow. Only touch transport deadlines
+	// on expiry, so both blocked reads and blocked writes still unblock.
+	idle := newFlowIdle(60*time.Second, func() {
+		now := time.Now()
+		_ = c.SetDeadline(now)
+		_ = r.SetDeadline(now)
+	})
+	defer idle.stop()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -250,20 +292,24 @@ func datagrams(c net.Conn, r Pipe) {
 			if n == 0 {
 				continue
 			}
-			renew()
+			if !idle.touch() {
+				return
+			}
 			if protocol.WritePacket(r, b[:n]) != nil {
 				return
 			}
 		}
 	}()
-	b := make([]byte, 65535)
+	scratch := make([]byte, 1536)
 	for {
-		n, e := protocol.ReadPacket(r, b)
+		b, e := protocol.ReadSizedPacket(r, scratch)
 		if e != nil {
 			break
 		}
-		renew()
-		if _, e = c.Write(b[:n]); e != nil {
+		if !idle.touch() {
+			break
+		}
+		if _, e = c.Write(b); e != nil {
 			break
 		}
 	}

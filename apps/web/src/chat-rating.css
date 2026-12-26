@@ -1,0 +1,41 @@
+.chatRating {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  min-width: 0;
+}
+.chatRatingDone {
+  color: var(--ok);
+}
+.chatStars {
+  display: flex;
+  max-width: 245px;
+}
+.chatStars button {
+  min-height: 44px;
+  min-width: 0;
+  padding: 6px;
+  flex: 1;
+  color: var(--primary);
+  border: 0;
+  background: transparent;
+}
+.chatStars button[aria-pressed='true'] {
+  background: var(--bg2);
+}
+.chatStars svg.lucide {
+  width: 22px;
+  height: 22px;
+}
+.chatRatingActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chatRatingActions small {
+  color: var(--quiet);
+}

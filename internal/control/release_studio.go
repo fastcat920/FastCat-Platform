@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,7 +58,14 @@ func (s *Server) releaseStudio(q *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"scheduled": plans, "exceptions": issues, "auto_available": s.DesktopUpdateKey != "", "current": c.Revision, "releases": c.Releases, "history": history, "stats": stats}, nil
+	pause, err := projection(q, s.DB, `SELECT h.platform,h.build,CASE WHEN h.action='pause' THEN '管理员手动暂停' ELSE coalesce(nullif(e.fields->>'reason',''),'健康检查触发暂停') END reason
+FROM (SELECT DISTINCT ON (platform) platform,action,revision,build FROM client_release_history ORDER BY platform,revision DESC) h
+LEFT JOIN notification_events e ON e.kind='desktop.alert' AND e.target='' AND e.ref='stop/'||h.revision::text
+WHERE h.action IN ('pause','stop')`)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"paused": pause, "scheduled": plans, "exceptions": issues, "auto_available": s.DesktopUpdateKey != "", "current": c.Revision, "releases": c.Releases, "history": history, "stats": stats}, nil
 }
 
 // Compute integrity metadata from the permanent link. No upload, local file or signing key.
@@ -159,10 +167,11 @@ func (s *Server) applyRelease(q *request) (any, error) {
 		if tag.RowsAffected() != 1 {
 			return nil, conflict
 		}
+		q.task = &taskContext{Reference: "取消定时发布 · " + strconv.FormatInt(in.Schedule, 10), State: "saved"}
 		return c, nil
 	}
 	r := in.Release
-	if in.PublishAt != 0 && (in.Action != "publish" || r.Desktop == nil || in.PublishAt <= time.Now().Unix() || in.PublishAt > time.Now().AddDate(1, 0, 0).Unix()) {
+	if in.PublishAt != 0 && (in.Action != "publish" || in.PublishAt <= time.Now().Unix() || in.PublishAt > time.Now().AddDate(1, 0, 0).Unix()) {
 		return nil, bad
 	}
 	index := slices.IndexFunc(c.Releases, func(v remote.Release) bool { return v.Platform == r.Platform })
@@ -285,8 +294,12 @@ func (s *Server) applyRelease(q *request) (any, error) {
 		}
 		return recordReleaseTargets(q, tx, remote.Document{Deployment: remote.PanelDeployment, Expires: 253402300799, Releases: c.Releases})
 	})
-	if in.PublishAt > 0 && err == nil {
-		return panelCatalog(q, s.DB)
+	if err == nil {
+		q.task = &taskContext{Reference: r.Platform + " · " + r.Version + " (" + strconv.FormatInt(r.Build, 10) + ")", State: "saved"}
+		if in.PublishAt > 0 {
+			q.task.State = "scheduled"
+			return panelCatalog(q, s.DB)
+		}
 	}
 	return c, err
 }

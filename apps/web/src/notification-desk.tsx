@@ -1,9 +1,9 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { Bell } from 'lucide-react'
-import { useApp, useLoad, useTask, Modal } from './ui'
+import { useApp, useTask, Modal } from './ui'
 import { useSpace, type PageKey } from './workspace'
 import { InboxBot, InboxPreferences } from './notification-inbox'
-import { describe } from './api'
+import { describe, key } from './api'
 import './notification-desk.css'
 
 type Item = {
@@ -19,6 +19,8 @@ type Item = {
 type Feed = { unread: number; items: Item[] }
 const inbox = '/v1/admin/inbox'
 const links: PageKey[] = [
+  'versions',
+  'config',
   'orders',
   'desk',
   'seats',
@@ -122,7 +124,16 @@ export function StaffBell() {
       const dest = links.find((k) => k === item?.destination)
       if (dest && can(dest)) {
         show(false)
-        visit(dest, item?.resource ? { id: item.resource } : {})
+        visit(dest, {
+          ...(item?.resource ? { id: item.resource } : {}),
+          ...(dest === 'config'
+            ? { filter: 'targets' }
+            : dest === 'versions'
+              ? { filter: 'history' }
+              : dest === 'lines'
+                ? { filter: 'node' }
+                : {}),
+        })
       }
     })
   }
@@ -202,6 +213,9 @@ export function StaffBell() {
                       {item.title}
                     </b>
                     <span>{item.body}</span>
+                    {links.some((k) => k === item.destination && !can(k)) && (
+                      <small>当前账号仅可阅读此通知，无法打开关联页面。</small>
+                    )}
                     <small>{new Date(item.created * 1000).toLocaleString()}</small>
                   </button>
                 ))}
@@ -238,39 +252,150 @@ type Duty = {
   autoAssign: boolean
   revision: number
 }
+type DeskShift = {
+  supervisor: boolean
+  allowed: boolean
+  seat_enabled: boolean
+  max_capacity: number
+  foreground: boolean
+  active: boolean
+  available: boolean
+  dispatch_enabled: boolean
+  pushable: boolean
+  settings: Duty
+  capabilities: string[]
+}
 const dutyPath = '/v1/admin/support/duty'
-export function DutySettings() {
-  const { api, notify, reload } = useApp()
+export function useDeskShift() {
+  const { api } = useApp()
+  const [data, update] = useState<DeskShift>()
+  const [failed, markFailed] = useState(false)
+  const [view] = useState(key)
+  const serial = useRef(0)
+  const report = useCallback(
+    async (visible: boolean) => {
+      // Logout clears staff synchronously before the view unmounts.
+      // The revoked session can no longer send a final hidden heartbeat.
+      if (!api.staff) return
+      const sequence = ++serial.current
+      try {
+        const current = await api.request<DeskShift>('/v1/admin/support/heartbeat', {
+          view,
+          visible,
+          sequence,
+        })
+        if (visible && sequence === serial.current) {
+          update(current)
+          markFailed(false)
+        }
+      } catch {
+        if (visible && sequence === serial.current) markFailed(true)
+      }
+    },
+    [api, view],
+  )
+  useEffect(() => {
+    const refresh = () => void report(!document.hidden)
+    const leave = () => void report(false)
+    refresh()
+    const interval = window.setInterval(() => {
+      if (!document.hidden) refresh()
+    }, 30000)
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('pagehide', leave)
+    window.addEventListener('pageshow', refresh)
+    return () => {
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('pagehide', leave)
+      window.removeEventListener('pageshow', refresh)
+      leave()
+    }
+  }, [report])
+  return { data, failed, report }
+}
+export function DutySettings({ data, failed, report }: ReturnType<typeof useDeskShift>) {
+  const { api, notify } = useApp()
   const [edit, set] = useState<Duty>()
-  const { busy, submit } = useTask()
-  const { data } = useLoad<{ allowed: boolean; settings: Duty; active: boolean }>(dutyPath, 30000)
-  if (!data?.allowed) return null
+  const { busy, submit, run } = useTask()
+  if (failed && !data) return <button onClick={() => void report(true)}>重试同步值班状态</button>
+  if (!data || !data.allowed)
+    return data?.seat_enabled === false ? <small>坐席已停用，请联系主管</small> : null
+  const save = async (next: Duty) => {
+    try {
+      await api.request(dutyPath, next)
+      set(undefined)
+      notify('值班设置已保存')
+    } finally {
+      await report(!document.hidden)
+    }
+  }
+  const { settings } = data
+  const state = failed
+    ? '状态同步失败'
+    : !data.active
+      ? '未值班'
+      : !settings.autoAssign
+        ? '手动接待'
+        : !data.dispatch_enabled
+          ? '全局派单暂停'
+          : data.available
+            ? '可自动接单'
+            : '接待已满'
+  const stale = edit && edit.revision !== settings.revision
   const hhmm = (v: number) =>
     [Math.floor(v / 60), v % 60].map((n) => String(n).padStart(2, '0')).join(':')
   const minutes = (v: string) => Number(v.slice(0, 2)) * 60 + Number(v.slice(3))
   return (
     <>
-      <button aria-label="值班设置" onClick={() => set(data.settings)}>
-        {data.active ? '值班中' : '未值班'} · {data.settings.autoAssign ? '自动接待' : '手动接待'}
-      </button>
+      <div className="deskShift">
+        <button aria-label="值班设置" onClick={() => set(settings)} disabled={busy}>
+          {state} · 设置
+        </button>
+        {failed ? (
+          <button disabled={busy} onClick={() => void report(true)}>
+            重试
+          </button>
+        ) : (
+          (settings.mode === 'auto' || settings.mode === 'off') && (
+            <button
+              disabled={busy}
+              onClick={() =>
+                run(() => save({ ...settings, mode: settings.mode === 'auto' ? 'off' : 'auto' }))
+              }
+            >
+              {settings.mode === 'auto' ? '暂停接待' : '在线值班'}
+            </button>
+          )
+        )}
+      </div>
       {edit && (
         <Modal title="值班设置" close={() => set(undefined)} locked={busy}>
-          <form
-            className="stack"
-            onSubmit={submit(async () => {
-              await api.request(dutyPath, edit)
-              reload()
-              set(undefined)
-              notify('值班设置已保存')
-            })}
-          >
+          <form className="stack" onSubmit={submit(() => save(edit))}>
+            <small role="status">
+              {failed
+                ? '状态同步失败，请检查网络。'
+                : [
+                    data.foreground ? '前台在线' : '前台离线',
+                    data.pushable ? '已登记推送' : '未登记推送',
+                    data.active ? '值班中' : '未值班',
+                    state,
+                  ]
+                    .filter((v, i, a) => a.indexOf(v) === i)
+                    .join(' · ')}
+            </small>
+            {stale && (
+              <button type="button" onClick={() => set(settings)}>
+                设置已变更，载入最新设置
+              </button>
+            )}
             <label>
               接收时间
               <select value={edit.mode} onChange={(e) => set({ ...edit, mode: e.target.value })}>
-                <option value="auto">坐席在线时</option>
+                <option value="auto">工作台在前台时</option>
                 <option value="on">始终值班</option>
                 <option value="schedule">每天固定时段</option>
-                <option value="off">暂停接待提醒</option>
+                <option value="off">暂停接待</option>
               </select>
             </label>
             {edit.mode === 'schedule' && (
@@ -303,6 +428,9 @@ export function DutySettings() {
               />
               值班期间自动接待
             </label>
+            {!data.dispatch_enabled && (
+              <small>全局派单已暂停，仍可手动接待。开启全局派单后将按个人设置接单。</small>
+            )}
             {edit.autoAssign && (
               <label>
                 最多同时接待（人）
@@ -310,16 +438,29 @@ export function DutySettings() {
                   type="number"
                   required
                   min={1}
-                  max={50}
+                  max={data.max_capacity}
                   value={edit.capacity}
                   onChange={(e) => set({ ...edit, capacity: Number(e.target.value) })}
                 />
               </label>
             )}
             <small>
-              自动分配优先选择会话较少的值班客服。暂停接待后，已接手的会话仍需你处理或退回队列。
+              {edit.mode === 'auto'
+                ? '离开工作台后停止自动接单，仍可接收已开启的推送。'
+                : edit.mode === 'off'
+                  ? '暂停后，已接手的会话仍需你处理或退回队列。'
+                  : '值班时段内，即使工作台不在前台也可接单。'}
+              同时接待上限为 {data.max_capacity} 人。
             </small>
-            <button disabled={busy} className="primary">
+            {edit.mode === 'schedule' && edit.start === edit.end && (
+              <small>开始和结束时间不能相同</small>
+            )}
+            <button
+              disabled={
+                busy || !!stale || failed || (edit.mode === 'schedule' && edit.start === edit.end)
+              }
+              className="primary"
+            >
               保存值班设置
             </button>
           </form>

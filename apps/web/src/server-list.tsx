@@ -192,6 +192,7 @@ export function ServerSection({
   pick,
   view,
   toggle,
+  association,
   actions,
   label,
   tools,
@@ -205,6 +206,7 @@ export function ServerSection({
   pick: (ids: string[]) => void
   view: (m: Machine) => void
   toggle: (m: Machine) => void
+  association: (m: Machine) => ReactNode
   actions: (m: Machine) => ReactNode
   label: (m: Machine) => string
   tools: ReactNode
@@ -230,9 +232,14 @@ export function ServerSection({
               )
             }
           />
-          <button className="itemName" onClick={() => view(m)}>
-            {m.name}
-          </button>
+          {m.pending_until ? (
+            <strong>{m.name}</strong>
+          ) : (
+            <button className="itemName" onClick={() => view(m)}>
+              {m.name}
+            </button>
+          )}
+          {association(m)}
         </div>
       ),
     ],

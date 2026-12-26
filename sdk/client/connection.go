@@ -1,6 +1,7 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -30,8 +31,12 @@ type Connection struct {
 	Roots         *x509.CertPool
 	FallbackRoots *x509.CertPool
 	Group, Line   string
-	Timeout       time.Duration
-	IdleTimeout   time.Duration
+	// Optional, immutable hints for the initial race. Never grant access.
+	LatencyVersion string
+	LatencyAt      time.Time
+	Latencies      map[string]Latency
+	Timeout        time.Duration
+	IdleTimeout    time.Duration
 
 	mu                          sync.Mutex
 	links                       []*link
@@ -167,7 +172,7 @@ func (c *Connection) removeAll() {
 		c.cancelGrowth()
 	}
 }
-func (c *Connection) choose(ctx context.Context, cl Client, line, group string, failed api.Line, recovering bool) (*Selection, *x509.CertPool, networkSnapshot, error) {
+func (c *Connection) choose(ctx context.Context, cl Client, line, group string, failed api.Line, recovering bool, preferred string) (*Selection, *x509.CertPool, networkSnapshot, error) {
 	var snapshot networkSnapshot
 	n, err := cl.Network(ctx)
 	if err != nil {
@@ -188,7 +193,26 @@ func (c *Connection) choose(ctx context.Context, cl Client, line, group string, 
 			roots = c.FallbackRoots
 		}
 	}
-	next, err := cl.choose(ctx, lines, roots, "", c.timeout(), recovering)
+	if !recovering && preferred == "" && n.Version != "" && n.Version == c.LatencyVersion && time.Since(c.LatencyAt) < NetworkInterval {
+		rank := func(line api.Line) int64 {
+			v := c.Latencies[line.ID]
+			if v.Status == "ok" && v.Millis > 0 {
+				return v.Millis
+			}
+			return 1 << 60
+		}
+		slices.SortStableFunc(lines, func(a, b api.Line) int { return cmp.Compare(rank(a), rank(b)) })
+	}
+	initial := 3
+	if recovering {
+		initial = 6
+	} else if preferred != "" {
+		if i := slices.IndexFunc(lines, func(l api.Line) bool { return l.ID == preferred }); i >= 0 {
+			lines[i], lines[0] = lines[0], lines[i]
+			initial = 1
+		}
+	}
+	next, err := cl.choose(ctx, lines, roots, "", c.timeout(), true, initial)
 	if errors.Is(err, ErrUnavailable) && next != nil && len(next.Results) > 0 {
 		// Propagate an explicit rejection of the device, even if it happens
 		// between the authorized network read and the grant request.
@@ -256,12 +280,16 @@ func (c *Connection) refresh(ctx context.Context, failed *link) (*link, error) {
 			avoid = api.Line{}
 		}
 		cl, gen, line, group := c.API, c.generation, c.Line, c.Group
+		preferred := ""
+		if old.live() && !old.renew.IsZero() && failed == nil {
+			preferred = old.Line.ID
+		}
 		call, cancel := context.WithCancel(ctx)
 		c.refreshing = true
 		c.cancelRefresh = cancel
 		c.workers.Add(1)
 		c.mu.Unlock()
-		next, roots, snapshot, err := c.choose(call, cl, line, group, avoid, recovering)
+		next, roots, snapshot, err := c.choose(call, cl, line, group, avoid, recovering, preferred)
 		c.workers.Done()
 		cancel()
 		c.mu.Lock()

@@ -162,7 +162,7 @@ final class Objects
         }
         foreach ($xml->Contents ?? [] as $r) {
             if (!isset($rows[(string)$r->Key])) {
-                $rows[(string)$r->Key] = ['key' => (string)$r->Key,'directory' => false,'size' => (int)$r->Size,'modified' => (string)$r->LastModified];
+                $rows[(string)$r->Key] = ['key' => (string)$r->Key,'directory' => false,'size' => (int)$r->Size,'modified' => (string)$r->LastModified,'etag'=>trim((string)($r->ETag ?? ''),'"')];
             }
         }
         $rows = array_values($rows);

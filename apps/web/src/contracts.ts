@@ -56,6 +56,7 @@ export interface AIAnswer {
   sources: KnowledgeMatch[]
 }
 export interface KnowledgeCollection {
+  auto_reply: boolean
   mode: string
   embedding: string
   indexed: number
@@ -239,6 +240,10 @@ export interface BatchRoutesPlan {
   digest: string
 }
 export interface LineGroup {
+  icon?: string
+  description?: string
+  manual_only?: boolean
+  primary?: string[]
   client_name?: string
   position?: number
   published?: GroupPublication
@@ -248,6 +253,11 @@ export interface LineGroup {
   lines: string[]
 }
 export interface GroupPublication {
+  icon?: string
+  description?: string
+  manual_only?: boolean
+  primary?: string[]
+  ordered?: boolean
   version: number
   name: string
   position: number
@@ -261,9 +271,25 @@ export interface GroupPreview {
   token: string
 }
 export interface GroupReview {
+  changes?: GroupChange[]
   version: number
   withdraw: boolean
   token?: string
+}
+export interface GroupChange {
+  id: string
+  version: number
+  withdraw?: boolean
+}
+export interface GroupBatchPreview {
+  changes: GroupPreview[]
+  token: string
+}
+export interface GroupLayout {
+  action: string
+  groups: GroupChange[]
+  lines?: string[]
+  target?: string
 }
 export interface GroupImpact {
   plan: string
@@ -857,6 +883,7 @@ export interface PlanLine {
   id: string
   name: string
   assigned: boolean
+  sources: string[]
   enabled: boolean
   available: boolean
   pending: boolean
@@ -1045,6 +1072,7 @@ export interface Path {
   group: string
 }
 export interface Line {
+  rate_bp?: number
   entrances?: Entrances
   id: string
   name: string
@@ -1448,6 +1476,12 @@ export interface Audit {
   reason?: string
 }
 export interface Thread {
+  rating?: number
+  can_rate?: boolean
+  state: string
+  channel: string
+  round: number
+  waiting_since?: number
   id: string
   member: boolean
   label: string
@@ -1465,12 +1499,16 @@ export interface Thread {
   refresh_id?: string
 }
 export interface ChatPost {
+  round?: number
   thread: string
   key: string
   text: string
   image?: string
 }
 export interface ChatMessage {
+  source: string
+  actor?: string
+  round: number
   seq: number
   staff: boolean
   name: string
@@ -1532,7 +1570,17 @@ export interface ServiceReport {
   limit: number
   lines: number
   available: number
-  last_order: string
+  last_order?: string
+  remaining: number
+  reset_at: number
+  enabled: number
+  manual_only: boolean
+  checked_at: number
+  authorized_until: number
+  issue: string
+  finding: string
+  advice: string
+  reply: string
 }
 export interface Article {
   id: string

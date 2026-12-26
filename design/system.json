@@ -1,0 +1,4 @@
+{
+  "colors":{"brand":"#284CCA","success":"#048569","text":"#16223A","secondary":"#566982","background":"#F4F6FB","night":"#10141D"},
+  "labels":{"home":"首页","store":"商店","invite":"邀请","account":"我的","orders":"订单记录","devices":"设备管理","support":"在线客服","inbox":"消息中心","plans":"查看套餐","routes":"选择线路","auto":"自动选择","group":"分组优选","fixed":"指定线路","connected":"已连接","offline":"未连接"}
+}

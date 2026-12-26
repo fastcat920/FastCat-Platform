@@ -1,3 +1,4 @@
+import { references } from './record-review.js'
 import {
   escape as e,
   button,
@@ -404,7 +405,83 @@ const extensionSchema = {
     enum: [10, 30, 40, 80, 90, 100],
   },
 }
+// A cloud schedule and a FastCat-managed record may use the same domain.
+// Only match explicit hostnames. Never expand addresses by resolving the name.
+export function gtmScope(...objects) {
+  const names = new Set()
+  const include = (value) => {
+    if (typeof value !== 'string') return
+    const name = value.trim().replace(/\.$/, '').toLowerCase()
+    if (name && name.length <= 253 && !/[\s/?#@\[\]]/.test(name)) names.add(name)
+  }
+  for (const row of objects) {
+    if (!row) continue
+    include(row.ScheduleDomainName)
+    if (row.ScheduleZoneName && row.ScheduleHostname)
+      include((row.ScheduleHostname === '@' ? '' : row.ScheduleHostname + '.') + row.ScheduleZoneName)
+    include(row.Address)
+  }
+  return Array.from(names)
+}
+
+export function gtmReceipt(result, operations) {
+  const steps = result.steps || [result]
+  const confirmed = steps.filter((x) => x.verification === 'confirmed').length
+  return (
+    '<div class="notice ' +
+    (confirmed === operations.length && !result.partial ? '' : 'warn') +
+    '" role="status"><strong>最近一次提交 · 已回读一致 ' +
+    confirmed +
+    ' / ' +
+    operations.length +
+    ' 步</strong>' +
+    '<ol>' +
+    operations
+      .map((label, index) => {
+        const step = steps[index]
+        const status = !step ? '未执行' : step.verification === 'confirmed' ? '回读一致' : '待核实'
+        return (
+          '<li>' +
+          e(label) +
+          ' · ' +
+          status +
+          (step?.request_id ? ' · ' + e(step.request_id) : '') +
+          '</li>'
+        )
+      })
+      .join('') +
+    '</ol>' +
+    (result.partial || confirmed !== operations.length
+      ? '先刷新云端配置，仅对缺失的步骤重新预览。'
+      : '') +
+    '</div>'
+  )
+}
+
 export function createGtm({ api, ctx, render, queryResources, scope, modal, toast, ask }) {
+  async function impact(...objects) {
+    const names = gtmScope(...objects)
+    if (!names.length) return '<p class="help">共享资源可能关联多个接入配置，请核对云端引用。</p>'
+    if (names.length > 4) throw new Error('关联地址较多，请分开预览')
+    const refs = await api('refs', { domains: names })
+    const managed = refs.links?.some((x) => x.usage === '面板管理 GTM')
+    return (
+      '<p>查询范围　' +
+      e(names.join('、')) +
+      '</p>' +
+      '<div class="notice ' +
+      (managed ? 'warn' : '') +
+      '">' +
+      (managed
+        ? '同名的面板调度记录由节点管理维护。请先确认域名委派，避免两处配置冲突。'
+        : '云端地址由当前阿里云账号维护。面板按节点路径中配置的域名识别引用。') +
+      '</div>' +
+      references(refs)
+    )
+  }
+  function rememberResult(c, result, labels) {
+    c.gtmReceipt = { account: c.account, markup: gtmReceipt(result, labels) }
+  }
   scope.addEventListener('keydown', (event) => {
     if (event.target.matches?.('.gtm-node[role="button"]') && ['Enter', ' '].includes(event.key)) {
       event.preventDefault()
@@ -1212,7 +1289,14 @@ export function createGtm({ api, ctx, render, queryResources, scope, modal, toas
         throw error
       }
       if (editor?.session !== currentSession) return
+      const steps = request.steps || [request]
+      const labels = steps.map(
+        (step) =>
+          savedEditor.operations.find(([name]) => step.operation === name)?.[1]?.label || preview.label,
+      )
       const perform = async () => {
+        if (editor !== savedEditor || ctx().account !== savedEditor.account)
+          throw new Error('账号或资源已变化，请重新预览')
         if (savedEditor.spec.create) submitButton.textContent = '正在创建并核验…'
         detailCache.clear()
         const result = await api('gtm.action', {
@@ -1220,6 +1304,8 @@ export function createGtm({ api, ctx, render, queryResources, scope, modal, toas
           ticket: preview.ticket,
         })
         const c = ctx()
+        if (c.account !== savedEditor.account) return
+        rememberResult(c, result, labels)
         c.gtmListPages?.clear()
         if (c.gtmOptions) delete c.gtmOptions[`${savedEditor.account}:${result.kind}`]
         toast(
@@ -1331,16 +1417,41 @@ export function createGtm({ api, ctx, render, queryResources, scope, modal, toas
           drawEditor()
         }
       }
-      if (savedEditor.spec.delete) {
-        modal(
-          '确认删除 GTM 资源',
-          `将删除「${gtmName(savedEditor.resource)}」。`,
-          '',
-          perform,
-          '删除',
-          true,
-        )
-      } else await perform()
+      if (override?.deleting) return perform()
+      const root = ctx().gtmDetail?.resource
+      const linked = await impact(preview.before, preview.parameters, root)
+      if (editor !== savedEditor || !scope.isConnected || scope.querySelector('#dialog[open]')) return
+      const diff = steps
+        .map((step, index) => {
+          const spec =
+            savedEditor.operations.find(([name]) => name === step.operation)?.[1] || savedEditor.spec
+          const changes = gtmChanges(preview.before, step.parameters, spec.fields, spec.delete)
+          return (
+            '<strong>第 ' +
+            (index + 1) +
+            ' 步 · ' +
+            e(labels[index]) +
+            '</strong>' +
+            table(
+              ['字段', '变更前', '提交值'],
+              changes.map((row) => [
+                e(displayChangePath(row.path, spec.fields)),
+                formatValue(row.before),
+                formatValue(row.after),
+              ]),
+              '无字段差异',
+            )
+          )
+        })
+        .join('')
+      modal(
+        savedEditor.spec.delete ? '确认删除 GTM 资源' : '预览调度变更',
+        '按顺序提交并回读云端，未确认时停止后续步骤。',
+        diff + linked,
+        perform,
+        savedEditor.spec.delete ? '确认删除' : '确认提交',
+        savedEditor.spec.delete,
+      )
     }
     scope
       .querySelectorAll('.gtm-node[data-id]')
@@ -1887,15 +1998,17 @@ export function createGtm({ api, ctx, render, queryResources, scope, modal, toas
         }
       }, 200)
     }
-    const tabs = `<div class="tabs">${Object.entries({
-      ...kinds,
-      history: '变更记录',
-    })
-      .map(
-        ([key, label]) =>
-          `<button class="tab ${c.tab === key ? 'active' : ''}" data-action="gtm.tab" data-tab="${key}">${e(label)}</button>`,
-      )
-      .join('')}</div>`
+    const tabs =
+      (c.account && c.gtmReceipt?.account === c.account ? c.gtmReceipt.markup : '') +
+      `<div class="tabs">${Object.entries({
+        ...kinds,
+        history: '变更记录',
+      })
+        .map(
+          ([key, label]) =>
+            `<button class="tab ${c.tab === key ? 'active' : ''}" data-action="gtm.tab" data-tab="${key}">${e(label)}</button>`,
+        )
+        .join('')}</div>`
     if (c.tab === 'history')
       return (
         tabs +
@@ -1906,7 +2019,14 @@ export function createGtm({ api, ctx, render, queryResources, scope, modal, toas
             (c.gtmHistory || []).map((row, index) => [
               e(c.gtmCatalog?.[row.operation]?.label || row.operation),
               e(row.resource_id || '新建'),
-              badge(row.status, row.status === 'failed' ? 'bad' : ''),
+              badge(
+                row.result?.verification === 'confirmed'
+                  ? '回读一致'
+                  : row.status === 'failed'
+                    ? '请求异常，待核实'
+                    : '待核实',
+                row.status === 'failed' ? 'bad' : '',
+              ),
               e(row.result?.request_id || row.error || '—'),
               e(new Date(row.time * 1000).toLocaleString()),
               button('查看变更', 'gtm.change', { index }, 'text'),
@@ -1933,6 +2053,9 @@ export function createGtm({ api, ctx, render, queryResources, scope, modal, toas
               '</span>',
             `<div class="toolbar">${stateBadge(row)}</div>`,
             openButton(tab, row) +
+              (gtmScope(row).length
+                ? button('面板关联', 'gtm.impact', { kind: tab, id: row[ids[tab]] }, 'text')
+                : '') +
               button('删除', 'gtm.listDelete', { kind: tab, id: row[ids[tab]] }, 'text danger'),
           ]),
         ),
@@ -2047,15 +2170,28 @@ export function createGtm({ api, ctx, render, queryResources, scope, modal, toas
     'gtm.zoom.out': () => zoomCanvas(canvasZoom - 0.1),
     'gtm.zoom.reset': () => zoomCanvas(defaultCanvasZoom),
     'gtm.edit': (d) => edit(d.operation, d.kind, d.id),
-    'gtm.listDelete': (d) => {
+    'gtm.impact': async (d) => {
+      const current = ctx(),
+        account = current.account
+      const row = current.items.find((item) => item[ids[d.kind]] === d.id)
+      if (!row) return
+      const linked = await impact(row)
+      if (current.account !== account || current.tab !== d.kind || scope.querySelector('#dialog[open]'))
+        return
+      modal('流量调度关联', gtmName(row), linked, async () => {}, '关闭')
+    },
+    'gtm.listDelete': async (d) => {
       const current = ctx()
       const account = current.account
       const row = current.items.find((item) => item[ids[d.kind]] === d.id)
       if (!row) return
+      const linked = await impact(row)
+      if (current.account !== account || current.tab !== d.kind || scope.querySelector('#dialog[open]'))
+        return
       modal(
         '确认删除 GTM 资源',
         `将删除「${gtmName(row)}」。仍被引用的资源需要先解除关联。`,
-        '',
+        linked,
         async () => {
           if (ctx() !== current || current.account !== account) throw new Error('账号已变化，请重新操作')
           const operations = await catalog()
@@ -2076,6 +2212,7 @@ export function createGtm({ api, ctx, render, queryResources, scope, modal, toas
           current.gtmListPages?.clear()
           if (current.gtmOptions) delete current.gtmOptions[`${account}:${result.kind}`]
           if (ctx() !== current || current.account !== account || current.tab !== d.kind) return
+          rememberResult(current, result, ['删除资源'])
           toast(result.verification === 'confirmed' ? '资源已删除' : '删除请求已提交，请刷新核对')
           if (result.verified_page && Number(current.page || 1) === 1) {
             current.serial = (current.serial || 0) + 1
@@ -2090,7 +2227,7 @@ export function createGtm({ api, ctx, render, queryResources, scope, modal, toas
         true,
       )
     },
-    'gtm.confirmDelete': (d) => {
+    'gtm.confirmDelete': async (d) => {
       const current = editor
       if (!current || current.resource[ids[d.kind]] !== d.id) return
       const spec = current.operations.find(([operation]) => operation === d.operation)?.[1]
@@ -2100,10 +2237,12 @@ export function createGtm({ api, ctx, render, queryResources, scope, modal, toas
           .filter((key) => current.resource[key] !== undefined)
           .map((key) => [key, current.resource[key]]),
       )
+      const linked = await impact(current.resource, ctx().gtmDetail?.resource)
+      if (editor !== current || scope.querySelector('#dialog[open]')) return
       modal(
         '确认删除 GTM 资源',
         `将删除「${gtmName(current.resource)}」，其他未提交的编辑不会保存。`,
-        '',
+        linked,
         async () => {
           if (editor !== current) throw new Error('编辑对象已变化，请重新打开')
           await current.confirmedSubmit({ operation: d.operation, parameters, deleting: true })

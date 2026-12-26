@@ -42,6 +42,12 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed seats.sql
+var seatSchema string
+
+//go:embed notifications_presence.sql
+var deskPresenceSchema string
+
 type Server struct {
 	Push    mobilepush.Sender
 	GTMZone string
@@ -60,6 +66,7 @@ type Server struct {
 	Mailer             VerificationSender
 	Diagnostics        []api.DiagnosticTarget
 	distribution       atomic.Pointer[remote.Bootstrap]
+	discoveryConfig    atomic.Pointer[discoveryConfig]
 	downloadWake       chan struct{}
 	cloudWake          chan struct{}
 	MonthlyBudget      int64
@@ -94,6 +101,23 @@ func (s *Server) Migrate(ctx context.Context) error {
 	if s.TTL < time.Second || s.TTL > time.Hour {
 		return errors.New("bad grant lifetime")
 	}
+	// Live service reports can hold a table needed by a DDL statement.
+	// Restart only a transaction PostgreSQL has explicitly aborted.
+	for attempt := 0; ; attempt++ {
+		err := s.migrateOnce(ctx)
+		var pg *pgconn.PgError
+		if attempt >= 2 || !errors.As(err, &pg) || pg.Code != "40P01" {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 150 * time.Millisecond):
+		}
+	}
+}
+
+func (s *Server) migrateOnce(ctx context.Context) error {
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		if _, e := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(62381109)"); e != nil {
 			return e
@@ -161,7 +185,7 @@ func (s *Server) Migrate(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, marketingSchema); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, notificationSchema+userNotificationSchema+deskNotificationSchema+opsNotificationSchema+businessNotificationSchema+noticeUpgradeSchema+announcementSchema+announcementFeedSchema); err != nil {
+		if _, err := tx.Exec(ctx, notificationSchema+userNotificationSchema+deskNotificationSchema+seatSchema+deskPresenceSchema+deskRoundsSchema+deskStatsSchema+deskPolicySchema+deskWorkerSchema+deskAIGuard+opsNotificationSchema+businessNotificationSchema+noticeUpgradeSchema+announcementSchema+announcementFeedSchema); err != nil {
 			return err
 		}
 		_, e := tx.Exec(ctx, registrySchema)
@@ -172,6 +196,14 @@ func (s *Server) Migrate(ctx context.Context) error {
 func (s *Server) Register(m *http.ServeMux) {
 	s.staffRoutes(m)
 	s.workspaceRoutes(m)
+	s.seatAdminRoutes(m)
+	s.deskPolicyRoutes(m)
+	s.deskDispatchRoutes(m)
+	s.deskQueueRoutes(m)
+	s.deskStatsRoutes(m)
+	s.deskContextRoutes(m)
+	s.receptionRoutes(m)
+	m.HandleFunc("POST /v1/admin/support/heartbeat", s.wrap(s.deskHeartbeat, "admin"))
 	s.siteRoutes(m)
 	s.supportRoutes(m)
 	s.pushRoutes(m)
@@ -244,14 +276,17 @@ type request struct {
 	zone         string
 	installDraft bool
 	context.Context
-	w                             http.ResponseWriter
-	r                             *http.Request
-	raw                           []byte
-	staff                         api.Staff
-	auditID                       string
-	visitor                       string
-	token, account, device, agent string
-	key                           []byte
+	w                                  http.ResponseWriter
+	r                                  *http.Request
+	raw                                []byte
+	staff                              api.Staff
+	seatOnly, supervisor, seatDisabled bool
+	seatCaps                           []string
+	auditID                            string
+	task                               *taskContext
+	visitor                            string
+	token, account, device, agent      string
+	key                                []byte
 }
 
 func (q *request) decode(v any) error {
@@ -354,7 +389,7 @@ func (s *Server) wrap(fn reply, scope string) http.HandlerFunc {
 				return
 			}
 		}
-		tracked := scope == "admin" && (r.Method != "GET" && r.Pattern != "POST /v1/admin/support/presence" && r.Pattern != "POST /v1/admin/inbox/receipt" && r.Pattern != "POST /v1/admin/inbox/list" && r.Pattern != "POST /v1/admin/support/messages" && r.Pattern != "POST /v1/admin/support/read" && r.Pattern != "POST /v1/admin/support/push/presence" || r.Pattern == "GET /v1/admin/withdrawals/{id}" || r.Pattern == "GET /v1/admin/support/files/{id}" || r.Pattern == "GET /v1/admin/staff" || r.Pattern == "GET /v1/admin/members/{id}/activity")
+		tracked := scope == "admin" && r.Pattern != "POST /v1/admin/audit/search" && r.Pattern != "POST /v1/admin/tasks/search" && r.Pattern != "POST /v1/admin/alerts/search" && (r.Method != "GET" && r.Pattern != "POST /v1/admin/support/presence" && r.Pattern != "POST /v1/admin/support/heartbeat" && r.Pattern != "POST /v1/admin/support/queue" && r.Pattern != "POST /v1/admin/inbox/receipt" && r.Pattern != "POST /v1/admin/inbox/list" && r.Pattern != "POST /v1/admin/support/messages" && r.Pattern != "POST /v1/admin/support/read" && r.Pattern != "POST /v1/admin/support/push/presence" || r.Pattern == "GET /v1/admin/withdrawals/{id}" || r.Pattern == "GET /v1/admin/support/files/{id}" || r.Pattern == "GET /v1/admin/staff" || r.Pattern == "GET /v1/admin/members/{id}/entitlements" || r.Pattern == "GET /v1/admin/orders/{id}/history" || r.Pattern == "GET /v1/admin/members/{id}/traffic" || r.Pattern == "GET /v1/admin/members/{id}/activity")
 		if tracked {
 			if e = s.auditStart(q, "started"); e != nil {
 				sendError(w, e)

@@ -1,0 +1,89 @@
+.servicePeriods {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.adminShell .servicePeriods button {
+  background: transparent;
+  color: var(--quiet);
+  border-color: transparent;
+  padding: 5px 10px;
+}
+.adminShell .servicePeriods button[aria-pressed='true'] {
+  background: var(--bg2);
+  color: var(--primary);
+}
+.serviceMetrics,
+.serviceCounts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+  font-variant-numeric: tabular-nums;
+}
+.serviceMetrics > div {
+  background: var(--faint);
+  border-radius: 10px;
+  padding: 14px;
+}
+.serviceMetrics dt,
+.serviceMetrics dd:last-child,
+.serviceCounts dt,
+.serviceDefinitions {
+  color: var(--quiet);
+  font-size: 13px;
+}
+.serviceMetrics dd,
+.serviceCounts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.serviceMetrics dd:first-of-type {
+  font-size: 22px;
+  font-weight: 600;
+  margin: 5px 0;
+}
+.serviceCounts > div {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  padding: 0 12px;
+}
+.serviceCounts dd {
+  font-weight: 600;
+}
+.serviceDefinitions {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.serviceDefinitions summary {
+  cursor: pointer;
+}
+.serviceStats .recordGrid td small {
+  display: block;
+  color: var(--quiet);
+  margin-top: 4px;
+}
+@media (max-width: 1060px) {
+  .serviceMetrics,
+  .serviceCounts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .serviceMetrics > div {
+    padding: 10px;
+  }
+  .serviceCounts > div {
+    padding: 0 4px;
+  }
+}
+@media (max-width: 525px) {
+  .serviceStats .card > header {
+    flex-wrap: wrap;
+  }
+  .serviceMetrics dd:first-of-type {
+    font-size: 19px;
+  }
+}

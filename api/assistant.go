@@ -40,6 +40,7 @@ type AIAgent struct {
 	Enabled      bool     `json:"enabled"`
 }
 type KnowledgeCollection struct {
+	AutoReply bool   `json:"auto_reply"`
 	Mode      string `json:"mode"`
 	Embedding string `json:"embedding"`
 	Indexed   int    `json:"indexed"`

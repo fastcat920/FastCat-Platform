@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
+	"fastcat.local/platform/network/internal/retrylog"
 	"log"
 	"net"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"fastcat.local/platform/api"
 	"fastcat.local/platform/network/protocol"
+	"fastcat.local/platform/network/transit"
 	"fastcat.local/platform/sdk/client"
 	"github.com/quic-go/quic-go"
 )
@@ -45,9 +47,24 @@ func Only(targets map[string]bool) DialFunc {
 	}
 }
 
-func (n *Node) sync(ctx context.Context) error {
+func (n *Node) sync(ctx context.Context) error { return n.refreshGrant(ctx, "") }
+
+// Scheduled refreshes always check for revocations. A waiting registration
+// can reuse the fresh grant fetched by another caller.
+func (n *Node) refreshGrant(ctx context.Context, id string) error {
 	n.refresh.Lock()
 	defer n.refresh.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if id != "" {
+		n.mu.Lock()
+		ok := n.allowed[id] && time.Since(n.updated) < n.MaxStale
+		n.mu.Unlock()
+		if ok {
+			return nil
+		}
+	}
 	var state api.Snapshot
 	if e := n.Remote.Do(ctx, "GET", "/v1/agent/state", nil, &state); e != nil {
 		return e
@@ -85,7 +102,7 @@ func (n *Node) register(ctx context.Context, c *quic.Conn, g api.Claims) error {
 		}
 		n.mu.Unlock()
 		if attempt == 0 {
-			if e := n.sync(ctx); e != nil {
+			if e := n.refreshGrant(ctx, g.ID); e != nil {
 				return e
 			}
 		}
@@ -122,6 +139,8 @@ func (n *Node) Run(ctx context.Context, l *quic.Listener) error {
 	}()
 
 	wg.Go(func() {
+		failures := retrylog.New("agent refresh failed")
+		defer failures.Flush()
 		ticker := time.NewTicker(n.Poll)
 		defer ticker.Stop()
 		for {
@@ -134,12 +153,16 @@ func (n *Node) Run(ctx context.Context, l *quic.Listener) error {
 						cancel()
 						return
 					}
-					log.Printf("agent refresh failed (%T)", err)
+					failures.Observe(err)
+				} else {
+					failures.Flush()
 				}
 			}
 		}
 	})
 	wg.Go(func() {
+		failures := retrylog.New("retry pending usage")
+		defer failures.Flush()
 		t := time.NewTicker(n.Poll)
 		defer t.Stop()
 		for {
@@ -147,8 +170,8 @@ func (n *Node) Run(ctx context.Context, l *quic.Listener) error {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if e := n.Meter.Flush(ctx); e != nil && ctx.Err() == nil {
-					log.Printf("retry pending usage (%T)", e)
+				if e := n.Meter.Flush(ctx); ctx.Err() == nil {
+					failures.Observe(e)
 				}
 			}
 		}
@@ -246,19 +269,22 @@ func (n *Node) pipe(ctx context.Context, c *quic.Conn, s *quic.Stream, g api.Cla
 	defer release()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	bufferSize := 32 * 1024
-	if network == "udp" {
-		bufferSize = 65535
-	}
+
 	var mu sync.Mutex
 	var up, down int64
 	persist := func() {
 		mu.Lock()
-		defer mu.Unlock()
-		if up == 0 && down == 0 {
+		sent, received := up, down
+		up, down = 0, 0
+		mu.Unlock()
+		if sent == 0 && received == 0 {
 			return
 		}
-		if err := n.Meter.record(g.ID, g.Entrance, up, down); err != nil {
+		if err := n.Meter.record(g.ID, g.Entrance, sent, received); err != nil {
+			mu.Lock()
+			up += sent
+			down += received
+			mu.Unlock()
 			n.mu.Lock()
 			n.failed = err
 			n.mu.Unlock()
@@ -266,7 +292,6 @@ func (n *Node) pipe(ctx context.Context, c *quic.Conn, s *quic.Stream, g api.Cla
 			log.Printf("stop accepting traffic: usage spool unavailable (%T)", err)
 			return
 		}
-		up, down = 0, 0
 	}
 	count := func(out bool, size int) {
 		mu.Lock()
@@ -281,12 +306,18 @@ func (n *Node) pipe(ctx context.Context, c *quic.Conn, s *quic.Stream, g api.Cla
 	finish := make(chan struct{}, 2)
 	go func() {
 		defer func() { finish <- struct{}{} }()
-		b := make([]byte, bufferSize)
+		lease := transit.Borrow(network == "udp", true)
+		defer lease.Release()
+		scratch := lease.Bytes()
 		for {
+			b := scratch
 			var size int
 			var err error
 			if network == "udp" {
-				size, err = protocol.ReadPacket(s, b)
+				b, err = protocol.ReadSizedPacket(s, scratch)
+				if err == nil {
+					size = len(b)
+				}
 			} else {
 				size, err = s.Read(b)
 			}
@@ -315,10 +346,12 @@ func (n *Node) pipe(ctx context.Context, c *quic.Conn, s *quic.Stream, g api.Cla
 	go func() {
 		defer func() { finish <- struct{}{} }()
 		defer s.Close()
-		b := make([]byte, bufferSize)
+		reader := transit.NewReader(remote, network == "udp")
+		defer reader.Release()
 		for {
 			remote.SetReadDeadline(time.Now().Add(90 * time.Second))
-			size, e := remote.Read(b)
+			b, e := reader.Read()
+			size := len(b)
 			if size > 0 {
 				if !pace(ctx, size) {
 					return

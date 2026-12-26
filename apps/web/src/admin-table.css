@@ -74,6 +74,15 @@
   font-size: 12px;
   padding: 4px 8px;
 }
+.recordBadge.expired {
+  color: #b42332;
+  background: #ef44441a;
+}
+@media (prefers-color-scheme: dark) {
+  .recordBadge.expired {
+    color: #ff939b;
+  }
+}
 .recordBadge.good {
   background: #10b9811a;
   color: #078056;
@@ -119,4 +128,99 @@
 .recordGrid table[aria-label='套餐列表'] td:first-child {
   width: 7%;
   min-width: 54px;
+}
+
+.adminShell .tableNav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 6px 0 10px;
+  font-size: 12px;
+  color: var(--quiet);
+}
+.adminShell .tableNav button {
+  min-height: 34px;
+  padding: 5px 7px;
+  font-size: 13px;
+}
+.adminShell .tableNav .rowMode {
+  margin-right: auto;
+  color: var(--primary);
+}
+.adminShell .tableNav span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.adminShell .recordGrid:focus-visible {
+  outline-offset: -2px;
+}
+/* Present each existing row vertically. Keep the original controls, headers and focus order. */
+.adminShell .recordGrid.byRow :is(table, tbody, tr) {
+  display: block;
+}
+.adminShell .recordGrid.byRow colgroup {
+  display: none;
+}
+.adminShell .recordGrid.byRow thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.adminShell .recordGrid.byRow tbody tr {
+  position: relative;
+  padding: 8px 10px;
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.adminShell .recordGrid.byRow tbody tr td[data-title] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 6px;
+  width: auto;
+  min-width: 0;
+  padding: 8px 0;
+  position: static;
+  white-space: normal;
+  text-align: left;
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  align-items: center;
+}
+.adminShell .recordGrid.byRow tbody tr td[data-title]:last-child {
+  border-bottom: none;
+}
+.adminShell .recordGrid.byRow tbody tr td:before {
+  content: attr(data-title);
+  font-size: 12px;
+  color: var(--quiet);
+}
+.adminShell .recordGrid.byRow tbody tr td > div {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.adminShell .recordGrid.byRow td.pinned .rowOptions {
+  margin: 0;
+}
+.adminShell .recordGrid.byRow .memberEmail {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.adminShell
+  .recordGrid.byRow
+  :is(button.itemName, .memberEmail button.itemName, .chainName, .orderNumber, .recordBadge) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.adminShell .recordGrid.byRow td[data-title='拓扑'] > div {
+  overflow-x: auto;
 }

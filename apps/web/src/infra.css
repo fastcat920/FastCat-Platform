@@ -68,3 +68,61 @@
   margin-bottom: 16px;
   flex-wrap: wrap;
 }
+
+.releaseTemplate {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+.templateCaption {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  color: var(--quiet);
+}
+.templateOptions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.adminShell .templateOptions button {
+  padding: 8px 2px;
+  font-size: inherit;
+  min-width: 0;
+}
+.templateOptions button[aria-pressed='true'] {
+  color: var(--primary);
+  background: var(--bg2);
+  border-color: var(--primary);
+}
+.templateSummary {
+  font-size: 0.92em;
+  line-height: 1.65;
+  color: var(--ink);
+}
+.templateSummary small {
+  display: block;
+  color: var(--quiet);
+  font-size: inherit;
+}
+.templateSummary.mandatory {
+  color: var(--error);
+}
+.releaseSettings details {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.releaseSettings summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.releaseSettings details > .stack {
+  margin-top: 14px;
+}
+.releaseSettings .releasePair {
+  align-items: start;
+}
+.releaseSettings input[type='datetime-local'] {
+  max-width: 100%;
+  min-width: 0;
+}

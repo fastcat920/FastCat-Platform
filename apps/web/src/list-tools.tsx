@@ -6,7 +6,7 @@ import { ChevronDown, Filter, X } from 'lucide-react'
 import './list-tools.css'
 
 // Keep children mounted when crossing the breakpoint so an open editor keeps its draft.
-export function SecondaryActions({ children }: { children: ReactNode }) {
+export function useCompactActions() {
   const [narrow, set] = useState(() => window.matchMedia('(max-width: 850px)').matches)
   useEffect(() => {
     const q = window.matchMedia('(max-width: 850px)')
@@ -15,6 +15,11 @@ export function SecondaryActions({ children }: { children: ReactNode }) {
     q.addEventListener('change', sync)
     return () => q.removeEventListener('change', sync)
   }, [])
+  return narrow
+}
+
+export function SecondaryActions({ children }: { children: ReactNode }) {
+  const narrow = useCompactActions()
   return (
     <RowActions label="更多" secondary inline={!narrow}>
       {children}
@@ -95,7 +100,15 @@ export function RowActions({
   )
 }
 
-export function ListFilter({ children }: { children: ReactNode }) {
+export function ListFilter({
+  children,
+  onOpen,
+  onApply,
+}: {
+  children: ReactNode
+  onOpen?: () => void
+  onApply?: () => void
+}) {
   const ref = useRef<HTMLDialogElement>(null)
   const [count, set] = useState(0)
   useEffect(() => {
@@ -120,7 +133,14 @@ export function ListFilter({ children }: { children: ReactNode }) {
   const slot = useContext(FilterSlot)
   const trigger = (
     <div className="listFilter">
-      <button type="button" aria-haspopup="dialog" onClick={() => ref.current?.showModal()}>
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        onClick={() => {
+          onOpen?.()
+          ref.current?.showModal()
+        }}
+      >
         <Filter size={15} />
         过滤器{count > 0 && <span>{count}</span>}
       </button>
@@ -134,7 +154,7 @@ export function ListFilter({ children }: { children: ReactNode }) {
         className="sidePanel filterDrawer"
         aria-label="过滤器"
         onClose={() => {
-          if (!ref.current?.querySelector('form')) update()
+          if (!onApply && !ref.current?.querySelector('form')) update()
         }}
         onSubmit={() => {
           update()
@@ -155,7 +175,15 @@ export function ListFilter({ children }: { children: ReactNode }) {
             </button>
           </header>
           {children}
-          <button type="button" className="primary filterDone" onClick={() => ref.current?.close()}>
+          <button
+            type="button"
+            className="primary filterDone"
+            onClick={() => {
+              onApply?.()
+              update()
+              ref.current?.close()
+            }}
+          >
             查看结果
           </button>
         </div>

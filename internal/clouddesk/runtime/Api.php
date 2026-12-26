@@ -89,6 +89,121 @@ final class Api
             throw new ApiError('请求过于频繁，请稍后重试', 429);
         }
     }
+    // Check only the API chosen for the credential. Do not return a
+    // provider body or persist a submitted credential on failure.
+    private function probe(array $account): array
+    {
+        $mode=$this->text('check',32,false) ?: ($account['provider']==='cloudflare' ? 'zones' : 'regions');
+        $provider=$account['provider'];
+        $allowed=match($provider) {
+            'cloudflare'=>['zones'],
+            'aliyun'=>['regions','storage','dns','gtm','billing'],
+            default=>['regions','storage','billing']
+        };
+        if (!in_array($mode,$allowed,true)) throw new ApiError('请选择该厂商支持的校验方式');
+        $region=$mode==='storage' ? $this->region() : '';
+        $this->limited('account.verify',30,60);
+        try {
+            match ($mode) {
+                'regions'=>$this->cloud->regions($account),
+                'storage'=>$this->objects->buckets($account,$region),
+                'gtm'=>(new Gtm($this->cloud,$this->store,$this->security))->listing($account,'list'),
+                'billing'=>$this->cloud->billing($account),
+                'dns'=>$this->cloud->rpc($account,'DescribeDomains',['PageNumber'=>1,'PageSize'=>20],service:'alidns'),
+                'zones'=>$this->cloud->cloudflare($account,'GET','/zones',['per_page'=>5,'page'=>1]),
+            };
+            return ['at'=>time(),'check'=>$mode,'ok'=>true];
+        } catch (\RuntimeException $error) {
+            $message=$error->getMessage();
+            $reason=match(true) {
+                (bool)preg_match('/timeout|timed out|超时|连接失败/i',$message)=>'连接云接口超时或失败',
+                (bool)preg_match('/(?:denied|forbidden|unauthori|signature|token|权限|认证|签名|凭证|403|401)/i',$message)=>'访问凭证或所选接口权限校验失败',
+                default=>'云端未返回有效的校验结果'
+            };
+            return ['at'=>time(),'check'=>$mode,'ok'=>false,'reason'=>$reason];
+        }
+    }
+
+    private function objectImpact(array $account, string $region, string $bucket, string $key): array
+    {
+        $s=$this->store->read();
+        $refs=[];
+        $providers=array_column($s['accounts'],'provider','id');
+        foreach ($s['targets'] as $target) {
+            if ([$providers[$target['account_id']] ?? '',$target['region'],$target['bucket'],$target['key']]!==[$account['provider'],$region,$bucket,$key]) continue;
+            $plans=[];
+            foreach ($s['plans'] as $plan) {
+                if (in_array($target['id'],$plan['targets'] ?? [],true)) $plans[]=$plan['name'];
+            }
+            $refs[]=['id'=>$target['id'],'name'=>$target['name'],'plans'=>$plans];
+        }
+        $destination=hash('sha256',json_encode([$account['provider'],$region,$bucket,$key]));
+        $latest=null;
+        foreach ($s['publications'] as $job) {
+            if (($job['destination'] ?? '')!==$destination || $job['status']!=='success' || $job['id']<=($latest['id'] ?? 0)) continue;
+            $latest=array_intersect_key($job,array_flip(['id','version_id','checksum','started_at','target_name']));
+        }
+        $snapshot=['references'=>$refs,'published'=>$latest];
+        return $snapshot+['review'=>hash('sha256',json_encode([$account['id'],$account['revision'] ?? 0,$destination,$snapshot],JSON_THROW_ON_ERROR))];
+    }
+
+    private function reviewObject(array $account, string $bucket, string $key): void
+    {
+        $impact=$this->objectImpact($account,$this->region(),$bucket,$key);
+        $token=$this->text('review',64,false);
+        if (($token!=='' || $impact['references'] || $impact['published']) && !hash_equals($impact['review'],$token)) {
+            throw new ApiError('配置分发引用或文件版本有变化，请刷新后重新核对',409);
+        }
+    }
+
+    // A successful mutation does not imply a matching record or public DNS
+    // propagation. Only compare the returned record ID, never retry a write.
+    private function dnsReceipt(array $a,string $action,string $id,array $result,array $expected): array
+    {
+        $cf=str_starts_with($action,'cf.');
+        $remove=str_ends_with($action,'.delete');
+        $result['fcp_verification']='verify';
+        if (!$id) $id=(string)($cf ? ($result['result']['id'] ?? '') : ($result['RecordId'] ?? ''));
+        if ($id==='') return $result;
+        $result['fcp_record_id']=$id;
+        try {
+            $page=max(1,(int)($this->input['page'] ?? 1));
+            if ($cf) {
+                $path='/zones/'.rawurlencode($this->text('zone',100)).'/dns_records';
+                $reply=$this->cloud->cloudflare($a,'GET',$path,['page'=>$page,'per_page'=>50]);
+                $items=$reply['result'] ?? null;
+                $total=$reply['result_info']['total_count'] ?? null;
+            } else {
+                $domain=$this->text('domain',253,false);
+                if ($domain==='') return $result;
+                $reply=$this->cloud->rpc($a,'DescribeDomainRecords',['DomainName'=>$domain,'PageNumber'=>$page,'PageSize'=>50],service:'alidns');
+                $items=$reply['DomainRecords']['Record'] ?? null;
+                $total=$reply['TotalCount'] ?? null;
+            }
+            if (!is_array($items) || !array_is_list($items)) return $result;
+            foreach ($items as $row) {
+                if (!is_array($row) || !isset($row[$cf?'id':'RecordId'])) return $result;
+                if ((string)$row[$cf?'id':'RecordId']!==$id) continue;
+                if ($remove) return $result;
+                if ($cf) {
+                    foreach (['name','type','ttl','proxied'] as $key) if (!array_key_exists($key,$expected)) return $result;
+                    if (!isset($expected['content']) && !isset($expected['data'])) return $result;
+                }
+                foreach ($expected as $key=>$value) {
+                    if ($key==='RecordId' || $key==='DomainName') continue;
+                    if (!array_key_exists($key,$row)) return $result;
+                    if (in_array($key,['TTL','ttl','priority','Priority'],true) && is_numeric($value) && is_numeric($row[$key]) && (int)$value===(int)$row[$key]) continue;
+                    if ($row[$key]!==$value) return $result;
+                }
+                $result['fcp_verification']='confirmed';
+                return $result;
+            }
+            if ($remove && $page===1 && is_numeric($total) && (int)$total===count($items)) $result['fcp_verification']='confirmed';
+        } catch (\Throwable) {
+            // Preserve the successful write receipt on a read timeout.
+        }
+        return $result;
+    }
     private function safe(array $state): array
     {
         // Only project fields that the resource console needs.
@@ -110,7 +225,7 @@ final class Api
     }
     public function dispatch(string $action): mixed
     {
-        $exclusive = in_array($action,['target.save','target.delete','plan.save','account.save','account.delete','config.settings','config.signing.import','template.delete'],true) ? (new Releases($this->store,$this->security,$this->objects,$this->configs))->lock() : null;
+        $exclusive = in_array($action,['system.discovery','target.save','target.delete','plan.save','object.upload','object.delete','account.save','account.delete','config.settings','config.signing.import','template.delete'],true) ? (new Releases($this->store,$this->security,$this->objects,$this->configs))->lock() : null;
         try {
         switch ($action) {
             case 'ssl.list':case 'ssl.add':case 'ssl.edit':case 'ssl.check':case 'ssl.remove':
@@ -148,6 +263,17 @@ final class Api
             case 'overview':Plans::migrate($this->store);
                 (new Releases($this->store,$this->security,$this->objects,$this->configs))->recover();
                 return $this->safe($this->store->read());
+            case 'account.verify':
+                $account=$this->account();
+                $probe=$this->probe($account);
+                $this->store->transaction(function(array &$s) use ($account,$probe) {
+                    $row=Store::find($s,'accounts',$account['id']);
+                    if ($row['credentials']!==$account['credentials'] || ($row['revision'] ?? 0)!==($account['revision'] ?? 0)) throw new ApiError('云账号已变化，请先刷新',409);
+                    $row['probe']=$probe;
+                    Store::put($s,'accounts',$row);
+                    Store::event($s,'account.verify',$row['name'],$probe['ok']?'success':'failed');
+                });
+                return $probe;
             case 'account.save':
                 $name = $this->text('name', 100);
                 $note = $this->text('note',8000,false);
@@ -161,44 +287,55 @@ final class Api
                 if (!in_array($site, ['china','international'], true)) {
                     throw new ApiError('站点无效');
                 }
-                return $this->store->transaction(function (array &$s) use ($name, $provider, $id, $site, $note) {
-                    $row = $id ? Store::find($s, 'accounts', $id) : ['id' => Store::id($s, 'accounts'),'credentials' => []];
-                    if ($id && $row['provider'] !== $provider) {
-                        foreach ($s['targets'] as $t) {
-                            if ($t['account_id'] === $id) {
-                                throw new ApiError('此账号被发布目标引用，不能更换厂商');
-                            }
-                        }
-                        $row['credentials'] = [];
-                    }
-                    $row = array_merge($row, ['name' => $name,'note' => array_key_exists('note',$this->input) ? $note : ($row['note'] ?? ''),'provider' => $provider,'site' => $site,'enabled' => (bool)($this->input['enabled'] ?? true)]);
-                    $changed = false;
-                    $fields = match($provider) {
-                        'cloudflare'=>['token'], 'ucloud'=>['key','secret'], default=>['key','secret','token']
-                    };
-                    foreach ($fields as $field) {
-                        $value = $this->text($field, 4000, false);
-                        if (preg_match('/[\x00-\x1f\x7f]/', $value)) {
-                            throw new ApiError('访问凭证中不能包含换行符或控制字符');
-                        }
-                        if ($field === 'token' && $provider === 'cloudflare') {
-                            $value = preg_replace('/^(?:Authorization:\s*)?Bearer\s+/i', '', $value);
-                        }
-                        if ($value !== '') {
-                            $row['credentials'][$field] = $this->security->encrypt($value);
-                            $changed = true;
+                $s=$this->store->read();
+                $existing=$id ? Store::find($s,'accounts',$id) : null;
+                if ($id && isset($this->input['revision']) && (int)$this->input['revision']!==($existing['revision'] ?? 0)) throw new ApiError('云账号已变化，请先刷新',409);
+                $row=$existing ?? ['id'=>0,'credentials'=>[]];
+                if ($id && $row['provider'] !== $provider) {
+                    foreach ($s['targets'] as $t) {
+                        if ($t['account_id'] === $id) {
+                            throw new ApiError('此账号被发布目标引用，不能更换厂商');
                         }
                     }
-                    if (!empty($this->input['clear_token']) && $provider !== 'cloudflare') {
-                        $row['credentials']['token'] = '';
+                    $row['credentials'] = [];
+                }
+                $row = array_merge($row, ['name' => $name,'note' => array_key_exists('note',$this->input) ? $note : ($row['note'] ?? ''),'provider' => $provider,'site' => $site,'enabled' => (bool)($this->input['enabled'] ?? true)]);
+                $changed = false;
+                $fields = match($provider) {
+                    'cloudflare'=>['token'], 'ucloud'=>['key','secret'], default=>['key','secret','token']
+                };
+                foreach ($fields as $field) {
+                    $value = $this->text($field, 4000, false);
+                    if (preg_match('/[\x00-\x1f\x7f]/', $value)) {
+                        throw new ApiError('访问凭证中不能包含换行符或控制字符');
+                    }
+                    if ($field === 'token' && $provider === 'cloudflare') {
+                        $value = preg_replace('/^(?:Authorization:\s*)?Bearer\s+/i', '', $value);
+                    }
+                    if ($value !== '') {
+                        $row['credentials'][$field] = $this->security->encrypt($value);
                         $changed = true;
                     }
-                    if (($provider === 'cloudflare' && empty($row['credentials']['token'])) || ($provider !== 'cloudflare' && (empty($row['credentials']['key']) || empty($row['credentials']['secret'])))) {
-                        throw new ApiError('请填写完整的访问凭证');
+                }
+                if (!empty($this->input['clear_token']) && $provider !== 'cloudflare') {
+                    $row['credentials']['token'] = '';
+                    $changed = true;
+                }
+                if (($provider === 'cloudflare' && empty($row['credentials']['token'])) || ($provider !== 'cloudflare' && (empty($row['credentials']['key']) || empty($row['credentials']['secret'])))) {
+                    throw new ApiError('请填写完整的访问凭证');
+                }
+                if ($changed || ($id && ($existing['site'] ?? 'china')!==$site)) {
+                    unset($row['billing'],$row['billing_error'],$row['probe']);
+                    if ($id) {
+                        $row['probe']=$this->probe($row);
+                        if (!$row['probe']['ok']) throw new ApiError($row['probe']['reason'].'，已保留原账号配置');
                     }
-                    if ($changed) {
-                        unset($row['billing']);
-                    }Store::put($s, 'accounts', $row);
+                }
+                return $this->store->transaction(function(array &$s) use($row,$existing,$id,$name) {
+                    if (!$id) $row['id']=Store::id($s,'accounts');
+                    elseif ($existing!==Store::find($s,'accounts',$id)) throw new ApiError('云账号已变化，请先刷新',409);
+                    $row['revision']=($existing['revision'] ?? 0)+1;
+                    Store::put($s, 'accounts', $row);
                     Store::event($s, 'account.save', $name);
                     return $row['id'];
                 });
@@ -340,7 +477,9 @@ final class Api
                 if ($quoting) return $result;
                 $this->record('instance.create',$account['name'].'/'.$options['name']);
                 return ['request_id'=>$result['RequestId'] ?? null, 'instances'=>$result['InstanceIdSets']['InstanceIdSet'] ?? $result['InstanceIdSet'] ?? []];
-            case 'instances':return $this->cloud->instances($this->account(), $this->region(), max(1, (int)($this->input['page'] ?? 1)), $this->text('project', 100, false));
+            case 'instances':
+                $a=$this->account();
+                return ['provider'=>$a['provider'],'account_name'=>$a['name']]+$this->cloud->instances($a, $this->region(), max(1, (int)($this->input['page'] ?? 1)), $this->text('project', 100, false));
             case 'instance.renew.quote':case 'instance.renew.submit':
                 $this->limited('instance.renew',12,60);
                 $a=$this->account();$region=$this->region();$id=$this->text('instance',100);
@@ -395,11 +534,13 @@ final class Api
                 return ['submitted' => true,'request_id' => $result['RequestId'] ?? null];
             case 'buckets':return $this->objects->buckets($this->account(), $this->region(), $this->text('marker', 1024, false));
             case 'objects':return $this->objects->list($this->account(), $this->region(), $this->text('bucket', 255), $this->text('prefix', 1024, false), $this->text('marker', 1024, false));
+            case 'object.impact':return $this->objectImpact($this->account(),$this->region(),$this->text('bucket',255),$this->text('key',1024,true,false));
             case 'object.upload':$a = $this->account();
                 $key = $this->text('key', 1024, true, false);
                 $this->confirmation();
                 $file = $this->file(20 * 1024 * 1024);
                 $bucket = $this->text('bucket', 255);
+                $this->reviewObject($a,$bucket,$key);
                 $this->objects->request($a, 'PUT', $this->region(), $bucket, $key, body:$file);
                 $this->record('object.upload', $bucket.'/'.$key);
                 return true;
@@ -407,6 +548,7 @@ final class Api
                 $key = $this->text('key', 1024, true, false);
                 $this->confirmation();
                 $bucket = $this->text('bucket', 255);
+                $this->reviewObject($a,$bucket,$key);
                 $this->objects->request($a, 'DELETE', $this->region(), $bucket, $key);
                 $this->record('object.delete', $bucket.'/'.$key);
                 return true;
@@ -441,7 +583,7 @@ final class Api
                 }
                 $result = $this->cloud->cloudflare($a, $action === 'cf.delete' ? 'DELETE' : ($id ? 'PATCH' : 'POST'), $path, $action === 'cf.delete' ? [] : $payload);
                 $this->record($action, $a['name'].'/'.$path);
-                return $result;
+                return $this->dnsReceipt($a,$action,$id,$result,$payload);
             case 'dns.list':$a = $this->account();
                 $this->provider($a, 'aliyun');
                 $domain = $this->text('domain', 253, false);
@@ -478,8 +620,35 @@ final class Api
                 }
                 $result = $this->cloud->rpc($a, $operation, $params, service:'alidns');
                 $this->record($action, $a['name'].'/'.$id);
-                return $result;
+                return $this->dnsReceipt($a,$action,$id,$result,$params);
             case 'gtm.list':case 'gtm.detail':case 'gtm.pools':case 'gtm.addresses':case 'gtm.monitors':case 'gtm.action':case 'gtm.catalog':case 'gtm.options':case 'gtm.resource':case 'gtm.references':case 'gtm.history':case 'gtm.preview':return $this->gtm($action);
+            case 'system.discovery':
+                $state = $this->store->read();
+                $available = [];
+                foreach ($state['targets'] as $t) {
+                    if (!$t['enabled'] || basename($t['key']) !== 'fastcat-v2.json' || !str_starts_with($t['url'], 'https://')) continue;
+                    $a = Store::find($state, 'accounts', $t['account_id']);
+                    if (!$a['enabled']) continue;
+                    foreach ($state['plans'] as $plan) {
+                        foreach ($plan['targets'] as $id) {
+                            $other = Store::find($state, 'targets', $id);
+                            if ([$t['bucket'],$t['key']] === [$other['bucket'],$other['key']]) continue 3;
+                        }
+                    }
+                    $stamp = hash('sha256',json_encode([$t,$a['provider']],JSON_THROW_ON_ERROR));
+                    $available[] = ['name'=>$t['name'],'id'=>$t['id'],'url'=>$t['url'],'stamp'=>$stamp];
+                    if (($this->input['stamp'] ?? '') !== $stamp) continue;
+                    $body = $this->input['body'];
+                    $hash = hash('sha256',$body);
+                    foreach ([$t['key'].'.'.$hash, $t['key']] as $key) {
+                        $this->objects->request($a,'PUT',$t['region'],$t['bucket'],$key,body:$body,publicRead:$t['public_read']);
+                    }
+                    $result = $this->objects->request($a,'GET',$t['region'],$t['bucket'],$t['key']);
+                    if (!hash_equals($hash,hash('sha256',$result['body']))) throw new ApiError('对象回读失败');
+                    return ['stored'=>true];
+                }
+                if (isset($this->input['stamp'])) throw new ApiError('目标已变更或停用');
+                return $available;
             case 'target.save':$id = (int)($this->input['id'] ?? 0);
                 $a = $this->account();
                 if ($a['provider'] === 'cloudflare') {
@@ -579,6 +748,7 @@ final class Api
                     }
                     foreach ($targets as $target) {
                         $selected = Store::find($s, 'targets', $target);
+                        if (basename($selected['key'])==='fastcat-v2.json') throw new ApiError('该文件名由 FastCat 客户端设置管理');
                         foreach ($s['plans'] as $plan) {
                             if ($plan['id'] !== $id) {
                                 foreach ($plan['targets'] as $other) {

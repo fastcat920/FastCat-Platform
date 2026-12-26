@@ -363,6 +363,13 @@ export const orderKinds: Record<string, string> = {
   legacy: '历史购买',
 }
 export const orderKind = (q: Quote) => orderKinds[q.kind || q.action] || orderKinds.legacy
+// Some imported paid orders have a total but no original-price snapshot.
+// Keep genuine zero-price orders distinct and never infer a list price.
+export function quoteOriginal(q: Quote) {
+  return q.original == null || (q.original === 0 && (q.final > 0 || q.payable > 0 || q.balance > 0))
+    ? '原价未记录'
+    : money(q.original)
+}
 export function Breakdown({ quote: q, order }: { quote: Quote; order?: Order }) {
   const d = q.change
   const paid = order?.state === 'paid'
@@ -420,7 +427,9 @@ export function Breakdown({ quote: q, order }: { quote: Quote; order?: Order }) 
       )}
       {q.kind === 'renew' && active && (
         <p className="muted">
-          有效期从原到期日延长，{q.reset_on_renew ? '续费时重置流量。' : '保留当前流量使用记录。'}
+          {q.reset_on_renew
+            ? '续费后，有效期从原到期日顺延，本期流量立即恢复满额。之后每月仍按原重置日恢复满额。'
+            : '续费后，有效期从原到期日顺延，每月仍享有全额套餐流量。本期剩余流量不变，到下个重置日自动恢复满额。'}
         </p>
       )}
       {!!q.previous_until && (
@@ -432,7 +441,7 @@ export function Breakdown({ quote: q, order }: { quote: Quote; order?: Order }) 
         active && !!q.estimated_until && <Line label="预计到期时间">{at(q.estimated_until)}</Line>
       )}
       <Line label={q.action === 'deposit' ? '充值金额' : q.action === 'reset' ? '重置费用' : '套餐原价'}>
-        {money(q.original)}
+        {quoteOriginal(q)}
       </Line>
       {q.bonus && (
         <Line label="活动赠送">

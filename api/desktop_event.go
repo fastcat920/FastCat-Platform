@@ -1,10 +1,25 @@
 package api
 
-// DesktopEvent is device-authenticated. It intentionally contains no free-form
+// DesktopEvent is a device-authenticated release receipt. It intentionally contains no free-form
 // strings from the OS, download URLs, VPN selection or other identifying data.
 type DesktopEvent struct {
 	Build int64  `json:"build"`
 	Step  string `json:"step"`
+}
+
+// Android can report only the in-app APK transfer. Android installation
+// success is observed separately from a new session's actual build.
+func (e DesktopEvent) ValidFor(platform string) bool {
+	if !e.Valid() {
+		return false
+	}
+	switch platform {
+	case "android":
+		return e.Step == "downloading" || e.Step == "download_failed" || e.Step == "verified"
+	case "macos", "windows", "linux":
+		return true
+	}
+	return false
 }
 
 func (e DesktopEvent) Valid() bool {

@@ -72,12 +72,14 @@ func (s *Server) refund(q *request) (any, error) {
 	})
 	return api.Result{OK: true}, err
 }
-func (s *Server) refundQueue(q *request) (any, error) {
-	rows, e := s.DB.Query(q, `SELECT (SELECT sum(so.amount) FROM refunds so WHERE so.order_id=r.order_id),coalesce(r.reason,''),r.reference,r.order_id,o.quote->>'action',r.amount,r.created,r.state,coalesce(o.order_no,o.id),
+
+const refundRows = `SELECT (SELECT sum(so.amount) FROM refunds so WHERE so.order_id=r.order_id) total,coalesce(r.reason,'') review_note,r.reference,r.order_id AS "order",o.quote->>'action' AS action,r.amount,r.created,r.state,coalesce(o.order_no,o.id) order_no,
  coalesce((SELECT coalesce(target.order_no,target.id) FROM order_periods t JOIN orders target ON target.id=t.consumed_by
- WHERE t.order_id=r.order_id AND coalesce((target.quote->>'credit')::bigint,0)+coalesce((target.quote->>'returned')::bigint,0)>0 LIMIT 1),'')
- FROM refunds r JOIN orders o ON o.id=r.order_id
- ORDER BY CASE WHEN r.state='review' THEN r.created END ASC NULLS LAST,r.created DESC,r.reference LIMIT 200`)
+ WHERE t.order_id=r.order_id AND coalesce((target.quote->>'credit')::bigint,0)+coalesce((target.quote->>'returned')::bigint,0)>0 LIMIT 1),'') AS applied_to
+ FROM refunds r JOIN orders o ON o.id=r.order_id`
+
+func (s *Server) refundQueue(q *request) (any, error) {
+	rows, e := s.DB.Query(q, refundRows+` ORDER BY CASE WHEN r.state='review' THEN r.created END ASC NULLS LAST,r.created DESC,r.reference LIMIT 200`)
 	if e != nil {
 		return nil, e
 	}
@@ -140,7 +142,10 @@ const statementChannel = `$3='' OR $3=CASE WHEN starts_with(o.payment_ref,'inter
  ELSE coalesce((SELECT c.channel FROM epay_orders e JOIN epay_settings c ON c.revision=e.revision WHERE e.order_id=o.id),'@external') END`
 
 func (s *Server) reconcile(q *request) (any, error) {
-	var in api.CashStatement
+	var in struct {
+		api.CashStatement
+		Full bool
+	}
 	if q.decode(&in) != nil || len(in.Channel) > 128 || in.From < 0 || in.Until <= in.From || in.Until > 253402300799 || in.Until-in.From > 31*86400 || in.Currency != "CNY" || in.Entries == nil || len(in.Entries) > 10000 {
 		return nil, bad
 	}
@@ -160,7 +165,7 @@ func (s *Server) reconcile(q *request) (any, error) {
 	}
 	diff := func(e api.CashRow, reason string, recorded, reported int64) {
 		r.Differences++
-		if len(r.Items) < 200 {
+		if in.Full || len(r.Items) < 200 {
 			r.Items = append(r.Items, api.Variance{Kind: e.Kind, Reference: e.Reference, Order: e.Order, Reason: reason, Recorded: recorded, Reported: reported})
 		}
 	}

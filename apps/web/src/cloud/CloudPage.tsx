@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+
 import { useApp } from '../ui'
 import { dismissOnBackdrop } from '../dialog-backdrop'
 import { useSpace } from '../workspace'
@@ -17,8 +18,16 @@ const routes = {
 
 // The resource forms contain their own IDs and events. Scope them to this
 // page and use the signed platform API for every action, including file I/O.
-export default function CloudPage({ page }: { page: keyof typeof routes }) {
-  const { api } = useApp()
+export default function CloudPage({
+  page,
+  systemTargets = false,
+}: {
+  page: keyof typeof routes
+  systemTargets?: boolean
+}) {
+  const { api, reload } = useApp()
+  const changed = useRef(reload)
+  changed.current = reload
   const { target, visit, protect } = useSpace()
   const host = useRef<HTMLDivElement>(null)
   const navigate = useRef(visit)
@@ -46,9 +55,24 @@ export default function CloudPage({ page }: { page: keyof typeof routes }) {
     const controller = mountCloud(
       scope,
       routes[page],
-      (action, data) => api.request('/v1/admin/cloud-desk/' + action.replaceAll('.', '-'), data),
-      (route, id) => navigate.current(route === 'servers' ? 'cloudHosts' : 'cf', { id }),
+      async (action, data) => {
+        const result = await api.request(
+          action === 'refs'
+            ? '/v1/admin/cloud-references'
+            : '/v1/admin/cloud-desk/' + action.replaceAll('.', '-'),
+          data,
+        )
+        if (systemTargets && ['target.save', 'target.delete'].includes(action)) changed.current()
+        return result
+      },
+      (route, id) =>
+        route === 'alerts'
+          ? navigate.current('alerts', { id })
+          : route === 'managed'
+            ? navigate.current('servers', { filter: 'cloud', account: id })
+            : navigate.current(route === 'servers' ? 'cloudHosts' : 'cf', { id }),
       target.id,
+      systemTargets ? { ...target, filter: 'systemTargets' } : target,
     )
     protect(controller.beforeLeave)
     return () => {
@@ -59,6 +83,10 @@ export default function CloudPage({ page }: { page: keyof typeof routes }) {
       controller.dispose()
       shadow.replaceChildren()
     }
-  }, [page, api, protect, target.id])
-  return <div className="cloudResources" ref={host} />
+  }, [page, api, protect, target, systemTargets])
+  return (
+    <>
+      <div key="cloud" className="cloudResources" ref={host} />
+    </>
+  )
 }

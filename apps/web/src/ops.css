@@ -58,6 +58,20 @@
   margin-bottom: 16px;
   gap: 5px;
 }
+.feed article[data-source='system'] {
+  align-items: center;
+  text-align: center;
+}
+.feed article[data-source='system'] .bubble {
+  background: none;
+  padding: 0;
+  box-shadow: none;
+  font-size: 0.88rem;
+  color: var(--quiet);
+}
+.feed article[data-source='ai'] small {
+  color: var(--primary);
+}
 .feed .sent {
   align-items: flex-end;
 }

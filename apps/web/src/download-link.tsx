@@ -6,14 +6,19 @@ export function DownloadLink({
   body,
   change,
   limit,
+  plain = false,
 }: {
   body: string
   change: (body: string) => void
   limit: number
+  plain?: boolean
 }) {
-  const { data } = useLoad<WebDownload[]>('/v1/admin/releases/links', 60000)
+  const { data } = useLoad<WebDownload[]>(
+    plain ? '/v1/public/downloads' : '/v1/admin/releases/links',
+    60000,
+  )
   const { notify, features } = useApp()
-  if (!data?.length) return null
+  if (!data?.length) return plain ? <small>暂无已全量发布的客户端下载地址。</small> : null
   return (
     <label>
       插入客户端下载链接
@@ -45,6 +50,12 @@ export function DownloadLink({
                 x.platform +
                 '/' +
                 a.arch
+              if (plain)
+                return (
+                  <option key={a.arch} value={latest}>
+                    {name} · 跟随最新版本
+                  </option>
+                )
               return [
                 <option key={a.arch} value={'[下载 ' + name + '](' + latest + ')'}>
                   {name} · 跟随最新版本

@@ -1,12 +1,16 @@
+import { DetailTabs } from './detail'
 import { statusGroups, groupSpeed } from './server-status'
 import { ServerSection, FleetOverview, useFleetDisplay, FleetColumns } from './server-list'
 import { Forwards } from './forwards'
 import { ListFilter, RowActions } from './list-tools'
+import { CloudAssociation, type CloudHost, type LinkTarget } from './cloud-hosts'
+import { useLoad } from './ui'
 import { HostCosts } from './inventory'
 import { GroupFilter } from './line-groups'
 import { RemoveLegacy } from './legacy-removal'
 import { installCommand, sshCommand, roles } from './enrollment'
 import { Operations, MaintenanceRecords, operationRequest, VersionCheck } from './maintenance'
+import { usePageState } from './page-state'
 import { useSpace } from './workspace'
 import { useOperations, OperationButtons, type OperationsData } from './operations'
 import { History, ServiceDetails, stateLabel, stamp } from './monitor'
@@ -130,7 +134,7 @@ const identity = (m: MachineInput): MachineInput => ({
 export function MachineConsole() {
   const { api } = useApp()
   const { page, visit, target } = useSpace()
-  const [initial, chooseHost] = useState('')
+  const [initial, chooseHost] = useState(target.filter === 'create' ? target.account || '' : '')
   const data = useOperations(page === 'servers')
   const active = page === 'servers' ? 'hosts' : page === 'lines' ? 'routes' : 'egress'
   const [draft, setDraft] = useState<string[]>([])
@@ -138,7 +142,7 @@ export function MachineConsole() {
   const [pools, showPools] = useState(false)
   useEffect(() => {
     if (page === 'servers' && target.filter === 'groups') {
-      setEditPool(undefined)
+      setEditPool(target.id)
       setDraft([])
       showPools(true)
     } else showPools(false)
@@ -150,16 +154,24 @@ export function MachineConsole() {
       page === 'lines' &&
       target.id &&
       target.filter !== 'policy' &&
+      target.filter !== 'node' &&
       data.jobs.data &&
       opened.current !== target
     ) {
       opened.current = target
-      inspect(data.jobs.data.find((j) => j.id === target.id || j.plan.line === target.id))
+      inspect(data.jobs.data.find((j) => j.id === target.id))
     }
   }, [page, target, data.jobs.data])
   useEffect(() => api.session.remember('servers', active), [active, api])
   return (
     <div className="stack">
+      {page === 'lines' &&
+        target.id &&
+        !target.filter &&
+        data.jobs.data &&
+        !data.jobs.data.some((j) => j.id === target.id) && (
+          <p role="status">未找到对应部署记录，请在任务中心核对。</p>
+        )}
       {active === 'hosts' && (
         <MachineList
           data={data}
@@ -170,8 +182,7 @@ export function MachineConsole() {
             showPools(true)
           }}
           create={(id) => {
-            chooseHost(id)
-            visit('lines')
+            visit('lines', { filter: 'create', account: id })
           }}
         />
       )}
@@ -199,11 +210,11 @@ export function MachineConsole() {
 type DialogState =
   | { kind: 'columns' }
   | { kind: 'install' }
-  | { kind: 'related' | 'ssh'; item: Machine }
+  | { kind: 'ssh'; item: Machine }
   | { kind: 'updates'; items: Machine[] }
   | { kind: 'preview'; plan: MaintenancePlan }
   | { kind: 'discard'; item: Machine }
-  | { kind: 'create'; item?: Machine; pool?: string }
+  | { kind: 'create'; item?: Machine; pool?: string; cloud?: CloudHost }
   | { kind: 'manage'; item: Machine; mode?: 'toggle' | 'edit' | 'archive' }
   | {
       kind: 'reissue'
@@ -234,20 +245,25 @@ function MachineList({
       if (Math.abs(grid.scrollLeft - offset.current) > 1) grid.scrollLeft = offset.current
     }
   })
-  const { target, visit } = useSpace()
+  const { target } = useSpace()
+  const links = useLoad<CloudHost[]>('/v1/admin/cloud-hosts')
+  const cloud = new Map(links.data?.filter((r) => r.machine).map((r) => [r.machine, r]))
+  const [link, setLink] = useState<LinkTarget | undefined>(
+    target.filter === 'cloud' ? { cloud: target.account } : undefined,
+  )
   const { folded, fold, overview, setOverview, hidden: off, setHidden } = useFleetDisplay()
   const [selection, select] = useState<string[]>([])
   const [keep, preserve] = useState(false)
-  const [source, origin] = useState('')
+  const [source, origin] = usePageState('machines-source', '')
   const [retry, retryAction] = useState('')
   const opened = useRef<typeof target>(undefined)
   function clearPicks() {
     select([])
     retryAction('')
   }
-  const [issuesOnly, setIssuesOnly] = useState(false)
-  const [health, show] = useState('')
-  const [group, byGroup] = useState('')
+  const [issuesOnly, setIssuesOnly] = usePageState('machines-issuesOnly', false)
+  const [health, show] = usePageState('machines-health', '')
+  const [group, byGroup] = usePageState('machines-group', '')
   const pools = data.pools.data || []
   useEffect(() => {
     if (data.pools.data && group && group !== '-' && !data.pools.data.some((p) => p.id === group)) {
@@ -255,7 +271,7 @@ function MachineList({
       clearPicks()
     }
   }, [group, data.pools.data])
-  const [region, setRegion] = useState('')
+  const [region, setRegion] = usePageState('machines-region', '')
   const pick = (ids: string[]) => {
     if (ids.length > 25) notify('每批最多选择 25 台服务器', true)
     else select(ids)
@@ -290,17 +306,24 @@ function MachineList({
     })
   const waiting = (items || []).filter((m) => m.pending_until)
 
-  const [query, search] = useState('')
-  const [role, setRole] = useState('')
+  const [query, search] = usePageState('machines-query', '')
+  const [role, setRole] = usePageState('machines-role', '')
+  const current = { issuesOnly, health, group, region, query, source, role }
+  const [draft, editFilter] = useState(current)
+  const batch = useLoad<import('./contracts').MaintenanceRecord[]>(
+    target.filter === 'retry' && target.id
+      ? '/v1/admin/maintenance/batch/' + encodeURIComponent(target.id)
+      : null,
+  )
   const close = () => {
     open(undefined)
     reload()
   }
   useEffect(() => {
-    if (!target.id || !items || opened.current === target) return
+    if (!target.id || target.filter === 'groups' || !items || opened.current === target) return
     if (target.filter === 'retry') {
-      if (!data.tasks.data) return
-      const failed = data.tasks.data.filter((r) => r.batch === target.id && r.state === 'failed')
+      if (!batch.data) return
+      const failed = batch.data.filter((r) => r.batch === target.id && r.state === 'failed')
       if (failed.length) {
         retryAction(failed[0].action)
         select(failed.map((r) => r.target.id))
@@ -310,20 +333,39 @@ function MachineList({
       if (item) open({ kind: item.pending_until ? 'reissue' : 'manage', item })
     }
     opened.current = target
-  }, [items, target, data.tasks.data, notify])
+  }, [items, target, batch.data, notify])
   if (!items) return message
   const chart = items.find((m) => m.id === history)
   const trouble = (m: Machine) =>
-    m.enabled && !m.pending_until && (!m.online || m.services.some((s) => s.enabled && !s.healthy))
-  const displayState = (m: Machine) => (trouble(m) && m.online ? '服务异常' : machineLabel(m))
+    m.enabled &&
+    !m.pending_until &&
+    (!m.online ||
+      m.services.some((s) => s.enabled && !s.healthy) ||
+      Object.values(m.info.forward_status || {}).some((v) => v < 0))
+  const displayState = (m: Machine) =>
+    trouble(m) && m.online
+      ? Object.values(m.info.forward_status || {}).some((v) => v < 0)
+        ? '转发异常'
+        : '服务异常'
+      : machineLabel(m)
   const filtered = items.filter(
     (m) =>
-      (!source || source === (m.resource ? 'cloud' : m.legacy ? 'legacy' : 'manual')) &&
+      (!source ||
+        source === (m.resource || cloud.has(m.id) ? 'cloud' : m.legacy ? 'legacy' : 'manual')) &&
       (!issuesOnly || trouble(m)) &&
       (!health || displayState(m) === health) &&
       (!region || m.region === region) &&
       (!role || m.services.some((s) => s.role === role)) &&
-      [m.name, m.id, m.address, m.region, m.note, m.cloud_account]
+      [
+        m.name,
+        m.id,
+        m.address,
+        m.region,
+        m.note,
+        m.cloud_account,
+        cloud.get(m.id)?.instance,
+        cloud.get(m.id)?.account_name,
+      ]
         .join(' ')
         .toLowerCase()
         .includes(query.toLowerCase().trim()),
@@ -386,7 +428,7 @@ function MachineList({
   )
   return (
     <div className="stack">
-      {message || data.tasks.message || data.pools.message}
+      {batch.message || message || data.tasks.message || data.pools.message}
       <Card
         title="服务器管理"
         extra={
@@ -408,31 +450,42 @@ function MachineList({
         }
       >
         {overview && <FleetOverview items={items} issues={items.filter(trouble).length} />}
-        <ListFilter>
-          <div
-            onChangeCapture={() => {
-              if (!keep || retry) clearPicks()
-            }}
-          >
+        <ListFilter
+          onOpen={() => editFilter(current)}
+          onApply={() => {
+            if (JSON.stringify(current) !== JSON.stringify(draft) && (!keep || retry)) clearPicks()
+            setIssuesOnly(draft.issuesOnly)
+            show(draft.health)
+            byGroup(draft.group)
+            setRegion(draft.region)
+            search(draft.query)
+            origin(draft.source)
+            setRole(draft.role)
+          }}
+        >
+          <div>
             <label className="check">
               <input
                 type="checkbox"
-                checked={issuesOnly}
+                checked={draft.issuesOnly}
                 onChange={(e) => {
-                  setIssuesOnly(e.target.checked)
-                  show('')
+                  editFilter({ ...draft, issuesOnly: e.target.checked, health: '' })
                 }}
               />
               仅看异常
             </label>
             <div className="machineSearch filterHosts">
-              <GroupFilter kind="服务器" groups={pools} value={group} onChange={byGroup} />
+              <GroupFilter
+                kind="服务器"
+                groups={pools}
+                value={draft.group}
+                onChange={(group) => editFilter({ ...draft, group })}
+              />
               <select
                 aria-label="按状态筛选"
-                value={health}
+                value={draft.health}
                 onChange={(e) => {
-                  show(e.target.value)
-                  setIssuesOnly(false)
+                  editFilter({ ...draft, health: e.target.value, issuesOnly: false })
                 }}
               >
                 <option value="">全部状态</option>
@@ -440,7 +493,11 @@ function MachineList({
                   <option key={v}>{v}</option>
                 ))}
               </select>
-              <select aria-label="按地区筛选" value={region} onChange={(e) => setRegion(e.target.value)}>
+              <select
+                aria-label="按地区筛选"
+                value={draft.region}
+                onChange={(e) => editFilter({ ...draft, region: e.target.value })}
+              >
                 <option value="">全部地区</option>
                 {Array.from(new Set([...items.map((m) => m.region), region].filter(Boolean))).map(
                   (v) => (
@@ -452,16 +509,24 @@ function MachineList({
                 type="search"
                 aria-label="搜索服务器"
                 placeholder="名称、地区、地址或备注"
-                value={query}
-                onChange={(e) => search(e.target.value)}
+                value={draft.query}
+                onChange={(e) => editFilter({ ...draft, query: e.target.value })}
               />
-              <select aria-label="接入来源" value={source} onChange={(e) => origin(e.target.value)}>
+              <select
+                aria-label="接入来源"
+                value={draft.source}
+                onChange={(e) => editFilter({ ...draft, source: e.target.value })}
+              >
                 <option value="">全部来源</option>
                 <option value="manual">手动接入</option>
                 <option value="cloud">云资源关联</option>
                 <option value="legacy">原单实例</option>
               </select>
-              <select aria-label="按角色筛选" value={role} onChange={(e) => setRole(e.target.value)}>
+              <select
+                aria-label="按角色筛选"
+                value={draft.role}
+                onChange={(e) => editFilter({ ...draft, role: e.target.value })}
+              >
                 <option value="">全部角色</option>
                 {Object.entries(roles).map(([k, v]) => (
                   <option key={k} value={k}>
@@ -535,6 +600,17 @@ function MachineList({
         >
           {sections.map((section) => (
             <ServerSection
+              association={(m) =>
+                cloud.has(m.id) ? (
+                  <button
+                    className="link"
+                    onClick={() => setLink({ host: m.id })}
+                    title={cloud.get(m.id)?.instance}
+                  >
+                    云主机
+                  </button>
+                ) : null
+              }
               key={section.id}
               section={section}
               hidden={off}
@@ -574,7 +650,7 @@ function MachineList({
               }
               actions={(m) => (
                 <>
-                  <button onClick={() => view(m)}>{m.pending_until ? '一键安装' : '查看详情'}</button>
+                  {m.pending_until && <button onClick={() => view(m)}>一键安装</button>}
                   {m.prepared && <button onClick={() => open({ kind: 'create', item: m })}>编辑</button>}
                   {m.prepared && (
                     <button className="danger" onClick={() => open({ kind: 'discard', item: m })}>
@@ -589,10 +665,13 @@ function MachineList({
                             编辑服务器
                           </button>
                           <button onClick={() => groups([m.id])}>调整分组</button>
+                          {!cloud.has(m.id) && (
+                            <button onClick={() => setLink({ host: m.id })}>关联云主机</button>
+                          )}
                         </>
                       )}
                       <button onClick={() => inspect(m.id)}>历史监控</button>
-                      <button onClick={() => open({ kind: 'related', item: m })}>关联节点</button>
+
                       {!m.legacy && (
                         <>
                           <button onClick={() => open({ kind: 'ssh', item: m })}>SSH 登录</button>
@@ -667,22 +746,27 @@ function MachineList({
           }}
         />
       )}
+      {link &&
+        (links.data ? (
+          <CloudAssociation
+            target={link}
+            hosts={items}
+            rows={links.data}
+            close={() => {
+              setLink(undefined)
+              reload()
+            }}
+            create={(v) => {
+              setLink(undefined)
+              open({ kind: 'create', cloud: v })
+            }}
+          />
+        ) : (
+          <Modal drawer title="云主机关联" close={() => setLink(undefined)}>
+            {links.message}
+          </Modal>
+        ))}
       {dialog?.kind === 'ssh' && <LoginCommand machine={dialog.item} close={close} />}
-      {dialog?.kind === 'related' && (
-        <Modal drawer title={dialog.item.name + ' · 关联节点'} close={close}>
-          {data.jobs.message}
-          {data.jobs.data && (
-            <LinkedNodes
-              machine={items.find((m) => m.id === dialog.item.id) || dialog.item}
-              jobs={data.jobs.data}
-              inspect={(id) => {
-                open(undefined)
-                visit('lines', { id })
-              }}
-            />
-          )}
-        </Modal>
-      )}
       {chart && <History machine={chart} close={() => inspect('')} />}
       {dialog?.kind === 'manage' && (
         <ManageMachine
@@ -701,9 +785,6 @@ function MachineList({
           locked={busy}
           actions={
             <div className="operatorActions">
-              <button disabled={busy} onClick={close}>
-                取消
-              </button>
               <button disabled={busy} className="primary" type="submit" form="prepareHost">
                 {dialog.item ? '保存' : '添加'}
               </button>
@@ -719,7 +800,9 @@ function MachineList({
             onSubmit={submit(async (f) => {
               const saved = await api.request<MachineInput>('/v1/admin/machines/prepare', {
                 ...input(f),
-                region: dialog.item?.region || '',
+                region: dialog.item?.region || dialog.cloud?.region || '',
+                cloud: dialog.cloud?.id,
+                cloud_revision: dialog.cloud?.revision,
                 note: dialog.item?.note || '',
                 previous: dialog.item,
                 pool: field(f, 'pool'),
@@ -763,7 +846,7 @@ function MachineList({
               服务器名称
               <input
                 name="name"
-                defaultValue={dialog.item?.name}
+                defaultValue={dialog.item?.name ?? dialog.cloud?.name}
                 required
                 maxLength={52}
                 placeholder="例如 新加坡 01"
@@ -773,7 +856,7 @@ function MachineList({
               公网 IP 或域名
               <input
                 name="address"
-                defaultValue={dialog.item?.address}
+                defaultValue={dialog.item?.address ?? dialog.cloud?.address}
                 required
                 maxLength={253}
                 autoCapitalize="none"
@@ -781,6 +864,12 @@ function MachineList({
                 placeholder="edge.example.com"
               />
             </label>
+            {dialog.cloud && (
+              <small>
+                将同时关联 {dialog.cloud.account_name} · {dialog.cloud.region} · {dialog.cloud.instance}
+                ，请核对公网地址。
+              </small>
+            )}
             {!dialog.item && <InstallSettings value={login} onChange={setLogin} />}
           </form>
         </Modal>
@@ -1114,6 +1203,8 @@ function ManageMachine({
 } & CreateRoute) {
   const { api, notify } = useApp()
   const { busy, submit, run } = useTask()
+  const { visit } = useSpace()
+  const [linked, tab] = useState(false)
   const [mode, set] = useState<'view' | 'edit' | 'toggle' | 'archive' | 'remove'>(initial || 'view')
   const [confirmation, confirmAddress] = useState('')
   const m = mode === 'view' ? (data.hosts.data?.find((h) => h.id === original.id) ?? original) : original
@@ -1126,7 +1217,7 @@ function ManageMachine({
     close()
   }
   return (
-    <Modal drawer title={m.name} close={close} locked={busy}>
+    <Modal detail="large" drawer title={m.name} close={close} locked={busy}>
       {mode === 'edit' ? (
         <form className="stack" onSubmit={submit((f) => save(input(f, m.id), m.enabled))}>
           <Fields item={m} />
@@ -1197,83 +1288,106 @@ function ManageMachine({
         </div>
       ) : (
         <div className="stack machineView">
-          <div>
-            <Line label="服务器编号">{m.id}</Line>
-            <Line label="状态">{machineLabel(m)}</Line>
-            <Line label="地址">{m.address || '未登记'}</Line>
-            <Line label="地区">{m.region || '—'}</Line>
-            <Line label="服务器分组">
-              {data.pools.data
-                ?.filter((p) => p.members.some((v) => v.machine === m.id))
-                .map((p) => p.name)
-                .join('、') || '未分组'}
-            </Line>
-            <Line label="最近心跳">{m.seen ? stamp(m.seen) : '—'}</Line>
-            {m.info.os && (
-              <>
-                <Line label="系统">
-                  {m.info.os} · {m.info.arch}
-                </Line>
-                <Line label="Agent 版本">{m.info.build}</Line>
-                <Line label="系统运行时间">{runtime(m.info.uptime)}</Line>
-                <Line label="CPU / 内存 / 磁盘">
-                  {m.info.cpu}% / {m.info.ram}% / {m.info.disk}%
-                </Line>
-                <Line label="上传 / 下载">
-                  {groupSpeed(m.info.tx, 1)} · {groupSpeed(m.info.rx, 1)}
-                </Line>
-                <Line label="TCP 连接">{m.info.connections}</Line>
-              </>
-            )}
-            <HostCosts host={m} />
-            {m.note && <Line label="备注">{m.note}</Line>}
-          </div>
-          {m.services.map((s) => (
-            <div key={s.id} className="machineSlot">
-              <strong>
-                {roles[s.role] || s.id} · {s.transport.toUpperCase()} {s.port || '—'}
-              </strong>
-              <small>
-                {s.standby && '备用路径 · '}
-                {s.lines.join('、') || (s.standby ? '部署中' : '未绑定线路')} ·{' '}
-                {s.healthy ? '正常' : stateLabel(s.reason)} · 已应用 {s.applied} / 目标 {s.desired}
-              </small>
-              <ServiceDetails service={s} />
-            </div>
-          ))}
-          {!!records.length && (
-            <details>
-              <summary>运维记录（{records.length}）</summary>
-              <MaintenanceRecords rows={records} />
-            </details>
-          )}
-          {m.legacy ? (
+          <DetailTabs
+            tabs={['服务器信息', '关联节点']}
+            value={linked ? '关联节点' : '服务器信息'}
+            select={(name) => tab(name === '关联节点')}
+          />
+          {linked ? (
             <>
-              <small>请先将需要保留的线路迁移到托管服务器。删除实例前可以核对关联线路。</small>
-              <button className="danger" onClick={() => set('remove')}>
-                删除实例
-              </button>
+              {data.jobs.message}
+              {data.jobs.data && (
+                <LinkedNodes
+                  machine={m}
+                  jobs={data.jobs.data}
+                  inspect={(id) => {
+                    close()
+                    visit('lines', { id })
+                  }}
+                />
+              )}
             </>
           ) : (
-            <div className="actions">
-              {m.online && m.enabled && (
-                <button className="primary" onClick={() => create(m.id)}>
-                  用作落地创建节点
-                </button>
+            <>
+              <div>
+                <Line label="服务器编号">{m.id}</Line>
+                <Line label="状态">{machineLabel(m)}</Line>
+                <Line label="地址">{m.address || '未登记'}</Line>
+                <Line label="地区">{m.region || '—'}</Line>
+                <Line label="服务器分组">
+                  {data.pools.data
+                    ?.filter((p) => p.members.some((v) => v.machine === m.id))
+                    .map((p) => p.name)
+                    .join('、') || '未分组'}
+                </Line>
+                <Line label="最近心跳">{m.seen ? stamp(m.seen) : '—'}</Line>
+                {m.info.os && (
+                  <>
+                    <Line label="系统">
+                      {m.info.os} · {m.info.arch}
+                    </Line>
+                    <Line label="Agent 版本">{m.info.build}</Line>
+                    <Line label="系统运行时间">{runtime(m.info.uptime)}</Line>
+                    <Line label="CPU / 内存 / 磁盘">
+                      {m.info.cpu}% / {m.info.ram}% / {m.info.disk}%
+                    </Line>
+                    <Line label="上传 / 下载">
+                      {groupSpeed(m.info.tx, 1)} · {groupSpeed(m.info.rx, 1)}
+                    </Line>
+                    <Line label="TCP 连接">{m.info.connections}</Line>
+                  </>
+                )}
+                <HostCosts host={m} />
+                {m.note && <Line label="备注">{m.note}</Line>}
+              </div>
+              {m.services.map((s) => (
+                <div key={s.id} className="machineSlot">
+                  <strong>
+                    {roles[s.role] || s.id} · {s.transport.toUpperCase()} {s.port || '—'}
+                  </strong>
+                  <small>
+                    {s.standby && '备用路径 · '}
+                    {s.lines.join('、') || (s.standby ? '部署中' : '未绑定线路')} ·{' '}
+                    {s.healthy ? '正常' : stateLabel(s.reason)} · 已应用 {s.applied} / 目标 {s.desired}
+                  </small>
+                  <ServiceDetails service={s} />
+                </div>
+              ))}
+              {!!records.length && (
+                <details>
+                  <summary>运维记录（{records.length}）</summary>
+                  <MaintenanceRecords rows={records} />
+                </details>
               )}
-              <button onClick={() => set('edit')}>编辑服务器</button>
-              <button className={m.enabled ? 'danger' : ''} onClick={() => set('toggle')}>
-                {m.enabled ? '停用服务器' : '启用服务器'}
-              </button>
-              {!m.enabled &&
-                (m.services.length ? (
-                  <small>迁移或归档关联线路后可解除托管。</small>
-                ) : (
-                  <button className="danger" onClick={() => set('archive')}>
-                    解除托管
+              {m.legacy ? (
+                <>
+                  <small>请先将需要保留的线路迁移到托管服务器。删除实例前可以核对关联线路。</small>
+                  <button className="danger" onClick={() => set('remove')}>
+                    删除实例
                   </button>
-                ))}
-            </div>
+                </>
+              ) : (
+                <div className="actions">
+                  {m.online && m.enabled && (
+                    <button className="primary" onClick={() => create(m.id)}>
+                      用作落地创建节点
+                    </button>
+                  )}
+
+                  <button className={m.enabled ? 'danger' : ''} onClick={() => set('toggle')}>
+                    {m.enabled ? '停用服务器' : '启用服务器'}
+                  </button>
+                  {!m.enabled &&
+                    (m.services.length ? (
+                      <small>迁移或归档关联线路后可解除托管。</small>
+                    ) : (
+                      <button className="danger" onClick={() => set('archive')}>
+                        解除托管
+                      </button>
+                    ))}
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

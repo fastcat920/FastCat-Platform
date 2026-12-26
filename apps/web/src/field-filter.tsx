@@ -1,8 +1,8 @@
 import { useState, useContext } from 'react'
 import { createPortal } from 'react-dom'
-import { Filter, Plus, Trash2 } from 'lucide-react'
+import { Filter, Plus, Trash2, X } from 'lucide-react'
 import { FilterSlot, Modal, useTask } from './ui'
-import { dateValue, dateInput } from './dashboard'
+import { dateValue, dateInput } from './calendar'
 import './list-tools.css'
 
 type Kind = 'text' | 'number' | 'date' | Record<string, string>
@@ -86,18 +86,45 @@ export function FieldFilter({
       save(conditions)
       set(undefined)
     })
+  const details = saved.map(({ field, op, value }) => {
+    const [name, kind] = fields[field] || [field, 'text']
+    return (
+      name +
+      ' ' +
+      (op === 'contains' ? '包含' : op) +
+      ' ' +
+      (typeof kind === 'object' ? (kind[value] ?? value) : value)
+    )
+  })
+  const summary = details.join(' · ')
   const trigger = (
     <div className="listFilter">
       <button
         type="button"
         aria-label="过滤器"
+        title={summary || '过滤器'}
         aria-haspopup="dialog"
-        disabled={disabled}
+        disabled={disabled || busy}
         onClick={() => set(saved.length ? saved.map((r) => ({ ...r, id: ++serial })) : [fresh()])}
       >
         <Filter size={15} />
         过滤器{saved.length > 0 && <span>{saved.length}</span>}
       </button>
+      {saved.length > 0 && (
+        <div className="currentFilters">
+          <span title={summary}>{summary}</span>
+          <button
+            type="button"
+            className="iconButton"
+            title="清除筛选条件"
+            aria-label="清除筛选条件"
+            disabled={busy || disabled}
+            onClick={() => commit([])}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
     </div>
   )
   return (

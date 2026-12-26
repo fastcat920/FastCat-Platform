@@ -209,6 +209,11 @@ func (s *Server) decide(q *request) (any, error) {
 		if _, e := tx.Exec(q, "UPDATE withdrawals SET status=$2,decision_at=$3,reviewer=$4,reason=$5 WHERE id=$1", oid, state, time.Now().Unix(), q.staff.ID, d.Reason); e != nil {
 			return e
 		}
+		if d.Approve {
+			if _, err := tx.Exec(q, `INSERT INTO payout_events(withdrawal,revision,stage,actor,note,recorded) VALUES($1,1,'waiting',$2,'',$3)`, oid, q.staff.ID, time.Now().Unix()); err != nil {
+				return err
+			}
+		}
 		_, e := tx.Exec(q, "UPDATE audit_events SET target=$2,reason=$3 WHERE id=$1", q.auditID, oid, d.Reason)
 		return e
 	})

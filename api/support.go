@@ -1,6 +1,12 @@
 package api
 
 type Thread struct {
+	Rating        int    `json:"rating,omitempty"`
+	CanRate       bool   `json:"can_rate,omitempty"`
+	State         string `json:"state"`
+	Channel       string `json:"channel"`
+	Round         int64  `json:"round"`
+	WaitingSince  int64  `json:"waiting_since,omitempty"`
 	ID            string `json:"id"`
 	Member        bool   `json:"member"`
 	Label         string `json:"label"`
@@ -18,18 +24,22 @@ type Thread struct {
 	RefreshID     string `json:"refresh_id,omitempty"`
 }
 type ChatPost struct {
+	Round  int64  `json:"round,omitempty"`
 	Thread string `json:"thread"`
 	Key    string `json:"key"`
 	Text   string `json:"text"`
 	Image  []byte `json:"image,omitempty"`
 }
 type ChatMessage struct {
-	Seq   int64  `json:"seq"`
-	Staff bool   `json:"staff"`
-	Name  string `json:"name"`
-	Text  string `json:"text"`
-	At    int64  `json:"at"`
-	File  string `json:"file,omitempty"`
+	Source string `json:"source"`
+	Actor  string `json:"actor,omitempty"`
+	Round  int64  `json:"round"`
+	Seq    int64  `json:"seq"`
+	Staff  bool   `json:"staff"`
+	Name   string `json:"name"`
+	Text   string `json:"text"`
+	At     int64  `json:"at"`
+	File   string `json:"file,omitempty"`
 }
 type ChatPhoto struct {
 	Type  string `json:"type"`
@@ -56,15 +66,25 @@ type Consent struct {
 	Owner   string `json:"owner,omitempty"`
 }
 type ServiceReport struct {
-	Plan      string `json:"plan"`
-	Expires   int64  `json:"expires"`
-	Quota     int64  `json:"quota"`
-	Used      int64  `json:"used"`
-	Devices   int    `json:"devices"`
-	Limit     int    `json:"limit"`
-	Lines     int    `json:"lines"`
-	Available int    `json:"available"`
-	LastOrder string `json:"last_order"`
+	Plan            string `json:"plan"`
+	Expires         int64  `json:"expires"`
+	Quota           int64  `json:"quota"`
+	Used            int64  `json:"used"`
+	Devices         int    `json:"devices"`
+	Limit           int    `json:"limit"`
+	Lines           int    `json:"lines"`
+	Available       int    `json:"available"`
+	LastOrder       string `json:"last_order,omitempty"`
+	Remaining       int64  `json:"remaining"`
+	ResetAt         int64  `json:"reset_at"`
+	Enabled         int    `json:"enabled"`
+	ManualOnly      bool   `json:"manual_only"`
+	CheckedAt       int64  `json:"checked_at"`
+	AuthorizedUntil int64  `json:"authorized_until"`
+	Issue           string `json:"issue"`
+	Finding         string `json:"finding"`
+	Advice          string `json:"advice"`
+	Reply           string `json:"reply"`
 }
 
 type DraftRequest struct {

@@ -1,0 +1,364 @@
+import SwiftUI
+
+struct Root: View {
+  @StateObject private var model = Member()
+  @AppStorage(InterfaceLanguage.key) private var language = "system"
+  @Environment(\.scenePhase) private var phase
+  @Environment(\.colorScheme) private var appearance
+
+  private var closeButton: some View {
+    Button {
+      model.sheet = nil
+    } label: {
+      #if os(tvOS)
+        Image(systemName: "xmark").accessibilityLabel(tr("关闭"))
+      #else
+        Label(tr("关闭"), systemImage: "xmark")
+      #endif
+    }
+  }
+
+  private func titledSheet(_ page: Sheet) -> some View {
+    SheetView(page: page)
+      .navigationTitle(page.title)
+      #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+      #endif
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) { closeButton }
+      }
+  }
+
+  @ViewBuilder private func sheetContent(_ page: Sheet) -> some View {
+    #if os(macOS)
+      if #available(macOS 13, *) {
+        titledSheet(page)
+      } else {
+        VStack(spacing: 0) {
+          HStack {
+            Text(page.title).font(.headline)
+            Spacer()
+            closeButton.labelStyle(.iconOnly)
+          }.padding()
+          Divider()
+          SheetView(page: page)
+        }
+      }
+    #else
+      titledSheet(page)
+    #endif
+  }
+
+  private var detailSheet: Binding<Sheet?> {
+    #if os(tvOS)
+      Binding(get: { model.sheet == .lines ? nil : model.sheet },
+              set: { if model.sheet != .lines { model.sheet = $0 } })
+    #else
+      $model.sheet
+    #endif
+  }
+
+  var body: some View {
+    Group {
+      if !model.ready {
+        ProgressView()
+      } else if model.missingConfiguration {
+        VStack(spacing: 20) {
+          Image(systemName: "wifi.exclamationmark").font(.largeTitle)
+          Text(tr("暂时无法获取服务配置")).font(.title2)
+          Text(tr("请检查网络和系统时间后重试。")).foregroundStyle(.secondary)
+          Button(tr("重新获取")) {
+            model.ready = false
+            Task { await model.start() }
+          }.buttonStyle(.borderedProminent)
+        }
+      } else if model.update["required"].flag {
+        RequiredUpdate()
+      } else if !model.signedIn {
+        SignIn()
+      } else if model.profile.fields.isEmpty {
+        VStack(spacing: 24) {
+          Text(tr("暂时无法读取账户信息"))
+          Button(tr("重试")) { Task { await model.reload() } }
+          Button(tr("退出登录")) { Task { await model.logout() } }
+        }
+      } else {
+        MainTabs().id(language)
+      }
+    }
+    .tint(appearance == .dark ? Color(red: 173 / 255, green: 190 / 255, blue: 1) : .fast)
+    .environmentObject(model)
+    .task {
+      #if os(macOS)
+        MacDelegate.member = model
+      #endif
+      NoticeBridge.shared.attach(model)
+      await model.start()
+      #if DEBUG && (targetEnvironment(simulator) || os(macOS))
+        if ProcessInfo.processInfo.arguments.contains("-FCPAcceptance") {
+          await model.exercise()
+        }
+      #endif
+      #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-FCPSupportAcceptance") {
+          await model.supportExercise()
+        }
+      #endif
+      while !Task.isCancelled {
+        do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch { return }
+        await model.health()
+        if !model.missingConfiguration { await model.checkConfiguration(pulse: true) }
+      }
+    }
+    .task(id: model.ready && model.signedIn && phase == .active) {
+      guard model.ready, model.signedIn, phase == .active else { return }
+      await NoticeBridge.shared.openPending()
+      await model.syncNotices()
+      while !Task.isCancelled {
+        do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
+        await model.syncLines()
+        await model.syncOffers()
+        await model.syncNotices()
+      }
+    }
+    .task(id: model.signedIn && phase == .active && model.sheet != .support) {
+      guard model.signedIn, phase == .active, model.sheet != .support else { return }
+      while !Task.isCancelled {
+        await model.syncInbox()
+        do { try await Task.sleep(nanoseconds: 18_000_000_000) } catch { return }
+      }
+    }
+    .onValueChange(phase) { _, p in
+      if p == .active && model.ready {
+        Task {
+          if !model.missingConfiguration { await model.checkConfiguration() }
+          await model.resumeAccount()
+        }
+      }
+    }
+    .alert(
+      model.updateTitle,
+      isPresented: Binding(
+        get: {
+          model.showingUpdate && !model.update.fields.isEmpty && !model.update["required"].flag
+            && model.sheet == nil
+        }, set: { model.showingUpdate = $0 })
+    ) {
+      #if os(macOS) && !FCP_MAC_TUNNEL
+        DesktopUpdateButton(model: model)
+      #else
+        if let url = URL(string: model.update["artifact"]["url"].string) {
+          SwiftUI.Link(tr("前往更新"), destination: url)
+        }
+      #endif
+      if model.updatePolicy.fields.isEmpty || model.updatePolicy["ignore"].flag {
+        Button(tr("忽略此版本")) { model.deferUpdate(ignore: true) }
+      }
+      Button(tr("稍后更新"), role: .cancel) { model.deferUpdate(ignore: false) }
+    } message: {
+      Text(model.updateDescription)
+    }
+    #if os(macOS) && !FCP_MAC_TUNNEL
+      .disabled(model.installing)
+      .overlay {
+        if model.installing {
+          ProgressView(tr("正在安装更新…")).padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        }
+      }
+      .sheet(isPresented: $model.showDownload) {
+        VerifiedInstaller(model: model)
+      }
+    #endif
+    .alert(
+      model.chosen + " · " + tr("连接失败"),
+      isPresented: Binding(
+        get: { model.failedGroup && model.sheet == nil && model.message == nil },
+        set: { if !$0 { model.failedGroup = false } })
+    ) {
+      Button(tr("重试当前分组")) { Task { await model.toggle() } }
+      if model.network["manual_only"].flag {
+        Button(tr("选择线路")) { model.sheet = .lines }
+      } else {
+        Button(tr(FCBrand.auto)) { Task { await model.choose("", connect: true) } }
+      }
+      Button(tr("关闭"), role: .cancel) {}
+    } message: {
+      Text(model.selectionProblem == "group_empty"
+        ? model.selectionMessage : tr("组内线路连接失败，未切换到其他地区。"))
+    }
+    #if os(tvOS)
+      .fullScreenCover(isPresented: Binding(
+        get: { model.sheet == .lines },
+        set: { if !$0 && model.sheet == .lines { model.sheet = nil } })
+      ) {
+        ZStack {
+          Color(white: appearance == .dark ? 0.105 : 0.94).ignoresSafeArea()
+          RouteList()
+        }
+          .environmentObject(model)
+          .onExitCommand { model.sheet = nil }
+          .alert("FastCat", isPresented: Binding(
+            get: { model.message != nil }, set: { if !$0 { model.message = nil } })
+          ) { Button(tr("好")) { model.message = nil } }
+            message: { Text(model.message ?? "") }
+      }
+    #endif
+    .sheet(item: detailSheet) { page in
+      NavigationContainer { sheetContent(page) }
+        #if os(macOS)
+          .frame(minWidth: 480, idealWidth: 550, minHeight: 410, idealHeight: 565)
+        #endif
+        .environmentObject(model)
+        .alert(
+          "FastCat",
+          isPresented: Binding(
+            get: { model.message != nil }, set: { if !$0 { model.message = nil } })
+        ) {
+          Button(tr("好")) { model.message = nil }
+        } message: {
+          Text(model.message ?? "")
+        }
+    }
+    .alert(
+      "FastCat",
+      isPresented: Binding(
+        get: { model.message != nil && model.sheet == nil }, set: { if !$0 { model.message = nil } }
+      )
+    ) {
+      Button(tr("好")) { model.message = nil }
+    } message: {
+      Text(model.message ?? "")
+    }
+  }
+}
+struct Cat: Shape {
+  func path(in rect: CGRect) -> Path {
+    var p = Path()
+    p.move(to: CGPoint(x: 11, y: 45))
+    p.addLine(to: CGPoint(x: 21, y: 13))
+    p.addLine(to: CGPoint(x: 31, y: 22))
+    p.addLine(to: CGPoint(x: 43, y: 22))
+    p.addLine(to: CGPoint(x: 52, y: 14))
+    p.addLine(to: CGPoint(x: 51, y: 44))
+    p.addLine(to: CGPoint(x: 19, y: 44))
+    p.addQuadCurve(to: CGPoint(x: 15, y: 48), control: CGPoint(x: 14, y: 44))
+    p.addLine(to: CGPoint(x: 52, y: 48))
+    p.addLine(to: CGPoint(x: 52, y: 51))
+    p.addLine(to: CGPoint(x: 16, y: 51))
+    p.addQuadCurve(to: CGPoint(x: 11, y: 45), control: CGPoint(x: 10, y: 51))
+    p.closeSubpath()
+    for x in [34.0, 44.0] {
+      p.addRoundedRect(
+        in: CGRect(x: x, y: 29, width: 4, height: 3), cornerSize: .init(width: 1, height: 1))
+    }
+    return p.applying(.init(scaleX: rect.width / 64, y: rect.height / 64))
+  }
+}
+struct SignIn: View {
+  @AppStorage(InterfaceLanguage.key) private var language = "system"
+  @EnvironmentObject private var model: Member
+  var register = false
+  @State private var email = ""
+  @State private var password = ""
+  @State private var invite = ""
+  @State private var registrationCode = ""
+  var body: some View {
+    GeometryReader { viewport in
+      ScrollView { form.frame(minHeight: viewport.size.height) }
+    }
+  }
+
+  private var form: some View {
+    VStack(spacing: 16) {
+      if !register {
+        HStack(spacing: 12) {
+          Cat().fill(.white, style: FillStyle(eoFill: true)).frame(width: 52, height: 52)
+            .background(Color.fast, in: RoundedRectangle(cornerRadius: 15))
+          Text("FastCat").font(.largeTitle.bold())
+        }.padding(.bottom, 8)
+        if model.local { Text(tr("本地演练")).foregroundStyle(.secondary) }
+      }
+      VStack(alignment: .leading, spacing: 8) {
+        Label(tr("邮箱"), systemImage: "envelope").font(.subheadline).foregroundStyle(.secondary)
+      TextField(tr("邮箱"), text: $email, prompt: Text("name@example.com")).textContentType(.username)
+        #if !os(macOS)
+          .textInputAutocapitalization(.never)
+        #endif
+        .autocorrectionDisabled()
+      }
+      VStack(alignment: .leading, spacing: 8) {
+        Label(tr("密码"), systemImage: "lock").font(.subheadline).foregroundStyle(.secondary)
+        SecureField(tr("密码"), text: $password, prompt: Text(tr("密码至少 10 个字符"))).passwordPurpose(new: register)
+      }
+      if register {
+        TextField(model.remote["invite_required"].flag ? tr("邀请码") : tr("邀请码（选填）"), text: $invite)
+        if model.remote["verify_email"].flag {
+          TextField(tr("六位验证码"), text: $registrationCode)
+          Button(tr("发送验证码")) {
+            Task {
+              do {
+                _ = try await model.api.call("registerCode", ["email": .string(email.trimmingCharacters(in: .whitespacesAndNewlines))])
+                model.message = tr("验证码已发送")
+              } catch { model.handle(error) }
+            }
+          }.disabled(email.isEmpty || model.busy)
+        }
+      }
+      Button {
+        Task { await model.signIn(email, password, invite: register ? invite : nil, code: registrationCode) }
+      } label: {
+        Text(model.busy ? tr("正在登录…") : register ? tr("注册并登录") : tr("登录")).frame(
+          maxWidth: .infinity)
+      }
+      .buttonStyle(.borderedProminent).disabled(
+        !email.contains("@") || password.count < 10 || model.busy)
+      if !register {
+        #if !os(iOS)
+        Button { model.sheet = .qr } label: {
+          Label(tr("扫码登录"), systemImage: "qrcode").frame(maxWidth: .infinity)
+        }.buttonStyle(.bordered)
+        #endif
+        HStack {
+          if model.remote["features"]["registration"].flag {
+            Button(tr("注册账号")) { model.sheet = .signup }
+          }
+          Spacer()
+          Button(tr("忘记密码")) { model.sheet = .recovery }
+        }
+        #if !os(tvOS)
+          .buttonStyle(.borderless)
+        #endif
+        Divider().padding(.vertical, 4)
+        PublicConfig()
+      }
+    }
+    #if !os(tvOS)
+      .textFieldStyle(.roundedBorder).controlSize(.large)
+      .frame(maxWidth: 396)
+      .padding(22)
+      .background(.background, in: RoundedRectangle(cornerRadius: 24))
+      .overlay { RoundedRectangle(cornerRadius: 24).stroke(.secondary.opacity(0.18)) }
+    #endif
+    .id(language)
+    .frame(maxWidth: panelWidth).padding(16).frame(maxWidth: .infinity)
+  }
+}
+extension View {
+  @ViewBuilder func passwordPurpose(new: Bool) -> some View {
+    if #available(macOS 14, *) {
+      textContentType(new ? .newPassword : .password)
+    } else {
+      // Do not ask AutoFill for the existing password in a new-password field.
+      textContentType(new ? nil : .password)
+    }
+  }
+}
+
+extension Color {
+  static let fast = Color(red: 40 / 255, green: 76 / 255, blue: 202 / 255)
+}
+#if os(tvOS)
+  let panelWidth: CGFloat = 920
+#else
+  let panelWidth: CGFloat = 536
+#endif

@@ -13,6 +13,7 @@ import (
 )
 
 func (s *Server) taskRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /v1/admin/maintenance/batch/{batch}", s.wrap(s.taskList, "admin"))
 	m.HandleFunc("GET /v1/admin/maintenance", s.wrap(s.taskList, "admin"))
 	m.HandleFunc("POST /v1/admin/maintenance/preview", s.wrap(s.taskPreview, "admin"))
 	m.HandleFunc("POST /v1/admin/maintenance/apply", s.wrap(s.taskApply, "admin"))
@@ -21,8 +22,8 @@ func (s *Server) taskRoutes(m *http.ServeMux) {
 func (s *Server) taskList(q *request) (any, error) {
 	rows, e := s.DB.Query(q, `SELECT t.id,t.batch,b.action,t.state,t.reason,extract(epoch from t.created)::bigint,coalesce(extract(epoch from t.started)::bigint,0),coalesce(extract(epoch from t.finished)::bigint,0),t.target
  FROM maintenance_tasks t JOIN maintenance_batches b ON b.id=t.batch
- WHERE t.state IN ('queued','running') OR t.seq IN(SELECT seq FROM maintenance_tasks ORDER BY seq DESC LIMIT 100)
- ORDER BY t.created DESC,t.seq`)
+ WHERE ($1::text <> '' AND t.batch::text=$1) OR ($1='' AND (t.state IN ('queued','running') OR t.seq IN(SELECT seq FROM maintenance_tasks ORDER BY seq DESC LIMIT 100)))
+ ORDER BY t.created DESC,t.seq`, q.r.PathValue("batch"))
 	if e != nil {
 		return nil, e
 	}
@@ -133,6 +134,7 @@ func (s *Server) taskApply(q *request) (any, error) {
 	if q.decode(&in) != nil || !shortName.MatchString(in.Input.Key) || len(in.Digest) != 64 {
 		return nil, bad
 	}
+	q.task = &taskContext{Reference: in.Input.Key}
 	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		if e := lockPlan(q, tx); e != nil {
 			return e

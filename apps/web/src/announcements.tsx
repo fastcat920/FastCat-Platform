@@ -1,8 +1,10 @@
+import { useSpace } from './workspace'
+import { usePageState } from './page-state'
 import { useState } from 'react'
 import { ChevronDown, Plus, Megaphone, AlertTriangle, Siren, Tag } from 'lucide-react'
 import { AdminTable } from './admin-table'
 import { key } from './api'
-import { Card, Modal, Empty, useApp, useLoad, useTask, now } from './ui'
+import { Card, Modal, Empty, useApp, useLoad, useQuery, useTask, now } from './ui'
 import { FieldFilter, type Condition, type Fields, matches, yesNo } from './field-filter'
 import { Preview } from './site'
 import { timestamp } from './operators'
@@ -95,11 +97,19 @@ function enabledChannels(p: Policy) {
   if ((!p.member && !p.app) || p.device === 'inbox') return []
   return (p.channels?.length ? p.channels : preferred[p.level]).filter((k) => p.app || k !== 'push')
 }
-function hint(p: Policy, pinned: boolean) {
+type Distribution = {
+  saved: boolean
+  enabled: boolean
+  channels: (Channel | 'inbox')[]
+  mode: string
+  delay: number
+}
+function hint(p: Policy, pinned: boolean, actual?: Distribution) {
   if (!p.member && !p.app) return '仅官网展示'
-  const out = enabledChannels(p)
+  const out = actual ? actual.channels.filter((k): k is Channel => k !== 'inbox') : enabledChannels(p)
   const prompt = p.level === 'urgent' && !p.silent && p.device !== 'inbox'
-  const wait = (p.wait || (p.level === 'urgent' ? 900 : p.level === 'important' ? 600 : 300)) / 60
+  const wait =
+    (actual?.delay || p.wait || (p.level === 'urgent' ? 900 : p.level === 'important' ? 600 : 300)) / 60
   const primary = out.filter((k) => p.level !== 'urgent' || k !== 'mail')
   const text = (items: Channel[]) =>
     items
@@ -113,11 +123,15 @@ function hint(p: Policy, pinned: boolean) {
       )
       .join('、')
   const desc =
-    p.level === 'urgent'
-      ? [text(primary), out.includes('mail') ? wait + ' 分钟未读再发邮件' : '']
-          .filter(Boolean)
-          .join('，')
-      : out.map((k, i) => (i ? wait + ' 分钟未读再发' + channels[k] : text([k]))).join('，')
+    actual?.saved && actual.mode === 'priority'
+      ? text(out) + '（按顺序尝试）'
+      : actual?.saved && actual.mode === 'parallel' && p.level !== 'urgent'
+        ? text(out)
+        : p.level === 'urgent' && actual?.mode !== 'unread'
+          ? [text(primary), out.includes('mail') ? wait + ' 分钟未读再发邮件' : '']
+              .filter(Boolean)
+              .join('，')
+          : out.map((k, i) => (i ? wait + ' 分钟未读再发' + channels[k] : text([k]))).join('，')
   return [
     !pinned && (p.level === 'normal' || p.level === 'marketing') ? '站内消息' : '首页横幅及站内消息',
     prompt ? '前台提醒一次' : '',
@@ -362,6 +376,62 @@ function AudienceSettings({
     </section>
   )
 }
+function DistributionPreview({ article: a }: { article: Article }) {
+  const p = a.policy
+  return (
+    <div className="annDistribution">
+      {keys(screens).map((k) => (
+        <div key={k}>
+          <strong>{screens[k]}</strong>
+          <span>
+            {p[k]
+              ? k === 'app'
+                ? p.platforms.length
+                  ? p.platforms.map((x) => systems[x as keyof typeof systems]).join('、')
+                  : '六端'
+                : '展示'
+              : k === 'site' && privatePolicy(p)
+                ? '定向公告不公开'
+                : k === 'member' && versioned(p)
+                  ? '仅目标版本'
+                  : '不展示'}
+          </span>
+        </div>
+      ))}
+    </div>
+  )
+}
+function ChannelPlan({ article: a }: { article: Article }) {
+  const p = a.policy
+  const { data, message } = useQuery<Distribution>(root + '/distribution', p)
+  const blocked = data ? enabledChannels(p).filter((c) => !data.channels.includes(c)) : []
+  return (
+    <div className="stack">
+      <DistributionPreview article={a} />
+      {message}
+      {(p.member || p.app) && (
+        <>
+          <small className="annDeliveryHint">
+            {data && !data.enabled ? '对应通知规则已停用，不发送提醒。' : hint(p, a.pinned, data)}
+          </small>
+          {data && (
+            <small>
+              外部通知 ·{' '}
+              {data.channels
+                .filter((k): k is Channel => k !== 'inbox')
+                .map((k) => channels[k])
+                .join('、') || '无'}
+              {blocked.length > 0 && '。通知规则已排除 ' + blocked.map((k) => channels[k]).join('、')}
+              {p.device === 'inbox'
+                ? '。仅站内展示'
+                : '。实际发送还会排除未绑定、已退订或不符合设备条件的接收人。'}
+            </small>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
 function DeliverySettings({ p, configure }: { p: Policy; configure: (o: Partial<Policy>) => void }) {
   const active = enabledChannels(p)
   if (!p.member && !p.app) return null
@@ -484,9 +554,10 @@ const epoch = (value: string) => (value ? Math.floor(new Date(value).valueOf() /
 export function Announcements() {
   const { api, notify, reload } = useApp()
   const { data, message, loading } = useLoad<Article[]>(root, 30000, true)
-  const [filter, filterBy] = useState<Condition[]>([])
+  const { can, visit } = useSpace()
+  const [filter, filterBy] = usePageState<Condition[]>('filters', [])
   const [dialog, open] = useState<{ kind: Panel; article: Article }>()
-  const [page, turn] = useState(0)
+  const [page, turn] = usePageState('page', 0)
   const { busy, run } = useTask()
   const show = (kind: Panel, article: Article) => open({ kind, article })
   const close = () => open(undefined)
@@ -524,21 +595,15 @@ export function Announcements() {
       }),
     ) || []
   const index = Math.min(page, Math.max(0, Math.ceil(items.length / 30) - 1))
-  const toggle = (a: Article, pin = false) => (
+  const toggle = (a: Article) => (
     <input
       className="nodeToggle"
       type="checkbox"
       role="switch"
-      aria-label={a.title + (pin ? ' 置顶' : ' 发布')}
-      checked={pin ? a.pinned : a.published && state(a) !== 'expired'}
+      aria-label={a.title + ' 置顶'}
+      checked={a.pinned}
       disabled={busy || loading}
-      onChange={() =>
-        pin
-          ? save(a, 'pin')
-          : a.published && state(a) !== 'expired'
-            ? show('hide', a)
-            : show('edit', { ...a, published: false, starts: 0, ends: a.ends > now() ? a.ends : 0 })
-      }
+      onChange={() => save(a, 'pin')}
     />
   )
   const ad = dialog?.article
@@ -566,7 +631,7 @@ export function Announcements() {
         rowKey={(a) => a.id}
         widths={{
           ID: 60,
-          发布: 66,
+          发布状态: 96,
           置顶: 66,
           公告标题: 218,
           类型: 75,
@@ -577,8 +642,8 @@ export function Announcements() {
         items={items.slice(index * 30, index * 30 + 30)}
         columns={[
           ['ID', (a) => a.number],
-          ['发布', (a) => toggle(a)],
-          ['置顶', (a) => toggle(a, true)],
+          ['发布状态', (a) => states[state(a)]],
+          ['置顶', (a) => toggle(a)],
           [
             '公告标题',
             (a) => (
@@ -601,7 +666,7 @@ export function Announcements() {
             '发布时间',
             (a) => (
               <div className="annStamp">
-                {state(a) !== 'live' && <small>{states[state(a)]}</small>}
+                {!a.published && '—'}
                 {a.published && timestamp(a.starts || a.updated)}
               </div>
             ),
@@ -611,8 +676,28 @@ export function Announcements() {
             (a) => (
               <>
                 <button onClick={() => show('edit', a)}>编辑公告</button>
+                <button
+                  disabled={busy || loading}
+                  onClick={() =>
+                    a.published && state(a) !== 'expired'
+                      ? show('hide', a)
+                      : show('edit', {
+                          ...a,
+                          published: false,
+                          starts: 0,
+                          ends: a.ends > now() ? a.ends : 0,
+                        })
+                  }
+                >
+                  {state(a) === 'planned' ? '取消定时' : state(a) === 'live' ? '下架公告' : '发布公告'}
+                </button>
                 <button onClick={() => show('preview', a)}>预览公告</button>
                 <button onClick={() => show('stats', a)}>效果分析</button>
+                {can('noticeHistory') && a.round > 0 && (
+                  <button onClick={() => visit('noticeHistory', { filter: 'article', id: a.id })}>
+                    发送记录
+                  </button>
+                )}
                 {state(a) === 'live' && (a.policy.member || a.policy.app) && (
                   <button onClick={() => show('again', a)}>再次提醒</button>
                 )}
@@ -657,14 +742,24 @@ export function Announcements() {
         <Modal
           locked={busy}
           close={close}
-          title={dialog.kind === 'edit' && !ad.revision ? '新建公告' : titles[dialog.kind]}
+          detail={dialog.kind === 'stats' ? 'large' : dialog.kind === 'preview' ? 'normal' : undefined}
+          title={
+            dialog.kind === 'edit' && !ad.revision
+              ? '新建公告'
+              : dialog.kind === 'hide' && state(ad) === 'planned'
+                ? '取消定时'
+                : titles[dialog.kind]
+          }
         >
           {dialog.kind === 'edit' ? (
             <Editor article={ad} save={save} busy={busy} />
           ) : dialog.kind === 'stats' ? (
             <AnnouncementStats id={ad.id} title={ad.title} published={ad.published} />
           ) : dialog.kind === 'preview' ? (
-            <Preview title={ad.title} body={ad.body} />
+            <div className="stack">
+              <ChannelPlan article={ad} />
+              <Preview title={ad.title} body={ad.body} />
+            </div>
           ) : (
             <div className="stack">
               <strong>{ad.title}</strong>
@@ -680,7 +775,8 @@ export function Announcements() {
                 className={dialog.kind === 'again' ? 'primary' : 'danger'}
                 onClick={() => save(ad, dialog.kind as Action)}
               >
-                确认{titles[dialog.kind]}
+                确认
+                {dialog.kind === 'hide' && state(ad) === 'planned' ? '取消定时' : titles[dialog.kind]}
               </button>
             </div>
           )}
@@ -800,7 +896,7 @@ function Editor({
         {a.ends > 0 && ' · ' + timestamp(a.ends) + ' 下架'}
       </div>
       {privatePolicy(p) && <small>{targetLabel(p)}</small>}
-      <small className="annDeliveryHint">{hint(p, a.pinned)}</small>
+      {!invalid && <ChannelPlan article={a} />}
       <details className="annAdvanced" onToggle={(e) => expand(e.currentTarget.open)}>
         <summary>
           高级设置
@@ -896,7 +992,7 @@ function Editor({
       </details>
       {preview && <Preview title={a.title} body={a.body} />}
       {!!invalid && <span role="alert">{invalid}</span>}
-      <div className="annFooter">
+      <div className="annFooter editorBar">
         <button type="button" onClick={() => view(!preview)}>
           {preview ? '收起预览' : '预览'}
         </button>

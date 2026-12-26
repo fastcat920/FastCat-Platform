@@ -107,6 +107,10 @@ export function dialogs(scope) {
     const dialog = scope.querySelector('#dialog')
     dialog.classList.add('record-drawer')
     dialog.innerHTML = `<form id="modal-form"><div class="dialog-head"><div><h2 id="dialog-title">${escape(title)}</h2><p>${escape(description)}</p></div>${button('×', 'modal.close', {}, 'icon-only')}</div><div class="dialog-body"><div class="dialog-error" role="alert"></div>${body}</div><div class="dialog-foot">${button('取消', 'modal.close')}<button type="submit" class="button ${danger ? 'danger' : 'primary'}">${escape(submit)}</button></div></form>`
+    const editor = dialog.querySelector('form')
+    editor.addEventListener('input', () => {
+      editor.dataset.dirty = 'true'
+    })
     dialog.querySelector('form').addEventListener('submit', async (e) => {
       e.preventDefault()
       const form = e.currentTarget

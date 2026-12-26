@@ -224,3 +224,21 @@
 .annTargets .annPick .annPickBody {
   gap: 9px;
 }
+
+.annDistribution {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 10px;
+}
+.annDistribution > div {
+  border-left: 2px solid var(--border, #97a7bd);
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding-left: 10px;
+  font-size: 13px;
+}
+.annDistribution span {
+  opacity: 0.78;
+  overflow-wrap: anywhere;
+}

@@ -8,6 +8,7 @@ import (
 	"fastcat.local/platform/network/transit"
 	"fmt"
 	"golang.org/x/net/idna"
+	"golang.org/x/sync/singleflight"
 	"net"
 	"net/netip"
 	"regexp"
@@ -52,9 +53,12 @@ type Resolver interface {
 	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
 }
 type Engine struct {
+	lookups  singleflight.Group
+	dnsRules []int
 	active   atomic.Pointer[Engine]
 	pending  bool
 	rules    []compiled
+	index    *ruleIndex
 	fallback string
 	resolver Resolver
 	outlets  map[string]transit.DialTarget
@@ -176,6 +180,12 @@ func New(c Config, outlets map[string]transit.DialTarget, local []netip.Prefix) 
 		e.rules = append(e.rules, item)
 	}
 	sort.Slice(e.rules, func(i, j int) bool { return e.rules[i].Priority < e.rules[j].Priority })
+	for i, r := range e.rules {
+		if r.dns != nil {
+			e.dnsRules = append(e.dnsRules, i)
+		}
+	}
+	e.index = buildRuleIndex(e.rules)
 	return e, nil
 }
 
@@ -229,24 +239,35 @@ func (r compiled) matches(host string) bool {
 	}
 	return host == r.Domain || strings.HasSuffix(host, "."+r.Domain)
 }
+func (r *compiled) accepts(network, host string, ip netip.Addr, port uint16) bool {
+	if r.Network != "" && r.Network != network || r.From != 0 && (port < r.From || port > r.To) {
+		return false
+	}
+	if r.dns != nil || !r.matches(host) {
+		return false
+	}
+	if r.geo != nil && r.Prefix != "" && !r.geo.ip(ip) {
+		return false
+	}
+	return !r.prefix.IsValid() || r.prefix.Contains(ip)
+}
 func (e *Engine) decision(network, host string, ip netip.Addr, port uint16) Decision {
 	d := Decision{Action: e.fallback, Address: netip.AddrPortFrom(ip, port).String()}
-	for _, r := range e.rules {
-		if r.Network != "" && r.Network != network || r.From != 0 && (port < r.From || port > r.To) {
-			continue
+	direct := len(e.rules)
+	if e.index != nil {
+		direct = directRuleCount
+	}
+	for i := range direct {
+		r := &e.rules[i]
+		if r.accepts(network, host, ip, port) {
+			d.Action, d.Priority = r.Action, r.Priority
+			return d
 		}
-		if r.dns != nil || !r.matches(host) {
-			continue
+	}
+	if e.index != nil {
+		if r := e.index.first(e.rules, network, host, ip, port); r != nil {
+			d.Action, d.Priority = r.Action, r.Priority
 		}
-		if r.geo != nil && r.Prefix != "" && !r.geo.ip(ip) {
-			continue
-		}
-		if r.prefix.IsValid() && !r.prefix.Contains(ip) {
-			continue
-		}
-		d.Action = r.Action
-		d.Priority = r.Priority
-		break
 	}
 	return d
 }
@@ -275,13 +296,30 @@ func (e *Engine) Resolve(ctx context.Context, network, target string) ([]Decisio
 		timeout, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 		resolver := e.resolver
-		for _, r := range e.rules {
-			if r.dns != nil && r.matches(h) {
+		for _, i := range e.dnsRules {
+			r := &e.rules[i]
+			if r.matches(h) {
 				resolver = r.dns
 				break
 			}
 		}
-		ips, err = resolver.LookupNetIP(timeout, "ip", h+".")
+		if ctx.Err() != nil {
+			return nil, ErrDNS
+		}
+		// A policy snapshot selects the same resolver for a given hostname.
+		// Only overlap concurrent lookups. Never cache past the response.
+		result := e.lookups.DoChan(h, func() (any, error) {
+			shared, stop := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
+			defer stop()
+			return resolver.LookupNetIP(shared, "ip", h+".")
+		})
+		select {
+		case <-timeout.Done():
+			return nil, ErrDNS
+		case response := <-result:
+			ips, _ = response.Val.([]netip.Addr)
+			err = response.Err
+		}
 		if err != nil || len(ips) == 0 {
 			return nil, ErrDNS
 		}

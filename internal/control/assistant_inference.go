@@ -41,12 +41,12 @@ func (s *Server) aiSource(q *request) (any, error) {
 
 type aiConnection struct {
 	supportai.Connection
-	id, kind                   string
+	id, kind, modelID          string
 	revision, providerRevision int64
 }
 
-func (s *Server) aiConnect(q *request, model, provider string) (aiConnection, error) {
-	var c aiConnection
+func (s *Server) aiConnect(q context.Context, model, provider string) (aiConnection, error) {
+	c := aiConnection{modelID: model}
 	var sealed []byte
 	e := s.DB.QueryRow(q, `SELECT p.id,p.name,p.protocol,p.endpoint,p.secret,p.revision,
  coalesce(m.kind,''),coalesce(m.model,''),coalesce(m.max_tokens,0),coalesce(m.revision,0)
@@ -71,7 +71,11 @@ func (s *Server) aiConnect(q *request, model, provider string) (aiConnection, er
 func (s *Server) aiLog(q *request, c aiConnection, purpose string, started time.Time, used supportai.Usage, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(q), time.Second)
 	defer cancel()
-	_, _ = s.DB.Exec(ctx, `INSERT INTO support_ai_usage(provider,model,purpose,success,input_tokens,output_tokens,duration,at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, c.Provider, c.Model, purpose, err == nil, used.Input, used.Output, time.Since(started).Milliseconds(), started.Unix())
+	s.recordAIUsage(ctx, c, purpose, started, used, err)
+}
+
+func (s *Server) recordAIUsage(ctx context.Context, c aiConnection, purpose string, started time.Time, used supportai.Usage, err error) {
+	_, _ = s.DB.Exec(ctx, `INSERT INTO support_ai_usage(provider,model,purpose,success,input_tokens,output_tokens,duration,at,provider_id,model_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, c.Provider, c.Model, purpose, err == nil, used.Input, used.Output, time.Since(started).Milliseconds(), started.Unix(), c.id, c.modelID)
 }
 
 func (s *Server) aiDiscover(q *request) (any, error) {
@@ -136,6 +140,9 @@ func (s *Server) aiGenerate(q *request) (any, error) {
 	draft := q.r.Pattern == "POST /v1/admin/support/ai/draft"
 	if q.decode(&in) != nil || draft != (in.Thread != "") || !shortName.MatchString(in.Agent) || in.Revision < 1 || !aiText(in.Question, 1, 1500) {
 		return nil, bad
+	}
+	if draft && deskRisk(in.Question) != "" {
+		return nil, api.Error{Code: "ai_sensitive"}
 	}
 	if !s.throttle(q.r, "draft-"+q.staff.ID, 20) {
 		return nil, api.Error{Code: "retry_later"}

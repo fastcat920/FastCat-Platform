@@ -1,0 +1,200 @@
+.adminShell dialog.sidePanel.formDrawer:not(.wideModal) {
+  width: min(560px, 100vw);
+}
+.adminShell dialog.sidePanel.formDrawer.networkDrawer:not(.wideModal) {
+  width: min(640px, 100vw);
+}
+.adminShell dialog.formDrawer > .modal > header {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  z-index: 8;
+  margin-bottom: 16px;
+}
+
+.adminShell .formDrawer form.stack > fieldset:not(.options),
+.formDrawer form.stack > section {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+}
+.adminShell .formDrawer .editorBar > button {
+  width: auto;
+}
+.formDrawer .modeBar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.modeBar > span {
+  width: 132px;
+}
+.adminShell .modeBar button {
+  border: 0;
+  background: var(--faint);
+  padding: 7px 13px;
+}
+.adminShell .modeBar button[aria-pressed='true'] {
+  background: var(--primary);
+  color: var(--surface);
+}
+.formDrawer.compactPath .livePath .chainHost {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.formDrawer.compactPath .livePath .chainLink {
+  font-size: 0;
+  gap: 0;
+}
+
+.adminShell .formDrawer form.stack > button.primary:last-child {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+}
+.formDrawer .livePath {
+  position: sticky;
+  top: 60px;
+  z-index: 5;
+  background: var(--surface);
+  padding: 8px 0;
+  min-width: 0;
+  overflow: auto;
+  border-bottom: 1px solid var(--border);
+}
+.livePath .chainGraph {
+  flex-wrap: nowrap;
+}
+.livePath .chainHost {
+  position: relative;
+}
+.livePath .chainHost[data-role='outlet'] {
+  --accent: #9565d8;
+}
+.livePath .chainHost[data-empty='true'] {
+  --accent: var(--quiet);
+}
+.livePath .chainHost[data-warn='true'] {
+  --accent: #dc4141;
+}
+.adminShell .livePath .chainHost button {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  border: none;
+}
+.adminShell dialog.sidePanel.formDrawer.smallEditor:not(.wideModal) {
+  width: min(480px, 100vw);
+}
+.adminShell dialog.sidePanel.formDrawer.networkDrawer:has([data-stage='front']) {
+  width: min(760px, 100vw);
+}
+.formDrawer .nodeBasics,
+.adminShell .formDrawer .routeSteps section {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  border: 1px solid var(--border);
+  padding: 16px;
+  border-radius: 12px;
+}
+.formDrawer .routeSteps section:after,
+.formDrawer .routeSteps h3 svg {
+  display: none;
+}
+.formDrawer .routeSteps details[open] {
+  display: grid;
+  gap: 12px;
+}
+.formDrawer .routeSteps summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.formDrawer .routeSteps details > small {
+  display: block;
+}
+.adminShell .formDrawer .routeEditor .routeStepTitle {
+  padding: 0;
+  border: 0;
+}
+.formDrawer .routeEditor .routeFields {
+  grid-template-columns: minmax(0, 1fr);
+}
+.formDrawer .routeEditor .routeSteps {
+  gap: 12px;
+}
+.formDrawer .routeEditor :is(input, select) {
+  scroll-margin-block: 165px;
+}
+.adminShell dialog.formDrawer > .modal:has(> .editorBar, > form > .editorBar) {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0;
+}
+.formDrawer > .modal > form:has(> .editorBar) {
+  flex: 1;
+  align-content: start;
+}
+.formDrawer > .modal > .editorBar {
+  margin-top: auto;
+}
+.formDrawer .editorBar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  position: sticky;
+  bottom: 0;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 12px 0;
+  z-index: 6;
+}
+.formDrawer .editorBar .chainActions {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.adminShell .formDrawer form.stack {
+  gap: 12px;
+}
+.adminShell
+  .formDrawer
+  :is(input:not([type='checkbox'], [type='radio'], [type='file'], [type='range']), select) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 36px;
+  padding-block: 6px;
+}
+@media (min-width: 641px) {
+  .adminShell
+    .formDrawer
+    :is(form.stack, .nodeBasics, .routeSteps section, .routeFields)
+    > label:has(
+      > :is(input:not([type='checkbox'], [type='radio'], [type='hidden']), select, textarea):only-of-type
+    ):not(:has(> button, > div, > span, > fieldset)) {
+    display: grid;
+    grid-template-columns: 124px minmax(0, 1fr);
+    align-items: center;
+    gap: 5px 12px;
+  }
+  .formDrawer label > small {
+    grid-column: 1/-1;
+  }
+}
+@media (max-width: 640px) {
+  .adminShell dialog.sidePanel.formDrawer {
+    width: 100vw;
+    border-radius: 0;
+  }
+  .formDrawer .editorBar {
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+  }
+}

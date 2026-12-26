@@ -27,7 +27,7 @@ func (roles roles) permits(p string, read bool) bool {
 	if strings.HasPrefix(p, "/agent-dist/") {
 		return roles["agent"] && read
 	}
-	if p == "/oss/fastcat.json" || p == "/v1/health" || p == "/v1/ready" {
+	if p == "/oss/fastcat.json" || p == "/oss/fastcat-v2.json" || p == "/v1/health" || p == "/v1/ready" {
 		return roles["api"] && read
 	}
 	if p == "/v1/enroll" {

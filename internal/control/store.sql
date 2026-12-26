@@ -78,6 +78,14 @@ ALTER TABLE withdrawals ADD COLUMN IF NOT EXISTS decision_at bigint NOT NULL DEF
 ALTER TABLE withdrawals ADD COLUMN IF NOT EXISTS reviewer text NOT NULL DEFAULT '';
 ALTER TABLE withdrawals ADD COLUMN IF NOT EXISTS reason text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS withdrawal_queue ON withdrawals(status,created,id);
+-- An approval from before payment tracking has no event. Its state is unknown.
+CREATE TABLE IF NOT EXISTS payout_events (
+ withdrawal text NOT NULL REFERENCES withdrawals, revision bigint NOT NULL CHECK(revision>0),
+ stage text NOT NULL CHECK(stage IN ('waiting','processing','verify','paid')),
+ actor text NOT NULL, note text NOT NULL, receipt text NOT NULL DEFAULT '', recorded bigint NOT NULL,
+ PRIMARY KEY(withdrawal,revision), CHECK((stage='paid')=(receipt<>''))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS unique_payout_receipt ON payout_events(lower(receipt)) WHERE stage='paid';
 -- Existing accounts keep their exact previous rates, including explicit zero.
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS registered_at bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS direct_invitations ON accounts(inviter,registered_at DESC,id DESC) WHERE inviter IS NOT NULL;
@@ -117,10 +125,22 @@ ALTER TABLE epay_settings ADD COLUMN IF NOT EXISTS display_name text NOT NULL DE
 ALTER TABLE epay_settings ADD COLUMN IF NOT EXISTS priority integer NOT NULL DEFAULT 1000;
 ALTER TABLE epay_settings ADD COLUMN IF NOT EXISTS updated_at bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS epay_channel_revision ON epay_settings(channel, revision DESC);
+CREATE TABLE IF NOT EXISTS epay_last_failure(
+ revision bigint PRIMARY KEY REFERENCES epay_settings, occurred bigint NOT NULL, reason text NOT NULL
+);
 CREATE TABLE IF NOT EXISTS epay_orders (
  order_id text PRIMARY KEY REFERENCES orders, merchant_number text UNIQUE NOT NULL,
  revision bigint NOT NULL REFERENCES epay_settings
 );
+
+CREATE TABLE IF NOT EXISTS client_features (
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+ revision bigint NOT NULL DEFAULT 1, support boolean NOT NULL DEFAULT true,
+ store boolean NOT NULL DEFAULT true, invite boolean NOT NULL DEFAULT true,
+ latency text NOT NULL DEFAULT '' CHECK(latency IN ('','number','icon'))
+);
+ALTER TABLE client_features ADD COLUMN IF NOT EXISTS links jsonb NOT NULL DEFAULT '{}';
+INSERT INTO client_features(singleton) VALUES(true) ON CONFLICT DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS registration_settings (
  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), revision bigint NOT NULL,

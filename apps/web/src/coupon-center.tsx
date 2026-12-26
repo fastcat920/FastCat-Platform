@@ -1,7 +1,8 @@
+import { useSpace } from './workspace'
 import { useState } from 'react'
 import { Plus } from 'lucide-react'
 import type { CouponTemplateRow as Item, CouponTemplate, CatalogItem } from './contracts'
-import { at, field, money, now, useApp, useTask, useLoad, Modal } from './ui'
+import { at, field, money, now, useApp, useTask, useQuery, useLoad, Modal } from './ui'
 import {
   DiscountFields,
   ScopeFields,
@@ -41,7 +42,10 @@ export function CouponCenter({ email }: { email?: string }) {
     { busy, run } = useTask()
   const { data, message } = useLoad<Item[]>(endpoint)
   const { data: plans } = useLoad<CatalogItem[]>('/v1/admin/catalog')
-  const [panel, open] = useState<Panel | undefined>(email ? { mode: 'send' } : undefined)
+  const { target } = useSpace()
+  const [panel, open] = useState<Panel | undefined>(
+    target.filter === 'records' ? { mode: 'log' } : email ? { mode: 'send' } : undefined,
+  )
   const close = () => open(undefined)
   const current = panel?.item
   const edit = (x: Item) => open({ mode: 'edit', item: x })
@@ -95,9 +99,7 @@ export function CouponCenter({ email }: { email?: string }) {
             '券名',
             (x) => (
               <>
-                <button className="marketLink" onClick={() => edit(x)}>
-                  {x.offer.title}
-                </button>
+                <strong>{x.offer.title}</strong>
                 {x.code && <small>{x.code}</small>}
               </>
             ),
@@ -125,7 +127,11 @@ export function CouponCenter({ email }: { email?: string }) {
           [
             '已发 / 总量',
             (x) => (
-              <button className="marketLink" onClick={() => open({ mode: 'log', item: x })}>
+              <button
+                className="marketLink"
+                aria-label="领用记录"
+                onClick={() => open({ mode: 'log', item: x })}
+              >
                 {x.issued} / {x.limit || '不限'}
               </button>
             ),
@@ -160,7 +166,7 @@ export function CouponCenter({ email }: { email?: string }) {
                     复制优惠码
                   </button>
                 )}
-                <button onClick={() => open({ mode: 'log', item: x })}>领用记录</button>
+
                 {status(x) !== '已过期' && (
                   <button disabled={busy} onClick={() => toggle(x)}>
                     {x.enabled ? '暂停发放' : '恢复发放'}
@@ -194,33 +200,7 @@ export function CouponCenter({ email }: { email?: string }) {
           <BatchHistory />
         </Modal>
       )}
-      {panel?.mode === 'revoke' && current && (
-        <Modal title="作废未用券" locked={busy} close={close} drawer>
-          <div className="stack">
-            <p>
-              将作废「{current.offer.title}」下仍有效的未用券，当前共 {current.revocable}{' '}
-              张。已使用、已过期和待支付订单中的券会保留。此操作无法撤回。
-            </p>
-            <button
-              className="danger"
-              disabled={busy}
-              onClick={() =>
-                run(async () => {
-                  const result = await api.request<{ count: number }>(endpoint + '/revoke', {
-                    id: current.id,
-                    revision: current.revision,
-                  })
-                  notify('已作废 ' + result.count + ' 张优惠券')
-                  close()
-                  reload()
-                })
-              }
-            >
-              确认作废未用券
-            </button>
-          </div>
-        </Modal>
-      )}
+      {panel?.mode === 'revoke' && current && <RevokeCoupons current={current} close={close} />}
       {panel && ['new', 'copy', 'edit'].includes(panel.mode) && (
         <CouponEditor item={current} copy={panel.mode === 'copy'} close={close} />
       )}
@@ -228,6 +208,52 @@ export function CouponCenter({ email }: { email?: string }) {
   )
 }
 
+function RevokeCoupons({ current, close }: { current: Item; close: () => void }) {
+  const { api, notify, reload } = useApp(),
+    { busy, run } = useTask()
+  const { data, message } = useQuery<{
+    revocable: number
+    holders: number
+    held: number
+    used: number
+    expired: number
+    scope: string
+  }>(endpoint + '/impact', { id: current.id, revision: current.revision })
+  return (
+    <Modal title="作废未用券" locked={busy} close={close} drawer>
+      {message}
+      {data && (
+        <div className="stack">
+          <p>
+            将作废「{current.offer.title}」下仍有效的未用券，当前共 {data.revocable} 张，涉及{' '}
+            {data.holders} 人。此操作无法撤回。
+          </p>
+          <p>
+            保留待支付占用 {data.held} 张、已使用 {data.used} 张、已过期 {data.expired} 张。
+          </p>
+          <button
+            className="danger"
+            disabled={busy || !data.revocable}
+            onClick={() =>
+              run(async () => {
+                const result = await api.request<{ count: number }>(endpoint + '/revoke', {
+                  id: current.id,
+                  revision: current.revision,
+                  scope: data.scope,
+                })
+                notify('已作废 ' + result.count + ' 张优惠券')
+                close()
+                reload()
+              })
+            }
+          >
+            确认作废未用券
+          </button>
+        </div>
+      )}
+    </Modal>
+  )
+}
 function CouponEditor({ item: x, copy, close }: { item?: Item; copy: boolean; close: () => void }) {
   const { api, reload, notify } = useApp(),
     { busy, submit } = useTask()

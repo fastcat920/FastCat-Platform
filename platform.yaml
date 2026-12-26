@@ -1,0 +1,8 @@
+name: FastCat-Platform
+status: local-validation
+protocol: fcp/1
+api: v1
+public_config: fastcat.public.v1
+offline_handoff: fastcat.handoff.v1
+native_clients: [android, ios, tvos, macos, windows, linux]
+distribution: local-only

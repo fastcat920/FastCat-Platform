@@ -26,19 +26,25 @@ type nameTable struct {
 }
 
 func (d *nameTable) address(name string, v6 bool) (netip.Addr, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.ids == nil {
-		d.ids = map[string]int{}
-	}
+	d.mu.RLock()
 	idx := d.ids[name]
+	d.mu.RUnlock()
 	if idx == 0 {
-		if len(d.names) >= 65534 {
+		// A concurrent A or AAAA request may have assigned it in the meantime.
+		d.mu.Lock()
+		idx = d.ids[name]
+		if idx == 0 && len(d.names) < 65534 {
+			if d.ids == nil {
+				d.ids = make(map[string]int)
+			}
+			d.names = append(d.names, name)
+			idx = len(d.names)
+			d.ids[name] = idx
+		}
+		d.mu.Unlock()
+		if idx == 0 {
 			return netip.Addr{}, errDNS
 		}
-		d.names = append(d.names, name)
-		idx = len(d.names)
-		d.ids[name] = idx
 	}
 	if v6 {
 		a := pool6.Addr().As16()
@@ -67,21 +73,42 @@ func (d *nameTable) host(ip netip.Addr) (string, bool) {
 }
 
 func (d *nameTable) answer(b []byte) ([]byte, error) {
-	var m dnsmessage.Message
-	if m.Unpack(b) != nil || m.Response || m.OpCode != 0 || len(m.Questions) != 1 {
+	// Decode the one accepted question directly without allocating a slice.
+	// Still fully validate all trailing records before assigning an address.
+	var parser dnsmessage.Parser
+	m, err := parser.Start(b)
+	if err != nil || m.Response || m.OpCode != 0 {
 		return nil, errDNS
 	}
-	q := m.Questions[0]
+	q, err := parser.Question()
+	if err != nil {
+		return nil, errDNS
+	}
+	if _, err = parser.Question(); err != dnsmessage.ErrSectionDone {
+		return nil, errDNS
+	}
+	if _, err = parser.AllAnswers(); err != nil {
+		return nil, errDNS
+	}
+	if _, err = parser.AllAuthorities(); err != nil {
+		return nil, errDNS
+	}
+	if _, err = parser.AllAdditionals(); err != nil {
+		return nil, errDNS
+	}
 	h := strings.ToLower(strings.TrimSuffix(q.Name.String(), "."))
 	if h == "" || len(h) > 253 || q.Class != dnsmessage.ClassINET || strings.ContainsAny(h, "[]/:\x00 ") {
 		return nil, errDNS
 	}
-	out := dnsmessage.Message{Header: dnsmessage.Header{ID: m.ID, Response: true, RecursionDesired: m.RecursionDesired, RecursionAvailable: true}, Questions: m.Questions}
+	out := dnsmessage.Message{Header: dnsmessage.Header{ID: m.ID, Response: true, RecursionDesired: m.RecursionDesired, RecursionAvailable: true}, Questions: []dnsmessage.Question{q}}
+	// Header, encoded question name and type/class, then at most one
+	// compressed AAAA answer (2-byte pointer, 10-byte fields, 16-byte IP).
+	buf := make([]byte, 0, 12+int(q.Name.Length)+1+4+28)
 	if q.Type == dnsmessage.TypeA || q.Type == dnsmessage.TypeAAAA {
 		ip, e := d.address(h, q.Type == dnsmessage.TypeAAAA)
 		if e != nil {
 			out.RCode = dnsmessage.RCodeServerFailure
-			return out.Pack()
+			return out.AppendPack(buf)
 		}
 		r := dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: q.Name, Class: q.Class, Type: q.Type, TTL: 15}}
 		if ip.Is4() {
@@ -91,5 +118,5 @@ func (d *nameTable) answer(b []byte) ([]byte, error) {
 		}
 		out.Answers = []dnsmessage.Resource{r}
 	}
-	return out.Pack()
+	return out.AppendPack(buf)
 }

@@ -613,6 +613,7 @@ function DeliveryDetail({ job, close }: { job: Delivery & { message: string }; c
           )}
         </div>
         {job.error && <p className="stale">{job.error}</p>}
+        <h3>通知正文</h3>
         <pre className="noticeBody">{job.message}</pre>
       </div>
     </Modal>

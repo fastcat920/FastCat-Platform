@@ -1,18 +1,94 @@
+import { EditorBar } from './ui'
 import { Outlets, GroupEditor, type Outlet } from './native-egress'
 import { BoardEditor, actions } from './board-route'
 import { AdminTable } from './admin-table'
 import { ListFilter } from './list-tools'
 import type { OperationsData } from './operations'
 import { useSpace } from './workspace'
+import { usePageState } from './page-state'
 import { useState } from 'react'
 import { Plus } from 'lucide-react'
 import { Rules } from './network'
 import { useApp, useLoad, useTask, Modal, Card, Empty } from './ui'
 import type { Machine, EgressPolicy, FrontPool } from './contracts'
 
+function Simulation({ policy, title }: { policy: EgressPolicy; title: (action: string) => string }) {
+  const { api } = useApp()
+  const { busy, submit } = useTask()
+  const [result, set] = useState<{
+    action: string
+    priority: number
+    resolver: number
+    depends: string
+  }>()
+  return (
+    <details>
+      <summary>目标试算</summary>
+      <form
+        className="stack"
+        onChange={() => set(undefined)}
+        onSubmit={submit(async (data) => {
+          set(undefined)
+          set(
+            await api.request('/v1/admin/egress/' + policy.id + '/simulate', {
+              version: policy.version,
+              target: data.get('target'),
+              network: data.get('network'),
+              port: Number(data.get('port')),
+              resolved: data.get('resolved'),
+            }),
+          )
+        })}
+      >
+        <small>按已保存版本离线匹配，不发起 DNS 查询和出站连接。实际生效情况以落地配置为准。</small>
+        <fieldset disabled={busy} className="stack">
+          <label>
+            目标域名或 IP
+            <input required name="target" maxLength={512} placeholder="www.example.com" />
+          </label>
+          <div className="machineSearch">
+            <label>
+              网络协议
+              <select name="network">
+                <option value="tcp">TCP</option>
+                <option value="udp">UDP</option>
+              </select>
+            </label>
+            <label>
+              目标端口
+              <input name="port" type="number" required min={1} max={65535} defaultValue={443} />
+            </label>
+          </div>
+          <label>
+            解析 IP（可选）
+            <input name="resolved" maxLength={64} placeholder="域名匹配 IP 规则时填写" />
+          </label>
+        </fieldset>
+        <button type="submit" disabled={busy}>
+          开始试算
+        </button>
+        {result && (
+          <div role="status">
+            {result.depends === 'geo'
+              ? '第 ' + result.priority + ' 条规则需要落地规则库，当前无法确认匹配。'
+              : result.depends === 'ip'
+                ? '请补充解析 IP 后重试，优先级 ' + result.priority + ' 的规则需要 IP。'
+                : result.depends === 'address'
+                  ? '目标地址受出口保护策略限制。'
+                  : (result.priority ? '命中优先级 ' + result.priority : '使用默认动作') +
+                    ' · ' +
+                    title(result.action)}
+            {!!result.resolver && <small>DNS 规则优先级 {result.resolver}</small>}
+          </div>
+        )}
+      </form>
+    </details>
+  )
+}
+
 export function Policies({ data }: { data: OperationsData }) {
   const [importing, showImport] = useState(false)
-  const [tab, switchTab] = useState('路由规则')
+  const [tab, switchTab] = usePageState('policy-tab', '路由规则')
   const proxies = useLoad<Outlet[]>('/v1/admin/proxies')
   const hosts = data.hosts
   const list = useLoad<EgressPolicy[]>('/v1/admin/egress')
@@ -22,10 +98,10 @@ export function Policies({ data }: { data: OperationsData }) {
   const { busy, run } = useTask()
   const [edit, open] = useState<EgressPolicy | 'new'>()
   const { visit } = useSpace()
-  const [term, search] = useState(''),
-    [choice, focus] = useState(''),
-    [fallback, filter] = useState(''),
-    [bound, binding] = useState('')
+  const [term, search] = usePageState('policy-term', ''),
+    [choice, focus] = usePageState('policy-item', ''),
+    [fallback, filter] = usePageState('policy-action', ''),
+    [bound, binding] = usePageState('policy-bound', '')
   const [remove, confirm] = useState<EgressPolicy>()
   if (!list.data || !hosts.data || !jobs.data) return list.message || hosts.message || jobs.message
   const machines = hosts.data.filter((h) => h.version > 0 && !h.legacy)
@@ -34,11 +110,21 @@ export function Policies({ data }: { data: OperationsData }) {
       ? '落地直出'
       : action === 'deny'
         ? '拒绝'
-        : action.startsWith('pool:')
-          ? '分组 · ' + (pools.find((p) => p.id === action.slice(5))?.name || action.slice(5))
-          : machines.find((h) => h.id === action.slice(5))?.name || action.slice(5)
-  const attached = (p: EgressPolicy) =>
-    jobs.data!.filter((j) => ['pending', 'active'].includes(j.state) && j.plan.input.policy === p.id)
+        : action.startsWith('proxy:')
+          ? proxies.data?.find((p) => 'proxy:' + p.id === action)?.name || '指定代理出口'
+          : action.startsWith('dns:')
+            ? '指定 DNS'
+            : action.startsWith('pool:')
+              ? '分组 · ' + (pools.find((p) => p.id === action.slice(5))?.name || action.slice(5))
+              : machines.find((h) => h.id === action.slice(5))?.name || action.slice(5)
+  const parents = (p: EgressPolicy) =>
+    list.data!.filter((g) => g.board?.action === 'group' && g.board.match.includes(p.id))
+  const attached = (p: EgressPolicy) => {
+    const refs = new Set([p.id, ...parents(p).map((g) => g.id)])
+    return jobs.data!.filter(
+      (j) => ['pending', 'active'].includes(j.state) && refs.has(j.plan.input.policy || ''),
+    )
+  }
   const visible = list.data
     .filter((p) => (p.board?.action === 'group') === (tab === '路由组'))
     .filter(
@@ -240,18 +326,21 @@ export function Policies({ data }: { data: OperationsData }) {
                           )
                         ),
                     ],
+                    ['关联节点', (p) => new Set(attached(p).map((j) => j.plan.line)).size + ' 个'],
                     [
                       '操作',
                       (p) => (
                         <>
-                          <button onClick={() => focus(p.id)}>详情</button>
                           <button onClick={() => open(p)}>编辑</button>
                           <button
                             onClick={() => open({ ...p, id: '', version: 0, name: p.name + ' 副本' })}
                           >
                             复制路由
                           </button>
-                          <button disabled={!!attached(p).length} onClick={() => confirm(p)}>
+                          <button
+                            disabled={!!attached(p).length || !!parents(p).length}
+                            onClick={() => confirm(p)}
+                          >
                             删除
                           </button>
                         </>
@@ -305,6 +394,22 @@ export function Policies({ data }: { data: OperationsData }) {
                         {current.dns && <small>DNS · {current.dns}</small>}
                       </>
                     )}
+                    {!current.board?.unsupported && (
+                      <Simulation
+                        key={current.id + ':' + current.version}
+                        policy={current}
+                        title={title}
+                      />
+                    )}
+                    {parents(current).length > 0 && (
+                      <small>
+                        被路由组{' '}
+                        {parents(current)
+                          .map((g) => g.name)
+                          .join('、')}{' '}
+                        引用，删除前请先移出路由组。
+                      </small>
+                    )}
                     <h3>关联节点</h3>
                     {!attached(current).length && <Empty>尚未引用</Empty>}
                     {attached(current).map((j) => (
@@ -312,11 +417,21 @@ export function Policies({ data }: { data: OperationsData }) {
                         <div>
                           {j.plan.input.name}
                           <small>
-                            {j.state === 'pending' ? '正在部署' : '当前应用'}第 {j.plan.policy?.version}{' '}
-                            版 {j.plan.policy?.version !== current.version && ' · 待更新'}
+                            {j.state === 'pending' ? '正在部署' : '已部署'} · {j.plan.policy?.name} 第{' '}
+                            {j.plan.policy?.version} 版{' '}
+                            {j.plan.input.policy === current.id &&
+                              j.plan.policy?.version !== current.version &&
+                              ' · 存在新版'}
                           </small>
                         </div>
-                        <button onClick={() => visit('lines', { filter: 'policy', id: j.plan.line })}>
+                        <button
+                          onClick={() =>
+                            visit(
+                              'lines',
+                              j.state === 'pending' ? { id: j.id } : { filter: 'node', id: j.plan.line },
+                            )
+                          }
+                        >
                           前往节点管理
                         </button>
                       </div>
@@ -418,24 +533,26 @@ function PolicyEditor({
         <small>
           落地直出使用落地服务器自身的网络。可选择服务器或出口组。出口组按节点分配并预部署备选路径，所选出口不可用时不会改成直出。
         </small>
-        <button
-          disabled={busy || editing || !name.trim()}
-          className="primary"
-          onClick={() =>
-            run(async () => {
-              await api.request('/v1/admin/egress/save', {
-                ...config,
-                id: item?.id || '',
-                version: item?.version || 0,
-                name: name.trim(),
+        <EditorBar busy={busy}>
+          <button
+            disabled={busy || editing || !name.trim()}
+            className="primary"
+            onClick={() =>
+              run(async () => {
+                await api.request('/v1/admin/egress/save', {
+                  ...config,
+                  id: item?.id || '',
+                  version: item?.version || 0,
+                  name: name.trim(),
+                })
+                notify('已保存路由，请在节点管理中应用')
+                close()
               })
-              notify('已保存路由，请在节点管理中应用')
-              close()
-            })
-          }
-        >
-          保存路由
-        </button>
+            }
+          >
+            保存路由
+          </button>
+        </EditorBar>
       </div>
     </Modal>
   )

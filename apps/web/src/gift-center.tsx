@@ -1,11 +1,20 @@
+import { timestamp } from './operators'
 import { useState } from 'react'
+import { useSpace } from './workspace'
 import { Plus } from 'lucide-react'
 import { key, Fault } from './api'
 import { csv } from './admin-actions'
 import { AdminTable } from './admin-table'
-import { Card, Empty, Modal, at, now, cents, field, useApp, useLoad, useQuery, useTask } from './ui'
-import type { CatalogItem, GiftBatch, GiftCardRecord, GiftBatchWrite, GiftOffer } from './contracts'
-import { MarketingList, localTime, instant, readBonus } from './marketing'
+import { money, Card, Empty, Modal, now, cents, field, useApp, useLoad, useQuery, useTask } from './ui'
+import type {
+  Bonus,
+  CatalogItem,
+  GiftBatch,
+  GiftCardRecord,
+  GiftBatchWrite,
+  GiftOffer,
+} from './contracts'
+import { bonusText, MarketingList, localTime, instant, readBonus } from './marketing'
 import { MarketingBook } from './business'
 import { giftText, giftKinds, giftStates } from './gift-view'
 import { ListFilter } from './list-tools'
@@ -114,25 +123,20 @@ export function GiftCenter() {
           ],
           ['类型', (x) => giftKinds[x.offer.kind]],
           ['卡内权益', title],
+          ['可兑换', (x) => (state(x) === '可兑换' ? available(x) : 0)],
+          ['已预约', (x) => x.waiting],
+          ['已生效', (x) => x.redeemed - x.waiting],
           [
-            '已兑换 / 总量',
+            '总量',
             (x) => (
               <>
-                {x.redeemed} / {x.total}
-                {x.waiting > 0 && <small>含 {x.waiting} 张预约</small>}
-              </>
-            ),
-          ],
-          [
-            '未兑换',
-            (x) => (
-              <>
-                {available(x)}
+                {x.total}
                 {x.revoked > 0 && <small>已作废 {x.revoked}</small>}
+                {available(x) > 0 && state(x) !== '可兑换' && <small>未兑换 {available(x)}</small>}
               </>
             ),
           ],
-          ['兑换截止', (x) => at(x.until)],
+          ['兑换截止', (x) => timestamp(x.until)],
           [
             '状态',
             (x) => (
@@ -203,7 +207,7 @@ function GiftAction({
                 code,
                 giftKinds[b.offer.kind],
                 giftText(b.offer),
-                at(b.until),
+                timestamp(b.until),
               ]),
             ])
             notify('已导出 ' + codes.length + ' 张未兑换卡')
@@ -358,7 +362,9 @@ function GiftAction({
             已兑换和已预约的卡不受影响，作废无法撤回。
           </p>
         )}
-        {action === 'pause' && <p>暂停后不再接受新兑换。已预约的套餐继续按约定生效。</p>}
+        {action === 'pause' && (
+          <p>暂停后不再接受新兑换。已预约的 {b?.waiting || 0} 张卡继续按约定生效。</p>
+        )}
         <button disabled={busy} className={deleting ? 'danger' : 'primary'}>
           {creating || adding
             ? '确认生成'
@@ -372,11 +378,61 @@ function GiftAction({
     </Modal>
   )
 }
+function GiftEffect({
+  batch,
+  card,
+  close,
+}: {
+  batch: GiftBatch
+  card: GiftCardRecord
+  close: () => void
+}) {
+  const { data, message } = useQuery<{
+    suffix: string
+    email: string
+    member_no: number
+    credit: number
+    benefit?: Bonus
+    offer: GiftOffer
+    redeemed_at: number
+    activated_at: number
+  }>(endpoint + '/history', { batch: batch.id, card: card.id })
+  const { can, visit } = useSpace()
+  return (
+    <Modal drawer title="权益记录" close={close}>
+      {message}
+      {data && (
+        <div className="stack">
+          <strong>
+            {batch.name} · •••• {data.suffix}
+          </strong>
+          <span>
+            {timestamp(data.redeemed_at)} · {data.email} 兑换
+          </span>
+          <span>
+            {data.activated_at ? timestamp(data.activated_at) + ' · 已生效' : '已预约，等待生效'} ·{' '}
+            {giftText(data.offer)}
+          </span>
+          {data.credit > 0 && <span>钱包入账 {money(data.credit)}</span>}
+          {data.benefit && <span>权益入账 {bonusText(data.benefit)}</span>}
+          {can('members') && (
+            <button onClick={() => visit('members', { member: data.member_no, email: data.email })}>
+              查看兑换人
+            </button>
+          )}
+        </div>
+      )}
+    </Modal>
+  )
+}
 function CardList({ batch, open }: { batch: GiftBatch; open: (p: Panel) => void }) {
+  const { can, visit } = useSpace()
+  const [checked, check] = useState<GiftCardRecord>()
   const [filter, set] = useState({ search: '', state: '', offset: 0 })
   const { data, message } = useQuery<GiftCardRecord[]>(endpoint + '/cards', { id: batch.id, ...filter })
   return (
     <Card title="卡片明细">
+      {checked && <GiftEffect batch={batch} card={checked} close={() => check(undefined)} />}
       <ListFilter>
         <form
           className="finder"
@@ -412,16 +468,33 @@ function CardList({ batch, open }: { batch: GiftBatch; open: (p: Panel) => void 
           columns={[
             ['尾号', (x) => '•••• ' + x.suffix],
             ['状态', (x) => giftStates[x.state]],
-            ['兑换人', (x) => x.email || '—'],
-            ['兑换时间', (x) => (x.redeemed ? at(x.redeemed) : '—')],
+            [
+              '兑换人',
+              (x) =>
+                x.email && can('members') ? (
+                  <button className="itemName" onClick={() => visit('members', { email: x.email })}>
+                    {x.email}
+                  </button>
+                ) : (
+                  x.email || '—'
+                ),
+            ],
+            ['兑换时间', (x) => (x.redeemed ? timestamp(x.redeemed) : '—')],
             [
               '生效时间',
-              (x) => (x.activated ? at(x.activated) : x.scheduled ? '预计 ' + at(x.scheduled) : '—'),
+              (x) =>
+                x.activated
+                  ? timestamp(x.activated)
+                  : x.scheduled
+                    ? '预计 ' + timestamp(x.scheduled)
+                    : '—',
             ],
             [
               '操作',
               (x) =>
-                ['ready', 'paused'].includes(x.state) ? (
+                x.redeemed ? (
+                  <button onClick={() => check(x)}>权益记录</button>
+                ) : ['ready', 'paused'].includes(x.state) ? (
                   <button className="danger" onClick={() => open({ kind: 'void_card', batch, card: x })}>
                     作废此卡
                   </button>

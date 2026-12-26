@@ -1,5 +1,7 @@
+import { usePageState } from './page-state'
+import { useHistorySearch } from './history-search'
 import { scopeText, discountText } from './marketing'
-import { ListFilter } from './list-tools'
+import { timestamp } from './operators'
 import { useState } from 'react'
 import type {
   BatchReview,
@@ -20,7 +22,10 @@ import './finance.css'
 const tabs = ['账单核对', '退款复核']
 export function Finance() {
   const { target } = useSpace()
-  const [tab, choose] = useState(target.filter === 'review' ? 1 : 0)
+  const [tab, choose] = usePageState(
+    'tab',
+    target.filter === 'review' || target.filter === 'receipt' || target.id ? 1 : 0,
+  )
   return (
     <div className="stack">
       <div className="financeTabs" aria-label="财务操作">
@@ -30,7 +35,10 @@ export function Finance() {
           </button>
         ))}
       </div>
-      {tab === 0 ? <Check /> : <Reviews />}
+      <div hidden={tab !== 0}>
+        <Check />
+      </div>
+      {tab !== 0 && <Reviews />}
     </div>
   )
 }
@@ -42,11 +50,15 @@ const reasons: Record<string, string> = {
   amount: '金额不一致',
 }
 function Check() {
+  const { can, visit } = useSpace()
+  const [page, move] = useState(0)
   const { api } = useApp()
   const { busy, submit } = useTask()
+  const [single, platform] = useState(true)
   const [report, show] = useState<Reconciliation>()
   const channels = useLoad<{ channel: string; name: string }[]>('/v1/admin/reconcile/channels')
   const [reason, filter] = useState('')
+  const visible = report?.items.filter((x) => !reason || reason === x.reason) || []
   const day = new Date().toISOString().slice(0, 10)
   return (
     <>
@@ -75,7 +87,9 @@ function Check() {
               currency: 'CNY',
               entries,
             }
-            show(await api.request<Reconciliation>('/v1/admin/reconcile', statement))
+            move(0)
+            filter('')
+            show(await api.request<Reconciliation>('/v1/admin/reconcile', { ...statement, full: true }))
           })}
         >
           {channels.message}
@@ -99,18 +113,32 @@ function Check() {
             </label>
             <label>
               渠道明细
-              <textarea name="rows" rows={4} placeholder="payment,trade001,order001,1900" />
+              <textarea
+                onChange={(e) => platform(!e.target.value.trim())}
+                name="rows"
+                rows={4}
+                placeholder="payment,trade001,order001,1900"
+              />
             </label>
             <p className="muted">
               每行依次填写 payment 或
               refund、渠道流水号、平台订单号、金额（分），用英文逗号分隔。留空可查看平台单边记录。按平台记账时间核对，跨日到账需分别检查。
             </p>
-            <button className="primary">核对账单</button>
+            <button className="primary">{single ? '查看平台账单' : '核对账单'}</button>
           </fieldset>
         </form>
       </Card>
       {report && (
-        <Card title="核对结果" extra={<span className="pill">{report.matched} 笔匹配</span>}>
+        <Card
+          title={single ? '平台账单' : '核对结果'}
+          extra={
+            single ? (
+              <span>未提供渠道明细，未核对</span>
+            ) : (
+              <span className="pill">{report.matched} 笔匹配</span>
+            )
+          }
+        >
           <dl className="fleetStats">
             <div>
               <dt>平台收款</dt>
@@ -126,40 +154,70 @@ function Check() {
             </div>
             <div>
               <dt>渠道净收款</dt>
-              <dd>{money(report.reported)}</dd>
+              <dd>{single ? '—' : money(report.reported)}</dd>
             </div>
           </dl>
-          <Line label="当日差异">{report.differences} 笔</Line>
+          {!single && <Line label="当日差异">{report.differences} 笔</Line>}
           <Line label="全库钱包异常">{report.ledger_errors} 项</Line>
           <Line label="全部待复核退款">{report.pending_reviews} 笔</Line>
           <Line label="其中人工完成">{money(report.manual)}</Line>
-          <select aria-label="差异类型" value={reason} onChange={(e) => filter(e.target.value)}>
-            <option value="">全部差异</option>
-            {Object.entries(reasons).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
-          </select>
-          {report.items
-            .filter((v) => !reason || reason === v.reason)
-            .map((v) => (
-              <div className="booking" key={v.kind + v.reference}>
-                <span>
-                  <strong>
-                    {v.kind === 'payment' ? '收款' : '退款'} · {reasons[v.reason]}
-                  </strong>
-                  <small>
-                    渠道流水 {v.reference} · 订单 {v.order}
-                  </small>
-                </span>
-                <span>
-                  平台 {money(v.recorded)}
-                  <small>渠道 {money(v.reported)}</small>
-                </span>
-              </div>
-            ))}
-          {report.differences > report.items.length && <p>仅列出前 200 笔差异。</p>}
+          {!single && (
+            <select
+              aria-label="差异类型"
+              value={reason}
+              onChange={(e) => {
+                move(0)
+                filter(e.target.value)
+              }}
+            >
+              <option value="">全部差异</option>
+              {Object.entries(reasons).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          )}
+          {visible.slice(page * 50, (page + 1) * 50).map((v) => (
+            <div className="booking" key={v.kind + v.reference}>
+              <span>
+                <strong>
+                  {v.kind === 'payment' ? '收款' : '退款'} · {single ? '未核对' : reasons[v.reason]}
+                </strong>
+                <small>
+                  渠道流水 {v.reference} · 订单 {v.order}
+                </small>
+              </span>
+              <span>
+                平台 {money(v.recorded)}
+                {!single && <small>渠道 {money(v.reported)}</small>}
+              </span>
+              {can('orders') && v.reason !== 'platform_missing' && (
+                <button onClick={() => visit('orders', { orderNo: v.order })}>原订单</button>
+              )}
+              {can('reconcile') && v.kind === 'refund' && v.reason !== 'platform_missing' && (
+                <button onClick={() => visit('reconcile', { account: v.reference, filter: 'receipt' })}>
+                  退款回执
+                </button>
+              )}
+            </div>
+          ))}
+          {visible.length > 50 && (
+            <div className="recordStep">
+              <button disabled={!page} onClick={() => move(page - 1)}>
+                上一页
+              </button>
+              <span>
+                第 {page + 1} 页 · 共 {visible.length} 笔{single ? '记录' : '差异'}
+              </span>
+              <button disabled={(page + 1) * 50 >= visible.length} onClick={() => move(page + 1)}>
+                下一页
+              </button>
+            </div>
+          )}
+          {report.differences > report.items.length && (
+            <p role="alert">当前服务返回了部分记录，请更新后端再核对。</p>
+          )}
         </Card>
       )}
     </>
@@ -409,42 +467,43 @@ export function Coupons({
 function Reviews() {
   const { api, notify, reload } = useApp()
   const { busy, submit } = useTask()
-  const { data, message } = useLoad<RefundReview[]>('/v1/admin/refunds')
+  const { target, visit, can } = useSpace()
   const [item, open] = useState<RefundReview>()
-  const [status, limit] = useState(''),
-    [text, find] = useState('')
-  const rows = data?.filter(
-    (r) =>
-      (!status || status === r.state) &&
-      [r.reference, r.order_no, r.order].join(' ').toLowerCase().includes(text.trim().toLowerCase()),
-  )
   const states: Record<string, string> = {
     review: '待复核',
     debited: '已冲减余额',
     preserved: '保留权益',
     absorbed: '已记损失',
   }
+  const {
+    data: rows,
+    message,
+    total,
+    filter,
+    pages,
+    filtered,
+  } = useHistorySearch<RefundReview>(
+    '/v1/admin/refunds/search',
+    {
+      reference: ['退款流水', 'text'],
+      order_no: ['原订单号', 'text'],
+      id: ['内部订单ID', 'text'],
+      state: ['退款状态', states],
+      amount: ['退款金额（元）', 'number'],
+      created: ['退款时间', 'date'],
+    },
+    [
+      ...(target.filter === 'receipt' && target.account
+        ? [{ field: 'reference', op: '=', value: target.account }]
+        : []),
+      ...(target.filter === 'review' ? [{ field: 'state', op: '=', value: 'review' }] : []),
+      ...(target.id ? [{ field: 'id', op: '=', value: target.id }] : []),
+    ],
+  )
   return (
-    <Card title="退款复核">
-      <ListFilter>
-        <div className="finder">
-          <input
-            type="search"
-            aria-label="搜索退款"
-            placeholder="退款流水或原订单号"
-            onChange={(e) => find(e.target.value)}
-          />
-          <select aria-label="退款状态" onChange={(e) => limit(e.target.value)}>
-            <option value="">全部状态</option>
-            {Object.entries(states).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
-          </select>
-        </div>
-      </ListFilter>
-      <small>显示最近 200 条，待复核优先。只登记渠道退款回执，不向支付渠道发起退款。</small>
+    <Card title="退款复核" extra={<small>共 {total ?? '—'} 条</small>}>
+      {filter}
+      <small>待复核优先。只登记渠道退款回执，不向支付渠道发起退款。</small>
       {message ??
         (rows?.length ? (
           rows.map((r) => (
@@ -460,6 +519,14 @@ function Reviews() {
                 </small>
                 {r.review_note && <small>复核意见 · {r.review_note}</small>}
               </span>
+              {can('orders') && <button onClick={() => visit('orders', { id: r.order })}>原订单</button>}
+              {can('ledger') && (
+                <button
+                  onClick={() => visit('ledger', { id: r.order, orderNo: r.order_no, filter: 'order' })}
+                >
+                  关联流水
+                </button>
+              )}
               {r.state === 'review' && api.staff?.role === 'manager' ? (
                 <button onClick={() => open(r)}>复核</button>
               ) : (
@@ -468,8 +535,9 @@ function Reviews() {
             </div>
           ))
         ) : (
-          <Empty>未收到退款回执</Empty>
+          <Empty>{filtered ? '没有符合条件的退款回执' : '未收到退款回执'}</Empty>
         ))}
+      {pages}
       {item && (
         <Modal title="处理已到账退款" locked={busy} close={() => open(undefined)}>
           <form
@@ -526,33 +594,19 @@ function Reviews() {
 
 export function BatchHistory() {
   const { data: plans } = useLoad<CatalogItem[]>('/v1/admin/catalog')
-  const history = useLoad<BatchReceipt[]>('/v1/admin/campaigns')
-
-  const [keyword, find] = useState(''),
-    [range, limit] = useState('')
-  const batches = history.data?.filter(
-    (b) =>
-      (!range || b.scope === range) &&
-      [b.key, b.title, b.author].some((v) => v?.toLowerCase().includes(keyword.toLowerCase().trim())),
-  )
+  const history = useHistorySearch<BatchReceipt>('/v1/admin/campaigns/search', {
+    title: ['券名', 'text'],
+    key: ['批次号', 'text'],
+    author: ['发放人', 'text'],
+    scope: ['发放范围', { emails: '指定邮箱', segment: '筛选用户', all: '全部用户' }],
+    created: ['发放时间', 'date'],
+    count: ['发放张数', 'number'],
+    redeemed: ['核销张数', 'number'],
+  })
+  const batches = history.data
   return (
-    <Card title="最近批次">
-      <ListFilter>
-        <div className="finder">
-          <input
-            aria-label="批次搜索"
-            type="search"
-            placeholder="批号、券名或发放人"
-            onChange={(e) => find(e.target.value)}
-          />
-          <select aria-label="按发放范围筛选" onChange={(e) => limit(e.target.value)}>
-            <option value="">全部范围</option>
-            <option value="emails">指定邮箱</option>
-            <option value="segment">筛选用户</option>
-            <option value="all">全部用户</option>
-          </select>
-        </div>
-      </ListFilter>
+    <Card title="发放批次" extra={<span className="caption">共 {history.total ?? '—'} 批</span>}>
+      {history.filter}
       {history.message ??
         (batches?.length ? (
           batches.map((v) => (
@@ -560,7 +614,7 @@ export function BatchHistory() {
               <span>
                 {v.title}
                 <small>
-                  {at(v.created)} · {v.author || '历史记录'} ·{' '}
+                  {timestamp(v.created)} · {v.author || '历史记录'} ·{' '}
                   {(
                     { emails: '指定邮箱', segment: '筛选用户', all: '全部用户' } as Record<
                       string,
@@ -591,8 +645,9 @@ export function BatchHistory() {
             </div>
           ))
         ) : (
-          <Empty>暂无发放记录</Empty>
+          <Empty>{history.filtered ? '暂无符合条件的批次' : '暂无发放记录'}</Empty>
         ))}
+      {history.pages}
     </Card>
   )
 }

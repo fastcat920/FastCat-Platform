@@ -1,0 +1,182 @@
+.deskWorkspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  --workspace-height: max(510px, calc(100dvh - 150px));
+}
+.deskWorkspace > *,
+.deskQueue .card,
+.deskQueue .deskRows,
+.deskQueue button,
+.deskQueue input {
+  min-width: 0;
+}
+.deskWorkspace.hasSelection .deskQueue,
+.deskPrompt {
+  display: none;
+}
+.deskWorkspace .deskQueue .card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+}
+.deskWorkspace .deskQueue .card > header {
+  margin: 0;
+}
+.deskSearch {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.deskSearch input {
+  flex: 1;
+}
+.deskWorkspace .deskSearch button,
+.deskWorkspace .deskPaging button {
+  padding: 6px;
+}
+.deskWorkspace .deskSearch svg,
+.deskWorkspace .deskPaging svg {
+  width: 16px;
+  height: 16px;
+}
+.deskRows {
+  overflow: auto;
+  overscroll-behavior: contain;
+  flex: 1;
+}
+.deskWorkspace .deskRows .deskRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  height: auto;
+  gap: 4px;
+  background: transparent;
+  padding: 10px 8px;
+  text-align: left;
+  white-space: normal;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--quiet);
+}
+.deskWorkspace .deskRow > span,
+.deskWorkspace .deskPaging {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.deskWorkspace .deskRow strong {
+  color: var(--ink);
+  font-size: 14px;
+}
+.deskWorkspace .deskRow b,
+.deskWorkspace .deskRow > small {
+  color: var(--primary);
+  font-size: 12px;
+}
+.deskWorkspace .deskRow b {
+  white-space: nowrap;
+}
+.deskWorkspace .deskRow:hover {
+  background: var(--faint);
+}
+.deskWorkspace .deskRow[aria-current='true'] {
+  background: var(--bg2);
+  border-radius: 7px;
+}
+.deskWorkspace .deskRow:focus-visible {
+  outline-offset: -2px;
+}
+.deskWorkspace .talk {
+  padding: 14px;
+  border-radius: 12px;
+  gap: 10px;
+}
+.deskWorkspace .talk header,
+.deskWorkspace .deskAssist .actions {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.deskWorkspace .talk header > .ghost {
+  white-space: normal;
+  max-width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.deskWorkspace .deskAssist {
+  gap: 8px;
+}
+.deskWorkspace .deskAssist button {
+  padding: 5px 8px;
+  min-height: 32px;
+  font-size: 13px;
+}
+.deskWorkspace .deskAssist > small {
+  color: var(--quiet);
+}
+.deskWorkspace .deskAssist > small + button {
+  justify-self: start;
+}
+.deskWorkspace .deskChat {
+  gap: 10px;
+}
+.deskContextPane {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (min-width: 920px) {
+  .deskWorkspace {
+    grid-template-columns: 248px minmax(0, 1fr);
+  }
+  .deskWorkspace.hasSelection .deskQueue {
+    display: block;
+  }
+  .deskWorkspace .deskQueue .card,
+  .deskWorkspace > .talk,
+  .deskPrompt {
+    height: var(--workspace-height);
+    overflow: auto;
+  }
+  .deskPrompt {
+    display: grid;
+    align-items: center;
+  }
+  .deskWorkspace .deskChat {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 280px;
+  }
+  .deskWorkspace .feed {
+    height: auto;
+    flex: 1;
+    min-height: 130px;
+  }
+  .deskWorkspace .deskAssist {
+    max-height: calc(var(--workspace-height) - 330px);
+    overflow: auto;
+    padding: 1px;
+  }
+}
+@media (min-width: 1240px) {
+  .deskWorkspace.hasContext {
+    grid-template-columns: 248px minmax(0, 1fr) 304px;
+  }
+  .deskWorkspace > .deskContextPane {
+    padding: 14px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    border-radius: 12px;
+    overflow: auto;
+    height: var(--workspace-height);
+  }
+}

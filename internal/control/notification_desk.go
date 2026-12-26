@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -47,30 +46,47 @@ type dutyConfig struct {
 	Revision   int64  `json:"revision"`
 }
 
+func (s *Server) deskDutyStatus(q *request, uid string, roles []string) (any, error) {
+	var active, enabled, supervisor, foreground, pushable, available, dispatchEnabled bool
+	var maximum int
+	var capabilities []string
+	var v dutyConfig
+	err := s.DB.QueryRow(q, `SELECT coalesce(d.mode,'auto'),coalesce(d.start_min,540),coalesce(d.end_min,1080),
+ coalesce(d.auto_assign,false),coalesce(d.capacity,5),coalesce(d.revision,0),notification_on_duty(s.id,$2),
+ coalesce(d.seat_enabled,true),coalesce(d.max_capacity,50),coalesce(d.supervisor,false),
+ notification_foreground(s.id,$2),notification_pushable(s.id,$2),notification_available(s.id,$2),coalesce(d.capabilities,$3::text[]),
+ coalesce((p.config->>'autoAssign')::boolean,false)
+ FROM staff s LEFT JOIN notification_duty d ON d.staff_id=s.id JOIN desk_policy p ON p.singleton WHERE s.account_id=$1`, uid, time.Now().Unix(), defaultSeatCapabilities).Scan(
+		&v.Mode, &v.Start, &v.End, &v.AutoAssign, &v.Capacity, &v.Revision, &active,
+		&enabled, &maximum, &supervisor, &foreground, &pushable, &available, &capabilities, &dispatchEnabled)
+	return map[string]any{
+		"allowed": enabled && slices.Contains(roles, "support"), "active": active, "settings": v,
+		"seat_enabled": enabled, "max_capacity": maximum, "supervisor": supervisor && enabled || q.staff.HasRole("manager"),
+		"foreground": foreground, "pushable": pushable, "available": available && dispatchEnabled, "capabilities": capabilities,
+		"dispatch_enabled": dispatchEnabled,
+	}, err
+}
+
 func (s *Server) supportDuty(q *request) (any, error) {
 	uid, roles, err := s.noticeIdentity(q)
 	if err != nil {
 		return nil, err
 	}
 	if q.r.Method == "GET" {
-		var active bool
-		var v dutyConfig
-		err = s.DB.QueryRow(q, `SELECT coalesce(d.mode,'auto'),coalesce(d.start_min,540),coalesce(d.end_min,1080),coalesce(d.auto_assign,false),coalesce(d.capacity,5),coalesce(d.revision,0),notification_on_duty(s.id,$2)
- FROM staff s LEFT JOIN notification_duty d ON d.staff_id=s.id WHERE s.account_id=$1`, uid, time.Now().Unix()).Scan(&v.Mode, &v.Start, &v.End, &v.AutoAssign, &v.Capacity, &v.Revision, &active)
-		return map[string]any{"allowed": slices.Contains(roles, "support"), "active": active, "settings": v}, err
+		return s.deskDutyStatus(q, uid, roles)
 	}
 	if !slices.Contains(roles, "support") {
 		return nil, forbidden
 	}
 	var v dutyConfig
-	if q.decode(&v) != nil || !slices.Contains([]string{"auto", "on", "off", "schedule"}, v.Mode) || v.Capacity < 1 || v.Capacity > 50 || v.Start < 0 || v.End < 0 || v.Start > 1439 || v.End > 1439 || v.Mode == "schedule" && v.Start == v.End || v.Revision < 0 {
+	if q.decode(&v) != nil || !v.valid() {
 		return nil, bad
 	}
 	return true, pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(q, "INSERT INTO notification_duty(staff_id) VALUES($1) ON CONFLICT DO NOTHING", q.staff.ID); err != nil {
 			return err
 		}
-		res, err := tx.Exec(q, "UPDATE notification_duty SET mode=$2,start_min=$3,end_min=$4,auto_assign=$5,capacity=$6,revision=revision+1 WHERE staff_id=$1 AND revision=$7", q.staff.ID, v.Mode, v.Start, v.End, v.AutoAssign, v.Capacity, v.Revision)
+		res, err := tx.Exec(q, "UPDATE notification_duty SET mode=$2,start_min=$3,end_min=$4,auto_assign=$5,capacity=$6,revision=revision+1 WHERE staff_id=$1 AND revision=$7 AND seat_enabled AND max_capacity>=$6", q.staff.ID, v.Mode, v.Start, v.End, v.AutoAssign, v.Capacity, v.Revision)
 		if err != nil {
 			return err
 		}
@@ -110,32 +126,23 @@ func (s *Server) chatPresence(q *request) (any, error) {
 	})
 }
 
-// Select only opt-in staff with room. Lock the duty row to serialize capacity
-// checks and let other conversations choose the next available seat.
 func assignDuty(ctx context.Context, tx pgx.Tx, thread string, now int64) (string, error) {
-	var seat string
-	err := tx.QueryRow(ctx, `SELECT d.staff_id FROM notification_duty d CROSS JOIN LATERAL (
- SELECT count(*) AS n FROM support_threads t WHERE t.assigned=d.staff_id AND NOT t.closed
- ) c WHERE d.auto_assign AND notification_on_duty(d.staff_id,$1) AND c.n<d.capacity
- ORDER BY c.n,d.last_assigned,d.staff_id LIMIT 1 FOR UPDATE OF d SKIP LOCKED`, now).Scan(&seat)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
+	policy, err := readDeskPolicy(ctx, tx)
+	if err != nil || !policy.AutoAssign {
 		return "", err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE support_threads SET assigned=$1 WHERE id=$2 AND assigned IS NULL AND NOT closed AND
- (SELECT count(*) FROM support_threads WHERE assigned=$1 AND NOT closed)<(SELECT capacity FROM notification_duty WHERE staff_id=$1)`, seat, thread)
-	if err != nil || tag.RowsAffected() == 0 {
-		return "", err
-	}
-	_, err = tx.Exec(ctx, "UPDATE notification_duty SET last_assigned=$2 WHERE staff_id=$1", seat, time.Now().UnixMicro())
-	return seat, err
+	return dispatchDeskThread(ctx, tx, thread, "", "自动接待", now)
 }
-func enqueueConversation(q *request, tx pgx.Tx, thread string, seq int64, fromStaff bool, text string, now int64) error {
+func enqueueConversation(q context.Context, tx pgx.Tx, thread string, seq int64, fromStaff bool, text string, now int64) error {
 	var member, seat string
 	if err := tx.QueryRow(q, "SELECT coalesce(account_id,''),coalesce(assigned,'') FROM support_threads WHERE id=$1", thread).Scan(&member, &seat); err != nil {
 		return err
+	}
+	if !fromStaff && seat == "" {
+		handled, err := routeDeskAI(q, tx, thread, seq, text, now)
+		if err != nil || handled {
+			return err
+		}
 	}
 	kind, target := "support.reply", member
 	if fromStaff {
@@ -183,19 +190,27 @@ func enqueueConversation(q *request, tx pgx.Tx, thread string, seq int64, fromSt
 	return nil
 }
 func (s *Server) scanDeskNotices(ctx context.Context, now int64) error {
-	_, err := s.DB.Exec(ctx, `DELETE FROM notification_presence WHERE until_at<=$1`, now)
+	policy, err := readDeskPolicy(ctx, s.DB)
+	if err != nil {
+		return err
+	}
+	if err = s.dispatchDeskQueue(ctx, now, policy); err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(ctx, `WITH expired AS (DELETE FROM notification_desk_presence WHERE until_at<=$1)
+ DELETE FROM notification_presence WHERE until_at<=$1`, now)
 	if err != nil {
 		return err
 	}
 	_, err = s.DB.Exec(ctx, `INSERT INTO notification_events(kind,ref,target,fields,created,due)
  SELECT k.kind,w.first_seq::text,'',jsonb_build_object('resource',t.id,'seq',w.first_seq::text,'minutes',((($1::bigint-w.waiting_since)/60)::text)),$1,$1
  FROM notification_waiting w JOIN support_threads t ON t.id=w.thread_id
- CROSS JOIN LATERAL(VALUES ('desk.timeout',180),('desk.escalation',600),('desk.offline',30)) k(kind,after_s)
- WHERE NOT t.closed AND (t.account_id IS NOT NULL OR t.guest_until>$1)
+ CROSS JOIN LATERAL(VALUES ('desk.timeout',$2::bigint),('desk.escalation',$3::bigint),('desk.offline',$4::bigint)) k(kind,after_s)
+ WHERE `+liveDeskThread+`
  AND w.waiting_since<=$1::bigint-k.after_s AND
  (k.kind<>'desk.offline' OR NOT EXISTS(SELECT FROM staff s WHERE notification_on_duty(s.id,$1)))
  AND NOT EXISTS(SELECT FROM notification_events e WHERE e.kind=k.kind AND e.ref=w.first_seq::text AND e.target='')
- ORDER BY w.waiting_since LIMIT 1000 ON CONFLICT DO NOTHING`, now)
+ ORDER BY w.waiting_since LIMIT 1000 ON CONFLICT DO NOTHING`, now, policy.FirstResponseSeconds, policy.EscalationSeconds, policy.OfflineSeconds)
 	return err
 }
 
@@ -229,14 +244,14 @@ func freshConversation(ctx context.Context, db channelReader, k, uid string, dat
 	var ok bool
 	err := db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM support_threads t LEFT JOIN notification_waiting w ON w.thread_id=t.id
  LEFT JOIN staff s ON s.account_id=$2
- WHERE t.id=$1 AND NOT t.closed AND (t.account_id IS NOT NULL OR t.guest_until>$5)
+ WHERE t.id=$5 AND `+reachableDeskThread+`
  AND CASE WHEN $3='support.reply' THEN t.account_id=$2 AND t.member_seen<$4::text::bigint
  WHEN $3='desk.escalation' THEN w.first_seq::text=$4
- WHEN $3='desk.offline' THEN w.first_seq::text=$4 AND NOT EXISTS(SELECT FROM staff u WHERE notification_on_duty(u.id,$5))
- WHEN $3='desk.timeout' THEN w.first_seq::text=$4 AND notification_on_duty(s.id,$5)
- WHEN $3 IN ('desk.new','desk.handoff') THEN t.assigned IS NULL AND t.staff_seen<$4::text::bigint AND notification_on_duty(s.id,$5) AND w.first_seq<=$4::text::bigint
- ELSE t.assigned=s.id AND t.staff_seen<$4::text::bigint AND w.first_seq<=$4::text::bigint AND notification_on_duty(s.id,$5) END
- AND ($3 IN ('desk.escalation','desk.offline') OR NOT notification_viewing($2,t.id,$5)))`,
-		data["resource"], uid, k, data["seq"], now).Scan(&ok)
+ WHEN $3='desk.offline' THEN w.first_seq::text=$4 AND NOT EXISTS(SELECT FROM staff u WHERE notification_on_duty(u.id,$1))
+ WHEN $3='desk.timeout' THEN w.first_seq::text=$4 AND notification_desk_receiving(s.id,$1)
+ WHEN $3 IN ('desk.new','desk.handoff') THEN t.assigned IS NULL AND t.staff_seen<$4::text::bigint AND notification_desk_receiving(s.id,$1) AND w.first_seq<=$4::text::bigint
+ ELSE t.assigned=s.id AND t.staff_seen<$4::text::bigint AND w.first_seq<=$4::text::bigint AND notification_desk_receiving(s.id,$1) END
+ AND ($3 IN ('desk.escalation','desk.offline') OR NOT notification_viewing($2,t.id,$1)))`,
+		now, uid, k, data["seq"], data["resource"]).Scan(&ok)
 	return ok, err
 }

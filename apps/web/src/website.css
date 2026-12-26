@@ -17,7 +17,7 @@
 .site-head .site-mark,
 .site-head .site-tools button,
 .site-nav button,
-.site-footer button {
+.site-footer :is(button, a) {
   border: 0;
   background: none;
   padding: 6px 10px;
@@ -51,7 +51,7 @@
   width: 17px;
 }
 .site-head button:not(.site-mark),
-.site-footer button {
+.site-footer :is(button, a) {
   font-size: 0.98rem;
   color: var(--quiet);
 }
@@ -498,7 +498,7 @@
   .site-footer > div {
     gap: 5px;
   }
-  .site-footer button {
+  .site-footer :is(button, a) {
     padding-inline: 4px;
   }
   .invite-tools button {
@@ -592,4 +592,118 @@
     padding: 7px 0;
     grid-column: 2;
   }
+}
+
+.productScene {
+  position: relative;
+  isolation: isolate;
+}
+.productSample {
+  position: absolute;
+  right: 7%;
+  bottom: 9%;
+  display: grid;
+  gap: 5px;
+  padding: clamp(13px, 2vw, 24px);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px #0a205630;
+  font-size: 0.88rem;
+  color: var(--quiet);
+}
+.productSample strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ok);
+  font-size: 1.32rem;
+}
+.site-cta {
+  flex-wrap: wrap;
+  gap: 12px 18px;
+}
+.site-cta .fastDownload {
+  padding: 15px 20px;
+  background: var(--primary);
+  color: var(--on);
+  border-radius: 14px;
+}
+.site-cta .platformLink {
+  color: var(--primary);
+  border: none;
+  padding: 8px 0;
+  background: none;
+}
+.site-hero > div:first-child {
+  min-width: 0;
+}
+@media (max-width: 410px) {
+  .productSample {
+    font-size: 0.8rem;
+    gap: 2px;
+  }
+  .productSample strong {
+    font-size: 1.05rem;
+  }
+}
+
+.memberSub {
+  display: flex;
+  gap: 14px;
+  justify-content: flex-start;
+  align-items: center;
+  margin-bottom: 18px;
+}
+.memberSub h2 {
+  font-size: 1.15rem;
+}
+.memberPlan .remaining {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.memberPlan .remaining strong {
+  font-size: clamp(1.8rem, 5vw, 2.8rem);
+  letter-spacing: -0.035em;
+  font-variant-numeric: tabular-nums;
+}
+.memberPlan h2 {
+  font-size: 1.24rem;
+}
+.memberPlan progress {
+  margin-top: 12px;
+}
+.memberPlan:after {
+  pointer-events: none;
+  z-index: -1;
+}
+.memberOverview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+  gap: 18px;
+}
+.memberOverview p {
+  font-size: 0.9rem;
+  color: var(--quiet);
+}
+.memberOverview .line {
+  flex-wrap: wrap;
+}
+.memberOverview .line span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.signin .accountLinks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.signin .accountLinks .ghost {
+  width: auto;
+  padding-inline: 0;
+  min-height: 44px;
 }

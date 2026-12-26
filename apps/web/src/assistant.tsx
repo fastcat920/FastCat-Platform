@@ -70,9 +70,7 @@ export function Assistants() {
               '智能体',
               (a) => (
                 <>
-                  <button className="itemName" onClick={() => set(a)}>
-                    {a.name}
-                  </button>
+                  <strong>{a.name}</strong>
                   {a.profession && <small className="aiSubline">{a.profession}</small>}
                 </>
               ),

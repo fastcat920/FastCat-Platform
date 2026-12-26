@@ -2,9 +2,11 @@ package control
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fastcat.local/platform/api"
 	"fastcat.local/platform/internal/pricing"
+	"fmt"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 func (s *Server) couponRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/admin/coupon-templates", s.wrap(s.couponTemplates, "admin"))
 	m.HandleFunc("POST /v1/admin/coupon-templates", s.wrap(s.saveCouponTemplate, "admin"))
+	m.HandleFunc("POST /v1/admin/coupon-templates/impact", s.wrap(s.couponImpact, "admin"))
 	m.HandleFunc("POST /v1/admin/coupon-templates/revoke", s.wrap(s.voidCoupons, "admin"))
 	m.HandleFunc("POST /v1/coupons/claim", s.wrap(s.claimCoupon, "user"))
 }
@@ -110,8 +113,77 @@ func (s *Server) saveCouponTemplate(q *request) (any, error) {
 	}
 	return t, err
 }
+
+type couponEffect struct {
+	Revocable int    `json:"revocable"`
+	Holders   int    `json:"holders"`
+	Held      int    `json:"held"`
+	Used      int    `json:"used"`
+	Expired   int    `json:"expired"`
+	Scope     string `json:"scope"`
+}
+
+func (s *Server) couponImpact(q *request) (any, error) {
+	var ref api.TemplateRef
+	if q.decode(&ref) != nil || ref.ID <= 0 || ref.Revision <= 0 {
+		return nil, bad
+	}
+	var v couponEffect
+	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		var ok bool
+		if e := tx.QueryRow(q, "SELECT EXISTS(SELECT FROM coupon_templates WHERE id=$1 AND revision=$2 AND config->>'enabled'='false')", ref.ID, ref.Revision).Scan(&ok); e != nil {
+			return e
+		}
+		if !ok {
+			return conflict
+		}
+		var e error
+		v, e = calculateImpact(q, tx, ref.ID, time.Now().Unix(), false)
+		return e
+	})
+	return v, err
+}
+func calculateImpact(q *request, tx pgx.Tx, id, now int64, lock bool) (couponEffect, error) {
+	var v couponEffect
+	sql := `SELECT id,account_id,used IS NOT NULL,reserved IS NOT NULL,(data->>'until')::bigint<=$2 FROM coupons WHERE template_id=$1 AND voided_at=0 ORDER BY id`
+	if lock {
+		sql += " FOR UPDATE"
+	}
+	rows, e := tx.Query(q, sql, id, now)
+	if e != nil {
+		return v, e
+	}
+	defer rows.Close()
+	h := sha256.New()
+	users := map[string]bool{}
+	for rows.Next() {
+		var identifier, uid string
+		var used, held, expired bool
+		if e := rows.Scan(&identifier, &uid, &used, &held, &expired); e != nil {
+			return v, e
+		}
+		switch {
+		case used:
+			v.Used++
+		case held:
+			v.Held++
+		case expired:
+			v.Expired++
+		default:
+			v.Revocable++
+			users[uid] = true
+			fmt.Fprintf(h, "%q/%q\n", identifier, uid)
+		}
+	}
+	v.Holders = len(users)
+	v.Scope = fmt.Sprintf("%x", h.Sum(nil))
+	return v, rows.Err()
+}
 func (s *Server) voidCoupons(q *request) (any, error) {
-	var in api.TemplateRef
+	var in struct {
+		api.TemplateRef
+		Scope string
+	}
 	if q.decode(&in) != nil || in.ID <= 0 || in.Revision <= 0 {
 		return nil, bad
 	}
@@ -124,8 +196,22 @@ func (s *Server) voidCoupons(q *request) (any, error) {
 		if tag.RowsAffected() != 1 {
 			return conflict
 		}
+		now := time.Now().Unix()
+		var expected couponEffect
+		if in.Scope != "" {
+			expected, e = calculateImpact(q, tx, in.ID, now, true)
+			if e != nil {
+				return e
+			}
+			if expected.Scope != in.Scope {
+				return conflict
+			}
+		}
 		tag, e = tx.Exec(q, `WITH revoked AS (UPDATE coupons SET voided_at=$2 WHERE template_id=$1 AND voided_at=0 AND used IS NULL AND reserved IS NULL AND (data->>'until')::bigint>$2 RETURNING id,account_id,data)
- INSERT INTO marketing_events(account_id,topic,reference,title,body,created) SELECT account_id,'coupon_void',id,'优惠券已作废',data->>'title',$2 FROM revoked`, in.ID, time.Now().Unix())
+ INSERT INTO marketing_events(account_id,topic,reference,title,body,created) SELECT account_id,'coupon_void',id,'优惠券已作废',data->>'title',$2 FROM revoked`, in.ID, now)
+		if e == nil && in.Scope != "" && int64(expected.Revocable) != tag.RowsAffected() {
+			return conflict
+		}
 		n = tag.RowsAffected()
 		return e
 	})

@@ -1,13 +1,16 @@
+import { DetailSections } from './detail'
+import { DeliveryPreview } from './delivery-preview'
+import { usePageState } from './page-state'
 import { DirectNodes } from './direct-node'
-import { AdminTable } from './admin-table'
+import { NodeDirectory, pendingGroups, pendingFolder } from './node-directory'
 import type { AccessData } from './admin-actions'
 import { ChainSummary, CreateNode, Topology, type StartMode } from './chain'
-import { ListFilter } from './list-tools'
+import { ListFilter, RowActions, useCompactActions } from './list-tools'
 import { csv, SortRecords } from './admin-actions'
 import { useSpace } from './workspace'
 import { PathStatus, SwitchPath, pathReady, pathNames, type SwitchSelection } from './route-paths'
 import { MemberPicker } from './route-members'
-import { GroupFilter, LineGroups } from './line-groups'
+import { GroupFilter, LineGroups, type GroupPanel } from './line-groups'
 import type { OperationsData } from './operations'
 import {
   liveIndex,
@@ -32,7 +35,6 @@ import {
   AlertTriangle,
   Server,
   Network,
-  Waypoints,
   LogOut,
 } from 'lucide-react'
 import { at, bytes, Card, Empty, field, Modal, useApp, useLoad, useTask } from './ui'
@@ -235,14 +237,21 @@ export function RouteList({
   const access = useLoad<AccessData>(can('permissions') ? '/v1/admin/access-groups' : null)
   const [adding, setAdding] = useState(false)
   const [summary, setSummary] = useState(false)
+  const [preview, showPreview] = usePageState<{ id?: string; name?: string } | null>(
+    'delivery',
+    target.filter === 'delivery' ? {} : null,
+  )
+  const allowedPreview = can('members') && can('settings')
   const totals = useLoad<EntryTraffic[]>('/v1/admin/routes/traffic')
-  const [id, choose] = useState('')
-  const [badOnly, problems] = useState(false)
+  const [id, choose] = usePageState('machine', target.filter === 'machine' ? target.account || '' : '')
+  const [badOnly, problems] = usePageState('routes-badOnly', false)
   const [start, begin] = useState<StartMode>('direct')
-  const [detail, expand] = useState(target.filter === 'policy' ? target.id || '' : '')
-  const [mode, routeMode] = useState('')
-  const [state, status] = useState('')
-  const [plan, grant] = useState('')
+  const [detail, expand] = useState(
+    target.filter === 'policy' || target.filter === 'node' ? target.id || '' : '',
+  )
+  const [mode, routeMode] = usePageState('routes-mode', '')
+  const [state, status] = usePageState('routes-state', '')
+  const [plan, grant] = usePageState('routes-plan', '')
 
   const machines = operations.hosts
   const net = useLoad<NetworkInventory>('/v1/admin/network')
@@ -250,8 +259,10 @@ export function RouteList({
   const [batch, toggleBatch] = useState(false)
   const pools = operations.pools
   const folders = useLoad<LineGroup[]>('/v1/admin/line-groups')
-  const [showGroups, toggleGroups] = useState(false)
-  const [group, byGroup] = useState('')
+  const [showGroups, toggleGroups] = useState<GroupPanel>()
+  const pendingFolders = pendingGroups(folders.data || [])
+  const compact = useCompactActions()
+  const [group, byGroup] = usePageState('routes-group', '')
   const memberOf = (line: string) => folders.data?.filter((g) => g.lines.includes(line)) || []
   const jobs = operations.jobs
   const { api, reload, notify } = useApp()
@@ -259,7 +270,7 @@ export function RouteList({
   const [edit, open] = useState<RouteJob | 'new' | undefined>(seed ? 'new' : undefined)
   const [copy, clone] = useState(false)
 
-  const [filter, search] = useState('')
+  const [filter, search] = usePageState('routes-filter', '')
   const [switching, selectPath] = useState<SwitchSelection>()
   const [archive, release] = useState<{ job: RouteJob; line: ManagedLine }>()
   const [cancel, abort] = useState<RouteJob>()
@@ -309,8 +320,9 @@ export function RouteList({
         )?.includes(plan)) &&
       (!group ||
         (group === '-'
-          ? !memberOf(j.plan.line).length
-          : memberOf(j.plan.line).some((g) => g.id === group))) &&
+          ? !memberOf(j.plan.line).length && !pendingFolder(j, folders.data || [])
+          : memberOf(j.plan.line).some((g) => g.id === group) ||
+            (!memberOf(j.plan.line).length && pendingFolder(j, folders.data || []) === group))) &&
       (!id ||
         j.plan.nodes.some((n) => n.machine === id) ||
         j.plan.alternates?.some((a) => a.nodes.some((n) => n.machine === id))) &&
@@ -340,18 +352,48 @@ export function RouteList({
     toggleBatch(false)
     reload()
   }
+  const extraActions = (
+    <>
+      {!!pendingFolders.length && (
+        <button
+          className="itemName"
+          onClick={() => toggleGroups({ kind: 'release', changes: pendingFolders })}
+        >
+          发布变更（{pendingFolders.length}）
+        </button>
+      )}
+      <button onClick={() => visit('lines', { filter: 'forwards' })}>独立转发</button>
+      {allowedPreview && <button onClick={() => showPreview({})}>下发预览</button>}
+      <button onClick={() => setSummary(true)}>节点统计</button>
+      {list.some((j) => j.state === 'active') && (
+        <button onClick={() => toggleBatch(true)}>批量调整</button>
+      )}
+    </>
+  )
   return (
     <div className="stack">
       {machines.message || jobs.message || net.message || totals.message || syncing.message}
       {folders.message || operations.paths.message}
+      {detail &&
+        !list.some((j) => j.id === detail || (j.state === 'active' && j.plan.line === detail)) && (
+          <p role="status">未找到当前生效的节点，请核对部署状态。</p>
+        )}
       {switching && <SwitchPath target={switching} close={() => selectPath(undefined)} />}
       {showGroups && folders.data && (
         <LineGroups
+          initial={showGroups}
           groups={folders.data}
           lines={data.lines.filter((l) =>
             list.some((j) => j.state === 'active' && j.plan.line === l.id),
           )}
-          close={() => toggleGroups(false)}
+          close={() => toggleGroups(undefined)}
+        />
+      )}
+      {allowedPreview && preview && (
+        <DeliveryPreview
+          initial={target.member ? String(target.member) : ''}
+          line={preview.id ? { id: preview.id, name: preview.name || preview.id } : undefined}
+          close={() => showPreview(null)}
         />
       )}
       {summary && (
@@ -367,7 +409,7 @@ export function RouteList({
       <Card
         title="节点管理"
         extra={
-          <div className="operatorActions">
+          <div className="operatorActions nodeTools">
             <CreateNode
               install={install}
               choose={(mode) => {
@@ -379,32 +421,41 @@ export function RouteList({
                 open('new')
               }}
             />
-            <button onClick={() => visit('lines', { filter: 'forwards' })}>独立转发</button>
-            <button onClick={() => setSummary(true)}>节点统计</button>
-            <SortRecords kind="lines" items={data.lines} />
             <button
-              disabled={!matches.length}
-              onClick={() =>
-                csv('节点', [
-                  ['线路编号', '名称', '模式', '路径', '路由'],
-                  ...matches.map((j) => [
-                    j.plan.line,
-                    j.plan.input.name,
-                    j.plan.input.mode,
-                    pathNames(j.plan.nodes),
-                    j.plan.policy?.name || '落地直出',
-                  ]),
-                ])
-              }
+              onClick={() => toggleGroups({ kind: 'list' })}
+              disabled={!folders.data}
+              className={compact && pendingFolders.length ? 'hasGroupDraft' : undefined}
             >
-              导出节点
+              分组管理
             </button>
-            <button onClick={() => toggleGroups(true)} disabled={!folders.data}>
-              节点分组
-            </button>
-            {list.some((j) => j.state === 'active') && (
-              <button onClick={() => toggleBatch(true)}>批量调整</button>
-            )}
+            {!compact && extraActions}
+            <RowActions label="更多" secondary>
+              {compact && extraActions}
+              <SortRecords kind="lines" items={data.lines} />
+              <button
+                disabled={!folders.data?.length || !data.lines.length}
+                onClick={() => toggleGroups({ kind: 'move', lines: [] })}
+              >
+                批量移动
+              </button>
+              <button
+                disabled={!matches.length}
+                onClick={() =>
+                  csv('节点', [
+                    ['线路编号', '名称', '模式', '路径', '路由'],
+                    ...matches.map((j) => [
+                      j.plan.line,
+                      j.plan.input.name,
+                      j.plan.input.mode,
+                      pathNames(j.plan.nodes),
+                      j.plan.policy?.name || '落地直出',
+                    ]),
+                  ])
+                }
+              >
+                导出节点
+              </button>
+            </RowActions>
           </div>
         }
       >
@@ -419,7 +470,7 @@ export function RouteList({
         <ListFilter>
           {' '}
           <div className="machineSearch lineSearch">
-            <GroupFilter kind="线路" groups={folders.data || []} value={group} onChange={byGroup} />
+            <GroupFilter kind="节点" groups={folders.data || []} value={group} onChange={byGroup} />
             <input
               type="search"
               aria-label="搜索线路"
@@ -487,10 +538,12 @@ export function RouteList({
         {list.length > 0 && matches.length === 0 && <Empty>没有匹配的节点</Empty>}
         {access.message}
         {!!matches.length && (
-          <AdminTable
-            label="节点列表"
-            items={matches}
-            rowKey={(j) => j.id}
+          <NodeDirectory
+            groups={folders.data || []}
+            filter={group}
+            jobs={matches}
+            usable={(j) => !!current(j)?.enabled && !!current(j)?.available}
+            edit={(group) => toggleGroups({ kind: 'edit', group })}
             columns={[
               [
                 '启用',
@@ -542,14 +595,24 @@ export function RouteList({
                     >
                       {j.state === 'pending' ? j.plan.input.name : current(j)?.name || j.plan.input.name}
                     </button>
-                    <small className="chainID" title={j.plan.line}>
-                      {j.plan.line}
-                    </small>
-                    <small>
-                      {memberOf(j.plan.line)
-                        .map((g) => g.name)
-                        .join('、')}
-                    </small>
+                    {j.state === 'active' && folders.data && (
+                      <small>
+                        {folders.data.some((g) => g.published?.lines.includes(j.plan.line))
+                          ? '已发布到分组'
+                          : memberOf(j.plan.line).some((g) => g.client_name)
+                            ? '分组待发布'
+                            : '独立节点'}
+                      </small>
+                    )}
+                    {memberOf(j.plan.line).length > 1 && (
+                      <small
+                        title={memberOf(j.plan.line)
+                          .map((g) => g.name)
+                          .join('、')}
+                      >
+                        关联 {memberOf(j.plan.line).length} 个分组
+                      </small>
+                    )}
                   </>
                 ),
               ],
@@ -568,16 +631,12 @@ export function RouteList({
                 '链路拓扑',
                 (j) => (
                   <>
-                    <button
-                      className="chainView"
-                      onClick={() => expand(j.state === 'active' ? j.plan.line : j.id)}
-                      aria-label={'查看路径 ' + j.plan.input.name}
-                    >
+                    <div className="chainView">
                       <ChainSummary
                         plan={j.plan}
                         status={j.state === 'active' ? live.status : undefined}
                       />
-                    </button>
+                    </div>
                     {j.plan.input.gtm_domain && (
                       <small className="chainDomain">
                         GTM · {j.plan.input.gtm_domain}:{j.plan.nodes[0]?.port}
@@ -646,9 +705,11 @@ export function RouteList({
                         <button onClick={() => abort(j)}>取消部署</button>
                       ) : (
                         <div className="poolTokens">
-                          <button onClick={() => expand(j.state === 'active' ? j.plan.line : j.id)}>
-                            节点详情
-                          </button>
+                          {allowedPreview && l && (
+                            <button onClick={() => showPreview({ id: l.id, name: l.name })}>
+                              按用户预览
+                            </button>
+                          )}
                           <Diagnose job={j} name={l?.name} enabled={!!l?.enabled && !changing} />
                           <button
                             disabled={blocked || !l}
@@ -658,6 +719,12 @@ export function RouteList({
                             }}
                           >
                             复制节点
+                          </button>
+                          <button
+                            disabled={!l || changing || !folders.data?.length}
+                            onClick={() => toggleGroups({ kind: 'move', lines: [j.plan.line] })}
+                          >
+                            移动分组
                           </button>
                           <button
                             disabled={!l || changing || (!l.enabled && j.state !== 'active')}
@@ -705,7 +772,7 @@ export function RouteList({
 
             const changing = list.some((o) => o.plan.line === j.plan.line && o.state === 'pending')
             return (
-              <Modal key={detail} drawer title="节点详情" close={() => expand('')}>
+              <Modal key={detail} drawer detail="large" title="节点详情" close={() => expand('')}>
                 <article
                   key={j.id}
                   className="operatorRow"
@@ -801,35 +868,44 @@ export function RouteList({
                   )}
                   {opened && (
                     <>
-                      <EntranceMetrics
-                        plan={j.plan}
-                        services={live.services}
-                        traffic={usage}
-                        status={live.status}
+                      <DetailSections
+                        sections={[
+                          [
+                            '入口实况',
+                            <EntranceMetrics
+                              plan={j.plan}
+                              services={live.services}
+                              traffic={usage}
+                              status={live.status}
+                            />,
+                          ],
+                          ['连接与版本', <ServiceVersions job={j} services={live.services} />],
+                          [
+                            '部署历史',
+                            <>
+                              {jobs.data
+                                ?.filter((o) => o.plan.line === j.plan.line)
+                                .map((o) => (
+                                  <div className="taskBar" key={o.id}>
+                                    <span>
+                                      {o.plan.input.name} ·{' '}
+                                      {o.state === 'active'
+                                        ? '当前应用'
+                                        : o.state === 'retired'
+                                          ? '已替换'
+                                          : o.state === 'failed'
+                                            ? '失败'
+                                            : o.state === 'pending'
+                                              ? '部署中'
+                                              : '已取消'}
+                                    </span>
+                                    <button onClick={() => inspect(o)}>查看部署记录</button>
+                                  </div>
+                                ))}
+                            </>,
+                          ],
+                        ]}
                       />
-                      <ServiceVersions job={j} services={live.services} />
-                      <details className="memberLog">
-                        <summary>部署历史</summary>
-                        {jobs.data
-                          ?.filter((o) => o.plan.line === j.plan.line)
-                          .map((o) => (
-                            <div className="taskBar" key={o.id}>
-                              <span>
-                                {o.plan.input.name} ·{' '}
-                                {o.state === 'active'
-                                  ? '当前应用'
-                                  : o.state === 'retired'
-                                    ? '已替换'
-                                    : o.state === 'failed'
-                                      ? '失败'
-                                      : o.state === 'pending'
-                                        ? '部署中'
-                                        : '已取消'}
-                              </span>
-                              <button onClick={() => inspect(o)}>查看部署记录</button>
-                            </div>
-                          ))}
-                      </details>
                     </>
                   )}
 
@@ -856,7 +932,7 @@ export function RouteList({
           })}
       </Card>
       {record && (
-        <Modal title="部署记录" close={() => inspect(undefined)}>
+        <Modal detail="large" title="部署记录" close={() => inspect(undefined)}>
           <div className="stack">
             <strong>
               {record.plan.input.name} ·{' '}
@@ -1079,7 +1155,7 @@ function RouteForm({
   const [pathChanged, markPath] = useState(false)
   const [preview, set] = useState<RoutePlan>()
   const [batchPreview, showBatch] = useState<BatchRoutesPlan>()
-  const [creation, chooseCreation] = useState('single')
+  const [creation, chooseCreation] = useState(!job && start === 'batch' ? 'batch' : 'single')
   const batch = creation !== 'single'
   const [batchPool, chooseBatchPool] = useState('')
   const [destinations, chooseDestinations] = useState<FrontMember[]>([])
@@ -1094,6 +1170,7 @@ function RouteForm({
             ? 'server'
             : 'direct',
   )
+  const [previous, remember] = useState('server')
   const [entryGroups, setEntryGroups] = useState(old?.entry_pools || [])
   const mixed = entry === 'mixed'
   const [manual, setManual] = useState<FrontMember[]>(old?.fronts || [])
@@ -1212,6 +1289,9 @@ function RouteForm({
   const remaining = hosts.filter((h) => !occupied.includes(h.id))
   const outlet = egress.startsWith('outlet:') ? egress.slice(7) : ''
   const outletPool = egress.startsWith('pool:') ? egress.slice(5) : ''
+  const [destination, setDestination] = useState(
+    outlet || outletPool ? '独立出口' : egress ? '路由分流' : '落地直出',
+  )
   const needsPolicy =
     !!egress &&
     (outlet
@@ -1306,9 +1386,9 @@ function RouteForm({
               ? '复制节点'
               : job
                 ? '调整路径'
-                : mode === 'direct'
-                  ? '新建直连节点'
-                  : '新建链路节点'
+                : batch
+                  ? '批量创建节点'
+                  : '新建节点'
       }
       close={close}
       locked={busy}
@@ -1436,11 +1516,10 @@ function RouteForm({
           })(event)
         }}
       >
-        {!job && (
+        {!job && batch && (
           <label>
             创建方式
             <select value={creation} onChange={(e) => chooseCreation(e.target.value)}>
-              <option value="single">单条线路</option>
               <option value="batch">批量创建 · 手动选择落地</option>
               <option value="batchGroup" disabled={!pools.length}>
                 批量创建 · 按服务器分组
@@ -1453,391 +1532,457 @@ function RouteForm({
             )}
           </label>
         )}
-        <h3 className="routeStepTitle">节点信息</h3>
-        <div className="routeFields">
-          <label>
-            {batch ? '节点名称前缀' : '节点名称'}
-            <input
-              name="name"
-              required
-              maxLength={batch ? 48 : 52}
-              defaultValue={
-                copy
-                  ? (line?.name || old?.name || '').slice(0, 48) + ' 副本'
-                  : (line?.name ?? (seed ? hosts.find((m) => m.id === seed)?.name : undefined))
-              }
-              placeholder="新加坡专线"
-            />
-          </label>
-        </div>
-        {(!job || copy) && folders.length > 0 && (
-          <label>
-            节点分组（选填）
-            <select name="folder" defaultValue={folder === '-' ? '' : folder}>
-              <option value="">暂不分组</option>
-              {folders.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <h3 className="routeStepTitle">授权与计费</h3>
-        <label>
-          计费倍率
-          <input
-            type="number"
-            name="rate"
-            required
-            defaultValue={(base?.rate_bp ?? old?.rate_bp ?? 10000) / 10000}
-            min="0.01"
-            max="10"
-            step="0.0001"
-          />
-        </label>
-        {(!job || copy) && <small>新节点默认关闭。请配置权限组，部署完成后在列表中启用。</small>}
-        {accessReady && (
-          <fieldset className="options">
-            <legend>权限组</legend>
-            {!groups.length && <small>暂无权限组，请先在「权限组管理」中创建。</small>}
-            {groups.map((g) => (
-              <label className="check" key={g.id}>
-                <input
-                  type="checkbox"
-                  name="accessGroup"
-                  value={g.id}
-                  defaultChecked={!!job && g.lines.includes(job?.plan.line || '')}
-                />
-                {g.name}
-              </label>
+        {!inactive && (
+          <div className="modeBar" data-path-editor="">
+            <span>接入方式</span>
+            {['直连', '链路'].map((label, i) => (
+              <button
+                type="button"
+                key={label}
+                disabled={i === 1 && hosts.length < 2}
+                aria-pressed={i === 0 ? entry === 'direct' : entry !== 'direct'}
+                onClick={() => {
+                  if (i === 0) {
+                    if (entry !== 'direct') remember(entry)
+                    selectEntry('direct')
+                  } else if (entry === 'direct') selectEntry(previous)
+                }}
+              >
+                {label}
+              </button>
             ))}
-          </fieldset>
+            {hosts.length < 2 && <small>链路需要两台在线服务器</small>}
+          </div>
         )}
-        {inactive ? (
-          <small>当前节点已停用，可保存名称、倍率和权限组。启用后可重新部署路径。</small>
-        ) : (
-          <div data-path-editor="" className="stack">
-            {' '}
-            <h3 className="routeStepTitle">转发路径</h3>
+        {!inactive && (
+          <div className="livePath">
             <Topology
+              navigate
               stages={[
-                ...(mode === 'direct' ? [] : [{ role: 'front' as const, names: names(entries) }]),
-                ...steps.map((ids) => ({ role: 'tunnel' as const, names: names(ids), link: 'TLS' })),
-                { role: 'exit', names: names(landings), link: '直转' },
+                ...(mode === 'direct'
+                  ? []
+                  : [
+                      {
+                        role: 'front' as const,
+                        names: names(entries),
+                        warn: entries.length > 0 && invalidFront,
+                      },
+                    ]),
+                ...steps.map((ids) => ({
+                  role: 'tunnel' as const,
+                  names: names(ids),
+                  warn: invalidRelay,
+                  link: 'TLS',
+                })),
+                {
+                  role: 'exit',
+                  names: names(landings),
+                  warn: !!landings.length && badLanding,
+                  link: '直转',
+                },
                 ...(outlet || outletPool
                   ? [
                       {
                         role: 'outlet' as const,
                         names: names(outlet ? [outlet] : membersOf(outletPool)),
+                        warn: needsPolicy,
                         link: '出口',
                       },
                     ]
-                  : []),
+                  : egress
+                    ? [
+                        {
+                          role: 'outlet' as const,
+                          names: [policies.find((p) => p.id === egress)?.name || '路由失效'],
+                          link: '分流',
+                          warn: needsPolicy,
+                        },
+                      ]
+                    : []),
               ]}
             />
+          </div>
+        )}
+        <section className="nodeBasics">
+          <h3 className="routeStepTitle">节点信息</h3>
+          <div className="routeFields">
+            <label>
+              {batch ? '节点名称前缀' : '节点名称'}
+              <input
+                name="name"
+                required
+                maxLength={batch ? 48 : 52}
+                defaultValue={
+                  copy
+                    ? (line?.name || old?.name || '').slice(0, 48) + ' 副本'
+                    : (line?.name ?? (seed ? hosts.find((m) => m.id === seed)?.name : undefined))
+                }
+                placeholder="新加坡专线"
+              />
+            </label>
+          </div>
+          {(!job || copy) && folders.length > 0 && (
+            <label>
+              节点分组（选填）
+              <select name="folder" defaultValue={folder === '-' ? '' : folder}>
+                <option value="">暂不分组</option>
+                {folders.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+              <small>部署完成后加入分组草稿。发布分组后，客户端将按分组展示已授权的可用节点。</small>
+            </label>
+          )}
+
+          <label>
+            计费倍率
+            <input
+              type="number"
+              name="rate"
+              required
+              defaultValue={(base?.rate_bp ?? old?.rate_bp ?? 10000) / 10000}
+              min="0.01"
+              max="10"
+              step="0.0001"
+            />
+          </label>
+          {(!job || copy) && <small>新节点默认关闭。请配置权限组，部署完成后在列表中启用。</small>}
+          {accessReady && (
+            <fieldset className="options">
+              <legend>权限组</legend>
+              {!groups.length && <small>暂无权限组，请先在「权限组管理」中创建。</small>}
+              {groups.map((g) => (
+                <label className="check" key={g.id}>
+                  <input
+                    type="checkbox"
+                    name="accessGroup"
+                    value={g.id}
+                    defaultChecked={!!job && g.lines.includes(job?.plan.line || '')}
+                  />
+                  {g.name}
+                </label>
+              ))}
+            </fieldset>
+          )}
+        </section>
+        {inactive ? (
+          <small>当前节点已停用，可保存名称、倍率和权限组。启用后可重新部署路径。</small>
+        ) : (
+          <div data-path-editor="" className="stack">
+            {' '}
             <div className="routeSteps">
-              <section>
-                <h3>
-                  <Network />
-                  入口
-                </h3>
-                <div className="routeFields">
-                  <label>
-                    入口类型
-                    <select value={entry} onChange={(e) => selectEntry(e.target.value)}>
-                      <option value="direct">直连落地</option>
-                      <option value="server" disabled={hosts.length < 2}>
-                        单台前置
-                      </option>
-                      <option value="pool" disabled={!pools.length || hosts.length < 2}>
-                        整个服务器分组
-                      </option>
-                      <option value="mixed" disabled={!pools.length || hosts.length < 2}>
-                        组合入口 · 多分组与指定服务器
-                      </option>
-                      <option value="members" disabled={hosts.length < 2}>
-                        手动选择成员
-                      </option>
-                    </select>
-                  </label>
-                  {mode !== 'direct' && !batch && (
+              {entry !== 'direct' && (
+                <section data-stage="front">
+                  <h3>
+                    <Network />
+                    入口
+                  </h3>
+                  <div className="routeFields">
                     <label>
-                      入口端口
-                      <input type="number" name="port" min="30000" max="49999" placeholder="自动分配" />
-                    </label>
-                  )}
-                </div>
-                {grouped && (
-                  <>
-                    <label>
-                      选择前置组
-                      <select
-                        name="pool"
-                        required
-                        value={pool}
-                        onChange={(e) => pickPool(e.target.value)}
-                      >
-                        <option value="" disabled>
-                          请选择服务器分组
+                      入口类型
+                      <select value={entry} onChange={(e) => selectEntry(e.target.value)}>
+                        <option value="server" disabled={hosts.length < 2}>
+                          单台前置
                         </option>
+                        <option value="pool" disabled={!pools.length || hosts.length < 2}>
+                          整个服务器分组
+                        </option>
+                        <option value="mixed" disabled={!pools.length || hosts.length < 2}>
+                          组合入口 · 多分组与指定服务器
+                        </option>
+                        <option value="members" disabled={hosts.length < 2}>
+                          手动选择成员
+                        </option>
+                      </select>
+                    </label>
+                    {mode !== 'direct' && !batch && (
+                      <label>
+                        入口端口
+                        <input
+                          type="number"
+                          name="port"
+                          min="30000"
+                          max="49999"
+                          placeholder="自动分配"
+                        />
+                      </label>
+                    )}
+                  </div>
+                  {grouped && (
+                    <>
+                      <label>
+                        选择前置组
+                        <select
+                          name="pool"
+                          required
+                          value={pool}
+                          onChange={(e) => pickPool(e.target.value)}
+                        >
+                          <option value="" disabled>
+                            请选择服务器分组
+                          </option>
+                          {pools.map((p) => {
+                            const source = p.strategy === 'fixed' ? p.members.slice(0, 1) : p.members
+                            const issue = !p.members.length
+                              ? '空分组'
+                              : p.members.length > 8
+                                ? '请手动选取'
+                                : source.some((m) => !suitable(m.machine))
+                                  ? '有成员离线'
+                                  : source.length >= hosts.length
+                                    ? '无独立落地'
+                                    : ''
+                            return (
+                              <option key={p.id} value={p.id} disabled={!!issue}>
+                                {p.name} · {source.length} 台 · {issue || modes[p.strategy]}
+                              </option>
+                            )
+                          })}
+                        </select>
+                      </label>
+                      <small>
+                        {group &&
+                          groupIDs
+                            .map((id) => hosts.find((h) => h.id === id)?.name || id)
+                            .join('、')}{' '}
+                      </small>
+                      <small>跟随分组。管理员同步成员或策略变更时，先验证新入口再切换。</small>
+                    </>
+                  )}
+                  {mixed && (
+                    <>
+                      <div className="memberChoices">
                         {pools.map((p) => {
-                          const source = p.strategy === 'fixed' ? p.members.slice(0, 1) : p.members
-                          const issue = !p.members.length
-                            ? '空分组'
-                            : p.members.length > 8
-                              ? '请手动选取'
-                              : source.some((m) => !suitable(m.machine))
-                                ? '有成员离线'
-                                : source.length >= hosts.length
-                                  ? '无独立落地'
-                                  : ''
+                          const ix = entryGroups.indexOf(p.id)
+                          const checked = ix >= 0
                           return (
-                            <option key={p.id} value={p.id} disabled={!!issue}>
-                              {p.name} · {source.length} 台 · {issue || modes[p.strategy]}
-                            </option>
+                            <label key={p.id} className="check">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={!checked && (badGroup(p, []) || entryGroups.length >= 8)}
+                                onChange={() =>
+                                  setEntryGroups(
+                                    checked
+                                      ? entryGroups.filter((id) => id !== p.id)
+                                      : [...entryGroups, p.id],
+                                  )
+                                }
+                              />
+                              <span>
+                                {checked && ix + 1 + '. '}
+                                {p.name} · {poolMembers(p).length} 台
+                              </span>
+                            </label>
                           )
                         })}
-                      </select>
-                    </label>
-                    <small>
-                      {group &&
-                        groupIDs.map((id) => hosts.find((h) => h.id === id)?.name || id).join('、')}{' '}
-                    </small>
-                    <small>跟随分组。管理员同步成员或策略变更时，先验证新入口再切换。</small>
-                  </>
-                )}
-                {mixed && (
-                  <>
-                    <div className="memberChoices">
-                      {pools.map((p) => {
-                        const ix = entryGroups.indexOf(p.id)
-                        const checked = ix >= 0
-                        return (
-                          <label key={p.id} className="check">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              disabled={!checked && (badGroup(p, []) || entryGroups.length >= 8)}
-                              onChange={() =>
-                                setEntryGroups(
-                                  checked
-                                    ? entryGroups.filter((id) => id !== p.id)
-                                    : [...entryGroups, p.id],
-                                )
-                              }
-                            />
-                            <span>
-                              {checked && ix + 1 + '. '}
-                              {p.name} · {poolMembers(p).length} 台
-                            </span>
-                          </label>
-                        )
-                      })}
-                    </div>
-                    <small>按勾选顺序跟随分组，固定首选组仅使用首台。下方可补充服务器或调整权重。</small>
-                    <small className={invalidFront ? 'dangerText' : ''}>
-                      合并后 {entries.length} / 8 台 ·{' '}
-                      {names(entries).join('、') || '请至少选择一个分组'}
-                    </small>
-                  </>
-                )}
-                {(entry === 'members' || mixed) && (
-                  <MemberPicker
-                    combined={mixed}
-                    hosts={hosts}
-                    pools={pools}
-                    value={manual}
-                    change={setManual}
-                    strategy={strategy}
-                    choose={setStrategy}
-                    limit={Math.min(8, Math.max(1, hosts.length - 1))}
-                    role="前置"
-                  />
-                )}
-                {entry === 'server' && (
-                  <label>
-                    前置服务器
-                    <select
-                      required
-                      name="front"
-                      value={front}
-                      onChange={(e) => pickFront(e.target.value)}
-                    >
-                      <option value="" disabled>
-                        请选择前置
-                      </option>
-                      {options()}
-                    </select>
-                  </label>
-                )}
-                {mode !== 'direct' && (
-                  <>
+                      </div>
+                      <small>
+                        按勾选顺序跟随分组，固定首选组仅使用首台。下方可补充服务器或调整权重。
+                      </small>
+                      <small className={invalidFront ? 'dangerText' : ''}>
+                        合并后 {entries.length} / 8 台 ·{' '}
+                        {names(entries).join('、') || '请至少选择一个分组'}
+                      </small>
+                    </>
+                  )}
+                  {(entry === 'members' || mixed) && (
+                    <MemberPicker
+                      combined={mixed}
+                      hosts={hosts}
+                      pools={pools}
+                      value={manual}
+                      change={setManual}
+                      strategy={strategy}
+                      choose={setStrategy}
+                      limit={Math.min(8, Math.max(1, hosts.length - 1))}
+                      role="前置"
+                    />
+                  )}
+                  {entry === 'server' && (
                     <label>
-                      入口下发
+                      前置服务器
                       <select
-                        name="delivery"
-                        value={delivery}
-                        onChange={(e) => setDelivery(e.target.value)}
+                        required
+                        name="front"
+                        value={front}
+                        onChange={(e) => pickFront(e.target.value)}
                       >
-                        <option value="">直接下发健康入口地址</option>
-                        <option value="hybrid">GTM 域名优先 · 入口地址备用</option>
-                        <option value="gtm">只下发 GTM 域名</option>
+                        <option value="" disabled>
+                          请选择前置
+                        </option>
+                        {options()}
                       </select>
                     </label>
-                    {delivery && (
-                      <>
-                        {(!!dns.data?.zone || managed) && (
-                          <label className="check">
-                            <input
-                              type="checkbox"
-                              checked={managed}
-                              onChange={(e) => setManaged(e.target.checked)}
-                            />
-                            使用平台托管解析
-                          </label>
-                        )}
-                        {managed ? (
-                          <small>
-                            {dns.data?.zone
-                              ? '自动生成 节点ID.' + dns.data.zone + '，入口需使用公网 IP。'
-                              : '需先启用平台 GTM 服务。'}
-                          </small>
-                        ) : (
-                          <label>
-                            GTM 域名
-                            <input
-                              name="gtm_domain"
-                              type="text"
-                              required
-                              maxLength={253}
-                              value={domain}
-                              onChange={(e) => setDomain(e.target.value)}
-                              placeholder="sg.example.com"
-                            />
-                          </label>
-                        )}
-                        <small>
-                          同一路径的入口使用相同的 UDP 端口。
-                          {!managed ? '请在 DNS 服务商处配置所选入口的解析与健康检查。' : ''}
-                        </small>
-                        <small>
-                          {delivery === 'gtm'
-                            ? '域名不可用时，客户端没有备用地址。'
-                            : '域名无法连接时，客户端尝试面板下发的健康入口。'}
-                        </small>
-                      </>
-                    )}
-                  </>
-                )}
-                {mode === 'direct' && <small>客户端直接连接落地服务器。</small>}
-                {hosts.length < 2 && <small>接入第二台服务器后可使用前置直转。</small>}
-              </section>
-              {mode !== 'direct' && (
-                <section>
-                  <h3>
-                    <Waypoints />
-                    中继
-                  </h3>
-                  {hops.map((hop, i) => {
-                    const occupied = [...entries, ...steps.filter((_, j) => j !== i).flat()]
-                    const invalid =
-                      !!hop.target &&
-                      (!steps[i]?.length ||
-                        steps[i].some((id) => !suitable(id) || occupied.includes(id)))
-                    return (
-                      <div className="chainRelay" key={i}>
-                        {hops.length > 1 && (
-                          <div className="chainRelayOrder">
-                            <strong>中继 {i + 1}</strong>
-                            <button
-                              type="button"
-                              aria-label={'上移中继 ' + (i + 1)}
-                              disabled={!i || !hop.target}
-                              onClick={() => moveHop(i, -1)}
-                            >
-                              <ArrowUp />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={'下移中继 ' + (i + 1)}
-                              disabled={!hops[i + 1]?.target}
-                              onClick={() => moveHop(i, 1)}
-                            >
-                              <ArrowDown />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={'移除中继 ' + (i + 1)}
-                              onClick={() => setHops(hops.filter((_, j) => i !== j))}
-                            >
-                              <Trash2 />
-                            </button>
-                          </div>
-                        )}
-                        <div className="routeFields">
-                          <label>
-                            中继服务器
-                            <select
-                              name={i ? 'relay_' + i : 'relay'}
-                              value={invalid ? 'missing' : hop.target}
-                              required={hops.length > 1}
-                              onChange={(e) => changeHop(i, 'target', e.target.value)}
-                            >
-                              <option value="" disabled={hops.length > 1}>
-                                {hops.length === 1 ? '无需中继 · 前置直转' : '请选择中继'}
-                              </option>
-                              {invalid && (
-                                <option disabled value="missing">
-                                  请重新选择中继
-                                </option>
-                              )}
-                              {hosts.length - occupied.length >= 2 && options(...occupied)}
-                              {!!pools.length && (
-                                <optgroup label="中继组">{groupOptions(occupied, 1)}</optgroup>
-                              )}
-                            </select>
-                          </label>
-                          {mode === 'tunnel' && !batch && (
-                            <label>
-                              {entries.length > 1 ? '中继起始端口' : '中继端口'}
+                  )}
+                  {mode !== 'direct' && (
+                    <>
+                      <label>
+                        入口下发
+                        <select
+                          name="delivery"
+                          value={delivery}
+                          onChange={(e) => setDelivery(e.target.value)}
+                        >
+                          <option value="">直接下发健康入口地址</option>
+                          <option value="hybrid">GTM 域名优先 · 入口地址备用</option>
+                          <option value="gtm">只下发 GTM 域名</option>
+                        </select>
+                      </label>
+                      {delivery && (
+                        <>
+                          {(!!dns.data?.zone || managed) && (
+                            <label className="check">
                               <input
-                                name={i ? 'relay_port_' + i : 'relay_port'}
-                                type="number"
-                                min="30000"
-                                max={49999 - Math.max(0, entries.length - 1)}
-                                placeholder="自动分配"
-                                value={hop.port}
-                                onChange={(e) => changeHop(i, 'port', e.target.value)}
+                                type="checkbox"
+                                checked={managed}
+                                onChange={(e) => setManaged(e.target.checked)}
+                              />
+                              使用平台托管解析
+                            </label>
+                          )}
+                          {managed ? (
+                            <small>
+                              {dns.data?.zone
+                                ? '自动生成 节点ID.' + dns.data.zone + '，入口需使用公网 IP。'
+                                : '需先启用平台 GTM 服务。'}
+                            </small>
+                          ) : (
+                            <label>
+                              GTM 域名
+                              <input
+                                name="gtm_domain"
+                                type="text"
+                                required
+                                maxLength={253}
+                                value={domain}
+                                onChange={(e) => setDomain(e.target.value)}
+                                placeholder="sg.example.com"
                               />
                             </label>
                           )}
-                        </div>
-                      </div>
-                    )
-                  })}
-                  {mode === 'tunnel' && (
-                    <>
-                      {hops.length < 4 && (
-                        <button
-                          className="chainAddHop"
-                          type="button"
-                          disabled={invalidRelay || hosts.length - upstream.length < 2}
-                          onClick={() => setHops([...hops, { target: '', port: '' }])}
-                        >
-                          <Plus />
-                          添加中继
-                        </button>
+                          <small>
+                            同一路径的入口使用相同的 UDP 端口。
+                            {!managed ? '请在 DNS 服务商处配置所选入口的解析与健康检查。' : ''}
+                          </small>
+                          <small>
+                            {delivery === 'gtm'
+                              ? '域名不可用时，客户端没有备用地址。'
+                              : '域名无法连接时，客户端尝试面板下发的健康入口。'}
+                          </small>
+                        </>
                       )}
-                      <small>
-                        最多 4 跳中继，按顺序逐跳进行双向 TLS 认证。
-                        {entries.length > 1 ? '手动指定时，每个入口依次占用一个中继端口。' : ''}
-                      </small>
                     </>
                   )}
                 </section>
               )}
-              <section>
+              {mode !== 'direct' && (
+                <section data-stage="tunnel">
+                  <details open={!!relay}>
+                    <summary>中继配置 · {relay ? hops.length + ' 跳' : '可选'}</summary>
+
+                    {hops.map((hop, i) => {
+                      const occupied = [...entries, ...steps.filter((_, j) => j !== i).flat()]
+                      const invalid =
+                        !!hop.target &&
+                        (!steps[i]?.length ||
+                          steps[i].some((id) => !suitable(id) || occupied.includes(id)))
+                      return (
+                        <div className="chainRelay" key={i}>
+                          {hops.length > 1 && (
+                            <div className="chainRelayOrder">
+                              <strong>中继 {i + 1}</strong>
+                              <button
+                                type="button"
+                                aria-label={'上移中继 ' + (i + 1)}
+                                disabled={!i || !hop.target}
+                                onClick={() => moveHop(i, -1)}
+                              >
+                                <ArrowUp />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={'下移中继 ' + (i + 1)}
+                                disabled={!hops[i + 1]?.target}
+                                onClick={() => moveHop(i, 1)}
+                              >
+                                <ArrowDown />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={'移除中继 ' + (i + 1)}
+                                onClick={() => setHops(hops.filter((_, j) => i !== j))}
+                              >
+                                <Trash2 />
+                              </button>
+                            </div>
+                          )}
+                          <div className="routeFields">
+                            <label>
+                              中继服务器
+                              <select
+                                name={i ? 'relay_' + i : 'relay'}
+                                value={invalid ? 'missing' : hop.target}
+                                required={hops.length > 1}
+                                onChange={(e) => changeHop(i, 'target', e.target.value)}
+                              >
+                                <option value="" disabled={hops.length > 1}>
+                                  {hops.length === 1 ? '无需中继 · 前置直转' : '请选择中继'}
+                                </option>
+                                {invalid && (
+                                  <option disabled value="missing">
+                                    请重新选择中继
+                                  </option>
+                                )}
+                                {hosts.length - occupied.length >= 2 && options(...occupied)}
+                                {!!pools.length && (
+                                  <optgroup label="中继组">{groupOptions(occupied, 1)}</optgroup>
+                                )}
+                              </select>
+                            </label>
+                            {mode === 'tunnel' && !batch && (
+                              <label>
+                                {entries.length > 1 ? '中继起始端口' : '中继端口'}
+                                <input
+                                  name={i ? 'relay_port_' + i : 'relay_port'}
+                                  type="number"
+                                  min="30000"
+                                  max={49999 - Math.max(0, entries.length - 1)}
+                                  placeholder="自动分配"
+                                  value={hop.port}
+                                  onChange={(e) => changeHop(i, 'port', e.target.value)}
+                                />
+                              </label>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                    {mode === 'tunnel' && (
+                      <>
+                        {hops.length < 4 && (
+                          <button
+                            className="chainAddHop"
+                            type="button"
+                            disabled={invalidRelay || hosts.length - upstream.length < 2}
+                            onClick={() => setHops([...hops, { target: '', port: '' }])}
+                          >
+                            <Plus />
+                            添加中继
+                          </button>
+                        )}
+                        <small>
+                          最多 4 跳中继，按顺序逐跳进行双向 TLS 认证。
+                          {entries.length > 1 ? '手动指定时，每个入口依次占用一个中继端口。' : ''}
+                        </small>
+                      </>
+                    )}
+                  </details>
+                </section>
+              )}
+              <section data-stage="exit">
                 <h3>
                   <Server />
                   落地
@@ -1980,12 +2125,15 @@ function RouteForm({
                             </select>
                           </label>
                         )}
-                        <small>
-                          {reuse === 'private'
-                            ? '独享一个落地端口，其他节点不会复用。'
-                            : '仅复用支持共享且出口路由一致的健康服务。每个节点独立授权、计费。'}
-                          {reuse === 'auto' && ' 没有兼容服务时自动分配新端口。'}
-                        </small>
+                        <details>
+                          <summary>服务复用说明</summary>
+                          <small>
+                            {reuse === 'private'
+                              ? '独享一个落地端口，其他节点不会复用。'
+                              : '仅复用支持共享且出口路由一致的健康服务。每个节点独立授权、计费。'}
+                            {reuse === 'auto' && ' 没有兼容服务时自动分配新端口。'}
+                          </small>
+                        </details>
                       </>
                     )}
                     {multi && (
@@ -1997,47 +2145,71 @@ function RouteForm({
                     )}
                   </>
                 )}
-                <small>自动部署 FCP/1，使用 QUIC（UDP）和 TLS 1.3。落地负责设备授权与流量计量。</small>
               </section>
-              <section>
+              <section data-stage="outlet">
                 <h3>
                   <LogOut />
                   出口
                 </h3>
-                <label>
-                  出口与分流
-                  <select
-                    name="policy"
-                    value={needsPolicy ? 'missing' : egress}
-                    onChange={(e) => chooseEgress(e.target.value)}
-                  >
-                    {needsPolicy && (
-                      <option value="missing" disabled>
-                        原出口或路由不可用，请重新选择
+                <div className="modeBar">
+                  {['落地直出', '独立出口', '路由分流'].map((x) => (
+                    <button
+                      type="button"
+                      key={x}
+                      disabled={x === '路由分流' && !policies.length}
+                      aria-pressed={destination === x}
+                      onClick={() => {
+                        if (x !== destination) {
+                          setDestination(x)
+                          chooseEgress('')
+                        }
+                      }}
+                    >
+                      {x}
+                    </button>
+                  ))}
+                </div>
+                {destination !== '落地直出' && (
+                  <label>
+                    出口与分流
+                    <select
+                      name="policy"
+                      required
+                      value={needsPolicy ? 'missing' : egress}
+                      onChange={(e) => chooseEgress(e.target.value)}
+                    >
+                      {needsPolicy && (
+                        <option value="missing" disabled>
+                          原出口或路由不可用，请重新选择
+                        </option>
+                      )}
+                      <option value="" disabled>
+                        请选择{destination}
                       </option>
-                    )}
-                    <option value="">落地直出</option>
-                    {!!remaining.length && (
-                      <optgroup label="指定独立出口">
-                        {remaining.map((m) => (
-                          <option key={m.id} value={'outlet:' + m.id}>
-                            {m.name} · {m.address}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {!!pools.length && <optgroup label="出口组">{groupOptions(occupied, 0)}</optgroup>}
-                    {!!policies.length && (
-                      <optgroup label="按路由分流">
-                        {policies.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name} · 第 {p.version} 版
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                  </select>
-                </label>
+                      {destination === '独立出口' && !!remaining.length && (
+                        <optgroup label="指定独立出口">
+                          {remaining.map((m) => (
+                            <option key={m.id} value={'outlet:' + m.id}>
+                              {m.name} · {m.address}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {destination === '独立出口' && !!pools.length && (
+                        <optgroup label="出口组">{groupOptions(occupied, 0)}</optgroup>
+                      )}
+                      {destination === '路由分流' && !!policies.length && (
+                        <optgroup label="按路由分流">
+                          {policies.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} · 第 {p.version} 版
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  </label>
+                )}
                 <small>
                   {outlet || outletPool
                     ? '所有目标通过所选服务器访问，出口故障时不会回落到直出。'
@@ -2047,14 +2219,17 @@ function RouteForm({
                 </small>
               </section>
             </div>
-            <h3 className="routeStepTitle">部署说明</h3>
-            <small>
-              {batch
-                ? '本批次自动分配独立端口，最多 25 条线路。'
-                : '端口可留空自动分配，手动设置范围为 30000–49999。'}
-              {(useRelayGroup || outletPool || multi) &&
-                '手动端口用于主用路径，备用路径自动分配独立端口。主备组合最多 8 条。'}
-            </small>
+            <details>
+              <summary>端口与部署说明</summary>
+              <small>自动部署 FCP/1，使用 QUIC（UDP）和 TLS 1.3。落地负责设备授权与流量计量。</small>
+              <small>
+                {batch
+                  ? '本批次自动分配独立端口，最多 25 条线路。'
+                  : '端口可留空自动分配，手动设置范围为 30000–49999。'}
+                {(useRelayGroup || outletPool || multi) &&
+                  '手动端口用于主用路径，备用路径自动分配独立端口。主备组合最多 8 条。'}
+              </small>
+            </details>
             {copy ? (
               <small>
                 复制路径、倍率和权限组，使用最新的服务器分组与路由。落地按所选方式复用或新建，原节点保持不变。

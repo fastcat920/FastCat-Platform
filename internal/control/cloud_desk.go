@@ -40,7 +40,10 @@ func (s *Server) cloudDesk(q *request) (any, error) {
 		}
 		in = data
 	}
-	result, err := clouddesk.Execute(ctx, s.DB, s.Key.Seed(), q.staff.ID, action, in)
+	result, err := s.executeDeskChange(ctx, q, action, in, func() (json.RawMessage, error) {
+		return clouddesk.Execute(ctx, s.DB, s.Key.Seed(), q.staff.ID, action, in)
+	})
+	q.task = deskTask(action, in, result, err)
 	if action == "notify.source.access" && err == nil {
 		path, e := clouddesk.HookPath(s.Key.Seed(), in, result)
 		if e != nil {

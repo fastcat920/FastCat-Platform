@@ -18,10 +18,7 @@ type networkSnapshot struct {
 }
 
 func displaySnapshot(n api.Network, base string) networkSnapshot {
-	view := api.Network{Unavailable: n.Unavailable, Version: n.Version, Groups: n.Groups, Lines: make([]api.Line, len(n.Lines))}
-	for i, l := range n.Lines {
-		view.Lines[i] = api.Line{ID: l.ID, Name: l.Name}
-	}
+	view := n.Redacted()
 	return networkSnapshot{base: base, trust: api.Hash(n.Trust), at: time.Now(), view: view}
 }
 
@@ -71,7 +68,7 @@ func (c *Connection) observeNetworkLocked(n api.Network) {
 		return
 	}
 	next := displaySnapshot(n, c.API.Base)
-	keep := len(c.links) > 0 && c.snapshot.trust == next.trust && eligible(Members(n, c.Group), c.links[0].Line)
+	keep := len(c.links) > 0 && c.snapshot.trust == next.trust && eligible(choiceMembers(n, c.Line, c.Group), c.links[0].Line)
 	c.snapshot = next
 	if keep && !c.refreshing {
 		return
@@ -88,7 +85,7 @@ func (c *Connection) observeNetworkLocked(n api.Network) {
 			c.rejectLocked(denied)
 			return
 		}
-		if c.Group != "" && len(c.links) > 0 && !slices.ContainsFunc(Members(n, c.Group), func(l api.Line) bool { return l.ID == c.links[0].Line.ID }) {
+		if len(c.links) > 0 && !slices.ContainsFunc(choiceMembers(n, c.Line, c.Group), func(l api.Line) bool { return l.ID == c.links[0].Line.ID }) {
 			// A service removed from the chosen group must not continue receiving
 			// traffic on a previous open stream.
 			c.dropLinks()
@@ -108,7 +105,7 @@ func (c *Connection) observeNetworkLocked(n api.Network) {
 // failed address last in case it was a transient failure. Never escape a
 // manual selection or a selected group.
 func candidates(n api.Network, line, group string, failed api.Line) []api.Line {
-	lines := slices.Clone(Members(n, group))
+	lines := slices.Clone(choiceMembers(n, line, group))
 	if line != "" {
 		lines = slices.DeleteFunc(lines, func(l api.Line) bool { return l.ID != line })
 	}
@@ -171,7 +168,7 @@ func permanent(err error) bool {
 	var e api.Error
 	if errors.As(err, &e) {
 		switch e.Code {
-		case "unauthorized", "no_access", "config_expired", "invalid_trust", "group_unreachable", "group_empty", "no_plan", "expired", "quota_exhausted", "no_authorized_line":
+		case "unauthorized", "no_access", "config_expired", "invalid_trust", "group_unreachable", "group_empty", "manual_only", "no_plan", "expired", "quota_exhausted", "no_authorized_line":
 			return true
 		}
 	}

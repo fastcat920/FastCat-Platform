@@ -1,22 +1,14 @@
+import { EditorBar } from './ui'
+import { CopyValue } from './detail'
+import { ClientFeatures } from './client-features'
+import { timestamp } from './operators'
 import { useState, type ReactNode } from 'react'
 import { Settings2 } from 'lucide-react'
 import { AdminTable } from './admin-table'
 import { FieldFilter, encodeConditions, yesNo, type Fields, type Condition } from './field-filter'
 import { BonusFields, readBonus, bonusText, orderTypes } from './marketing'
-import {
-  at,
-  Card,
-  Empty,
-  Line,
-  Modal,
-  money,
-  cents,
-  field,
-  useTask,
-  useLoad,
-  useApp,
-  useQuery,
-} from './ui'
+import { Card, Empty, Line, Modal, money, cents, field, useTask, useLoad, useApp, useQuery } from './ui'
+import { usePageState } from './page-state'
 import { useSpace } from './workspace'
 import type {
   ReferralPolicy,
@@ -72,22 +64,19 @@ const modeText = (all: boolean, kinds?: string[]) =>
 export function ReferralCenter({ email = '' }: { email?: string }) {
   const { data: summary, message } = useLoad<ReferralOverview>('/v1/admin/referral-overview')
   const policy = useLoad<ReferralPolicy>('/v1/admin/referral-policy')
-  const [target, pick] = useState<{ view: View; email: string }>({ view: 'promoters', email })
+  const { target: jump, can, visit } = useSpace()
+  const [target, pick] = usePageState<{ view: View; email: string; order?: string }>('referralTarget', {
+    view: jump.orderNo ? 'referral-rewards' : 'promoters',
+    email,
+    order: jump.orderNo,
+  })
   const [settings, show] = useState<ReferralPolicy>()
   const [dialog, edit] = useState<Dialog>()
   const [reward, inspect] = useState<RewardRecord>()
-  const { can, visit } = useSpace()
   const view = target.view
   const go = (view: View, email = '') => pick({ view, email })
   const columns: [string, (x: Promoter) => ReactNode][] = [
-    [
-      '推广员',
-      (x) => (
-        <button className="marketLink" onClick={() => edit({ kind: 'rate', member: x })}>
-          {x.email}
-        </button>
-      ),
-    ],
+    ['推广员', (x) => <strong>{x.email}</strong>],
     ['邀请码', (x) => (x.disabled ? <span className="muted">已停用</span> : x.code)],
     [
       '返佣比例',
@@ -142,16 +131,21 @@ export function ReferralCenter({ email = '' }: { email?: string }) {
       ),
     ],
   ]
-  const initial: Condition[] = target.email ? [{ field: 'email', op: '=', value: target.email }] : []
+  const initial: Condition[] = target.order
+    ? [{ field: 'order', op: '=', value: target.order }]
+    : target.email
+      ? [{ field: 'email', op: '=', value: target.email }]
+      : []
   const tools = (
     <>
       <div className="networkTabs" aria-label="邀请记录分类">
         {(Object.keys(tabs) as View[]).map((v) => (
-          <button key={v} aria-pressed={v === view} onClick={() => go(v)}>
+          <button key={v} aria-pressed={v === view} onClick={() => go(v, target.email)}>
             {tabs[v]}
           </button>
         ))}
       </div>
+      <ClientFeatures marketing />
       {policy.data && (
         <button className="primary" onClick={() => show(policy.data)}>
           <Settings2 size={16} />
@@ -197,7 +191,7 @@ export function ReferralCenter({ email = '' }: { email?: string }) {
     </>
   )
   const props = { view, initial, tools, overview }
-  const key = view + ':' + target.email
+  const key = view + ':' + target.email + ':' + (target.order || '')
   return (
     <>
       {view === 'promoters' ? (
@@ -216,7 +210,7 @@ export function ReferralCenter({ email = '' }: { email?: string }) {
               ),
             ],
             ['被邀请人', (x) => x.invited || '已注销'],
-            ['邀请时间', (x) => (x.created ? at(x.created) : '历史记录')],
+            ['邀请时间', (x) => (x.created ? timestamp(x.created) : '历史记录')],
             ['状态', (x) => (x.valid ? '有效邀请' : '未有效付费')],
             ['已结算', (x) => money(x.earned)],
           ]}
@@ -261,7 +255,7 @@ export function ReferralCenter({ email = '' }: { email?: string }) {
               (x) =>
                 x.state === 'cancelled' && !x.settled
                   ? '—'
-                  : (x.settled ? '' : '预计 ') + at(x.settled || x.due),
+                  : (x.settled ? '' : '预计 ') + timestamp(x.settled || x.due),
             ],
           ]}
           rowKey={(v) => v.order}
@@ -272,12 +266,18 @@ export function ReferralCenter({ email = '' }: { email?: string }) {
       {reward && (
         <Modal title="奖励明细" drawer close={() => inspect(undefined)}>
           <div className="stack">
-            <Line label="订单号">{reward.order}</Line>
+            <Line label="订单号">
+              <CopyValue label="订单号" value={reward.order} />
+            </Line>
             <Line label="邀请人">{reward.email}</Line>
             <Line label="被邀请人">{reward.invited || '已注销'}</Line>
-            <Line label="成交时间">{at(reward.created)}</Line>
+            <Line label="成交时间">{timestamp(reward.created)}</Line>
             <Line label="计佣基数 / 返佣比例">
               {money(reward.base)} / {reward.bp / 100}%
+            </Line>
+            <Line label="成交规则">
+              按下单记录计算，结算等待 {Math.max(0, Math.round((reward.due - reward.created) / 86400))}{' '}
+              天
             </Line>
             <Line label="原始奖励">{money(reward.original)}</Line>
             <Line label="退款扣减">{money(reward.original - reward.net)}</Line>
@@ -285,8 +285,14 @@ export function ReferralCenter({ email = '' }: { email?: string }) {
               {money(reward.net)} · {status[reward.state as keyof typeof status]}
             </Line>
             {bonusText(reward.bonus) && <Line label="原定加赠">{bonusText(reward.bonus)}</Line>}
+            <small>佣金入账后合并结算。提现记录仅按邀请人查询，无法逐笔对应奖励。</small>
+            {can('withdrawals') && (
+              <button onClick={() => visit('withdrawals', { email: reward.email })}>
+                邀请人提现记录
+              </button>
+            )}
             {can('orders') && (
-              <button onClick={() => visit('orders', { id: reward.order })}>查看订单</button>
+              <button onClick={() => visit('orders', { orderNo: reward.order })}>查看订单</button>
             )}
           </div>
         </Modal>
@@ -310,8 +316,9 @@ function RemoteTable<T>({
   columns: [string, (x: T) => ReactNode][]
   rowKey: (v: T, i: number) => string
 }) {
-  const [conditions, change] = useState(initial),
-    [offset, move] = useState(0)
+  const context = view + JSON.stringify(initial)
+  const [conditions, change] = usePageState(context + 'filters', initial),
+    [offset, move] = usePageState(context + 'offset', 0)
   const fields = filters[view]
   const { data, message } = useQuery<T[]>('/v1/admin/' + view, {
     conditions: encodeConditions(fields, conditions),
@@ -322,13 +329,17 @@ function RemoteTable<T>({
     <Card title="邀请返佣" extra={<div className="actions marketTools">{tools}</div>}>
       <FieldFilter
         fields={fields}
-        initial={initial}
+        initial={conditions}
         apply={(next) => {
           change(next)
           move(0)
         }}
       />
+      <small>全站概览</small>
       {overview}
+      <strong>
+        {tabs[view]} · {conditions.length ? '当前筛选' : '全站'}
+      </strong>
       {message}
       {rows.length ? (
         <AdminTable
@@ -584,9 +595,11 @@ function PolicyEditor({ value: v, close }: { value: ReferralPolicy; close: () =>
           </label>
           <small>修改不会重算已有订单。退款先冲减相关奖励，可用佣金不足的部分从后续佣金抵扣。</small>
         </fieldset>
-        <button disabled={busy} className="primary">
-          保存返佣规则
-        </button>
+        <EditorBar busy={busy}>
+          <button disabled={busy} className="primary">
+            保存返佣规则
+          </button>
+        </EditorBar>
       </form>
     </Modal>
   )

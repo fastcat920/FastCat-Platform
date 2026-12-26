@@ -3,9 +3,8 @@ import { ArrowRight, ArrowUpRight, Check, ChevronDown, Download, Menu, X } from 
 import type { PublicPlan, Article } from './contracts'
 import { Visitor } from './chat'
 import { OfferPrice } from './commerce'
-import { Downloads } from './downloads'
+import { DownloadList, useDownloads, detect, platforms } from './downloads'
 import { RichText } from './site'
-import type { SitePage } from './site'
 import { Brand, bytes, Empty, Modal, useApp, useLoad } from './ui'
 import './website.css'
 import { usePublicBulletins } from './bulletins'
@@ -24,7 +23,7 @@ const common = [
   ],
   [
     '如何选择一条线路？',
-    '安装客户端并登录账号，打开首页的线路选择。可以自动优选、在一个分组内优选，或选择一条固定线路。',
+    '安装客户端并登录账号，打开首页的「选择线路」。可使用自动选择、分组优选，也可以指定线路。',
   ],
   ['可以在哪里查看套餐使用量？', '打开客户端首页或登录会员中心，查看本期流量、重置日期和套餐到期日。'],
 ]
@@ -105,18 +104,45 @@ function Landscape() {
   )
 }
 
-export function Website({ signedIn }: { signedIn: boolean }) {
+function SharedGuide({ id }: { id: string }) {
+  const valid = /^[\w-]{1,64}$/.test(id)
+  const { data, message } = useLoad<Article>(valid ? '/v1/public/guides/' + id : null)
+  return (
+    <Modal
+      title={data?.title || '使用指南'}
+      close={() => {
+        location.hash = '/site'
+      }}
+    >
+      {data ? (
+        <RichText body={data.body} />
+      ) : valid ? (
+        message || <Empty>正在读取指南…</Empty>
+      ) : (
+        <Empty>文档地址无效</Empty>
+      )}
+    </Modal>
+  )
+}
+export function Website({ signedIn, guide = '' }: { signedIn: boolean; guide?: string }) {
   const { features } = useApp()
-  const { data: pages, message } = useLoad<SitePage[]>('/v1/public/site')
   const shop = useLoad<PublicPlan[]>('/v1/public/store')
   const bulletins = usePublicBulletins(signedIn)
   const articles = useLoad<Article[]>('/v1/public/articles/web')
+  const releases = useDownloads()
+  const system = platforms.find((p) => p.id === detect())
+  const packages =
+    releases.data
+      ?.filter(
+        (r) => r.platform === system?.id || (system?.id === 'macos' && r.platform === 'macos-store'),
+      )
+      .flatMap((r) => r.artifacts) ?? []
+  const direct =
+    packages.length === 1 &&
+    ['universal', 'appstore'].some((k) => packages[0].arch === k || packages[0].format === k)
+      ? packages[0]
+      : null
   const [menu, open] = useState(false)
-  const [document, show] = useState<SitePage>()
-  const page = (name: string) =>
-    pages?.find((p) => p.page === name && p.locale === 'zh') ?? pages?.find((p) => p.page === name)
-  const intro = page('intro'),
-    faq = page('faq')
   const prefix =
     features.entry?.member && features.entry.member !== location.origin
       ? features.entry.member + '/'
@@ -148,7 +174,7 @@ export function Website({ signedIn }: { signedIn: boolean }) {
           ))}
         </div>
         <div className="site-tools">
-          {signedIn ? <a href="#/member?tab=help">在线客服</a> : <Visitor locked={false} />}
+          {signedIn ? <a href={prefix + '#/member?tab=help'}>在线客服</a> : <Visitor locked={false} />}
           <a className="site-login" href={member}>
             {signedIn ? '会员中心' : '登录'}
             <ArrowUpRight />
@@ -171,13 +197,23 @@ export function Website({ signedIn }: { signedIn: boolean }) {
             <h1>
               一个账号，
               <br />
-              连接你的<span>每台设备</span>
+              连接你的每台设备
             </h1>
-            <p>手机、电脑和 Apple TV 共享套餐。随时查看流量、管理设备，在六个平台上轻松切换线路。</p>
+            <p>手机、电脑和 Apple TV 共享套餐。选择一条线路，轻点即可连接。</p>
             <div className="site-cta">
-              <button className="primary" onClick={() => go('downloads')}>
-                <Download />
-                下载客户端
+              {direct ? (
+                <a className="fastDownload" target="_blank" rel="noopener noreferrer" href={direct.url}>
+                  <Download />
+                  {direct.format === 'appstore' ? '前往 App Store' : '下载 ' + system?.label + ' 版'}
+                </a>
+              ) : (
+                <button className="primary" onClick={() => go('downloads')}>
+                  <Download />
+                  {system ? '下载 ' + system.label + ' 版' : '选择下载平台'}
+                </button>
+              )}
+              <button className="platformLink" onClick={() => go('downloads')}>
+                其他平台
               </button>
               <a href={start}>
                 {signedIn ? '进入会员中心' : features.signup ? '注册账号' : '登录账号'}
@@ -185,15 +221,18 @@ export function Website({ signedIn }: { signedIn: boolean }) {
               </a>
             </div>
           </div>
-          <Landscape />
+          <div className="productScene">
+            <Landscape />
+            <div className="productSample" aria-label="客户端连接示例">
+              <span>FastCat</span>
+              <strong>
+                <Check />
+                已连接
+              </strong>
+              <span>新加坡 02　42 ms</span>
+            </div>
+          </div>
         </section>
-        {message}
-        {intro && (
-          <section className="site-section">
-            <h2>{intro.title}</h2>
-            <RichText body={intro.body} />
-          </section>
-        )}
         <section className="site-section" tabIndex={-1} id="website-plans">
           <h2>选择套餐</h2>
           <p>比较每月流量和设备上限，登录后查看你的优惠价。</p>
@@ -234,7 +273,7 @@ export function Website({ signedIn }: { signedIn: boolean }) {
         <section className="site-section" tabIndex={-1} id="website-downloads">
           <h2>下载与安装</h2>
           <p>选择设备平台，查看公开版本和安装步骤。</p>
-          <Downloads />
+          <DownloadList result={releases} />
         </section>
         {bulletins.archive}
         <section className="site-section site-help" tabIndex={-1} id="website-guides">
@@ -242,7 +281,7 @@ export function Website({ signedIn }: { signedIn: boolean }) {
             <h2>帮助中心</h2>
             <p>需要进一步帮助？</p>
             {signedIn ? (
-              <a href="#/member?tab=help">
+              <a href={prefix + '#/member?tab=help'}>
                 在线客服 <ArrowUpRight />
               </a>
             ) : (
@@ -250,25 +289,15 @@ export function Website({ signedIn }: { signedIn: boolean }) {
             )}
           </div>
           <div>
-            {faq && (
-              <details>
+            {common.map(([title, text]) => (
+              <details key={title}>
                 <summary>
-                  {faq.title}
+                  {title}
                   <ChevronDown />
                 </summary>
-                <RichText body={faq.body} />
+                <p>{text}</p>
               </details>
-            )}
-            {!faq &&
-              common.map(([title, text]) => (
-                <details key={title}>
-                  <summary>
-                    {title}
-                    <ChevronDown />
-                  </summary>
-                  <p>{text}</p>
-                </details>
-              ))}
+            ))}
             {articles.message}
             {articles.data
               ?.filter((a) => a.kind === 'guide')
@@ -287,23 +316,19 @@ export function Website({ signedIn }: { signedIn: boolean }) {
       <footer className="site-footer">
         <Brand />
         <div>
-          {['terms', 'privacy', 'contact'].map((id) => {
-            const v = page(id)
+          {(['privacy', 'terms'] as const).map((key) => {
+            const url = features.client_features?.links?.[key]
+            if (!url?.startsWith('https://') || !URL.canParse(url)) return null
             return (
-              v && (
-                <button key={id} onClick={() => show(v)}>
-                  {v.title}
-                </button>
-              )
+              <a key={key} href={url} target="_blank" rel="noopener noreferrer">
+                {key === 'privacy' ? '隐私政策' : '用户协议'}
+              </a>
             )
           })}
+          <button onClick={() => go('guides')}>帮助中心与在线客服</button>
         </div>
       </footer>
-      {document && (
-        <Modal title={document.title} close={() => show(undefined)}>
-          <RichText body={document.body} />
-        </Modal>
-      )}
+      {guide && <SharedGuide key={guide} id={guide} />}
     </div>
   )
 }

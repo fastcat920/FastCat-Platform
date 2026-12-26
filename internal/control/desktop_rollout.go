@@ -14,7 +14,7 @@ import (
 )
 
 func init() {
-	noticeCatalog["desktop.alert"] = noticeSpec{"桌面版本发布异常", "admin", "versions", noticeText{"桌面版本发布异常", "{platform} {version} · {reason}。请检查版本发布记录。"}, noticeText{"Desktop release alert", "{platform} {version} · {reason}. Check release history."}, []string{"platform", "version", "reason"}}
+	noticeCatalog["desktop.alert"] = noticeSpec{"客户端版本发布异常", "admin", "versions", noticeText{"客户端版本发布异常", "{platform} {version} · {reason}。请检查版本发布记录。"}, noticeText{"Client release alert", "{platform} {version} · {reason}. Check release history."}, []string{"platform", "version", "reason"}}
 }
 
 // Only authenticated, distinct device outcomes in the current rollout step
@@ -43,20 +43,46 @@ func (h releaseHealth) decision(p remote.DesktopPolicy, ratio int, age int64) (i
 	if !p.AutoRollout || !p.AutoInstall || h.Installed < int64(p.MinSamples) || h.Installed*100 < h.Attempts*int64(100-p.FailurePercent) {
 		return ratio, ""
 	}
+	return nextRatio(ratio, age), ""
+}
+
+// Only a subsequent launch reporting the matching APK build and version
+// counts as adoption. Neither a completed transfer nor silence is an install.
+func (h releaseHealth) apkDecision(p remote.PromptPolicy, ratio int, age int64) (int, string) {
+	if !p.AutoPause || ratio == 0 || p.MinSamples < 10 || h.Downloads < int64(p.MinSamples) {
+		return ratio, ""
+	}
+	if h.DownloadFailed*100 >= h.Downloads*15 {
+		return 0, "下载失败率达到 15%"
+	}
+	if !p.AutoRollout || h.Installed < int64(p.MinSamples) || h.Installed*100 < h.Downloads*95 {
+		return ratio, ""
+	}
+	return nextRatio(ratio, age), ""
+}
+
+func nextRatio(ratio int, age int64) int {
 	for _, step := range []struct {
 		bps   int
 		hours int64
 	}{{500, 2}, {2000, 2}, {5000, 4}, {10000, 12}} {
 		if ratio < step.bps {
 			if age >= step.hours*3600 {
-				return step.bps, ""
+				return step.bps
 			}
 			break
 		}
 	}
-	return ratio, ""
+	return ratio
 }
 func readReleaseHealth(ctx context.Context, tx rowsReader, r remote.Release, from int64) (h releaseHealth, err error) {
+	if r.Platform == "android" {
+		err = tx.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE download_failed),
+ count(*) FILTER (WHERE verified AND upgraded)
+ FROM desktop_update_devices JOIN release_funnel USING(deployment,platform,build,device)
+ WHERE deployment=$1 AND platform=$2 AND build=$3 AND started>=$4`, remote.PanelDeployment, r.Platform, r.Build, from).Scan(&h.Downloads, &h.DownloadFailed, &h.Installed)
+		return
+	}
 	err = tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE started>=$4),count(*) FILTER(WHERE started>=$4 AND download_failed),
  count(*) FILTER(WHERE attempted>=$4),count(*) FILTER(WHERE attempted>=$4 AND installed),
  count(*) FILTER(WHERE attempted>=$4 AND install_failed),count(*) FILTER(WHERE attempted>=$4 AND reverted),
@@ -66,7 +92,7 @@ func readReleaseHealth(ctx context.Context, tx rowsReader, r remote.Release, fro
 	return
 }
 func releaseAlert(ctx context.Context, tx pgx.Tx, r remote.Release, ref, reason string, now int64) error {
-	_, err := tx.Exec(ctx, `INSERT INTO notification_events(kind,ref,target,fields,created,due) VALUES ('desktop.alert',$1,'',$2,$3,$3) ON CONFLICT DO NOTHING`, ref, map[string]string{"platform": r.Platform, "version": r.Version, "reason": reason}, now)
+	_, err := tx.Exec(ctx, `INSERT INTO notification_events(kind,ref,target,fields,created,due) VALUES ('desktop.alert',$1,'',$2,$3,$3) ON CONFLICT DO NOTHING`, ref, map[string]string{"platform": r.Platform, "version": r.Version, "reason": reason, "resource": fmt.Sprintf("%s/%d", r.Platform, r.Build)}, now)
 	return err
 }
 func writeRelease(ctx context.Context, tx pgx.Tx, c *remote.Catalog, r remote.Release, action, actor string, now int64) error {
@@ -92,7 +118,7 @@ func writeRelease(ctx context.Context, tx pgx.Tx, c *remote.Catalog, r remote.Re
 // Remeasure only at a release boundary, never on every scheduler tick. Copy
 // mutable fields so the catalog isn't changed by measuring a different file.
 func (s *Server) releaseMatches(ctx context.Context, r remote.Release) bool {
-	if r.Desktop == nil || (remote.Catalog{Revision: 1, Managed: []string{r.Platform}, Releases: []remote.Release{r}}).Validate() != nil {
+	if (remote.Catalog{Revision: 1, Managed: []string{r.Platform}, Releases: []remote.Release{r}}).Validate() != nil {
 		return false
 	}
 	checked := r
@@ -117,17 +143,24 @@ func phaseDecision(ctx context.Context, db rowsReader, r remote.Release, now int
 	if err != nil {
 		return 0, 0, "", err
 	}
-	next, reason := h.decision(*r.Desktop, r.Rollout, now-since)
+	var next int
+	var reason string
+	if r.Desktop != nil {
+		next, reason = h.decision(*r.Desktop, r.Rollout, now-since)
+	} else {
+		next, reason = h.apkDecision(*r.Prompt, r.Rollout, now-since)
+	}
 	return revision, next, reason, nil
 }
 
-func (s *Server) reviewDesktopHealth(ctx context.Context, now int64) error {
+func (s *Server) reviewReleaseHealth(ctx context.Context, now int64) error {
 	c, err := panelCatalog(ctx, s.DB)
 	if err != nil {
 		return err
 	}
 	for _, r := range c.Releases {
-		if r.Desktop == nil || r.Rollout == 0 || !r.Desktop.AutoPause {
+		monitored := r.Desktop != nil && r.Desktop.AutoPause || r.Platform == "android" && r.Prompt != nil && r.Prompt.AutoPause
+		if r.Rollout == 0 || !monitored {
 			continue
 		}
 		revision, proposed, _, e := phaseDecision(ctx, s.DB, r, now)
@@ -182,7 +215,7 @@ func (s *Server) reviewDesktopHealth(ctx context.Context, now int64) error {
 // The scheduled draft is kept outside the public catalog until the due date.
 // Verify immutable files again without holding database locks, then recheck
 // the lease, cancellation, publisher permission and platform revision.
-func (s *Server) publishDueDesktop(ctx context.Context, now int64) error {
+func (s *Server) publishDueRelease(ctx context.Context, now int64) error {
 	var id int64
 	var r remote.Release
 	var actor string
@@ -245,10 +278,10 @@ func (s *Server) publishDueDesktop(ctx context.Context, now int64) error {
 }
 
 func (s *Server) ReconcileReleases(ctx context.Context, now int64) error {
-	if err := s.reviewDesktopHealth(ctx, now); err != nil {
+	if err := s.reviewReleaseHealth(ctx, now); err != nil {
 		return err
 	}
-	return s.publishDueDesktop(ctx, now)
+	return s.publishDueRelease(ctx, now)
 }
 func (s *Server) RunReleaseControl(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)

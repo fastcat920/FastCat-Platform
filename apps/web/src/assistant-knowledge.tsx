@@ -116,7 +116,11 @@ export function KnowledgeBase() {
                   <button className="itemName" onClick={() => choose({ item: d, read: true })}>
                     {d.name}
                   </button>
-                  {d.source && <small className="aiSubline">{d.source}</small>}
+                  <small className="aiSubline">
+                    修订 {d.revision}
+                    {d.source && ' · ' + d.source}
+                  </small>
+                  {d.imported > 0 && <small>上次导入 {timestamp(d.imported)}</small>}
                 </>
               ),
             ],
@@ -130,7 +134,18 @@ export function KnowledgeBase() {
                   <span className="pill warn">知识库停用</span>
                 ),
             ],
-            ['分块', (d) => d.chunks],
+            [
+              '分块',
+              (d) =>
+                byID(d.collection)?.mode === 'bm25' ? (
+                  d.chunks
+                ) : (
+                  <>
+                    {d.chunks}
+                    <small>{d.enabled ? '索引 ' + d.indexed + ' / ' + d.chunks : '未启用'}</small>
+                  </>
+                ),
+            ],
             ['更新时间', (d) => timestamp(d.updated)],
             [
               '操作',
@@ -159,7 +174,7 @@ export function KnowledgeBase() {
           <p>
             {manager
               ? collections.length
-                ? '添加文字、导入文件或批量导入问答，保存后即可检索。'
+                ? '添加文字、导入文件或批量导入问答，审核并启用后可检索。'
                 : '按业务创建知识库，再添加客服可以查阅的文档和问答。'
               : '管理员启用的共享知识会显示在这里。'}
           </p>
@@ -187,7 +202,7 @@ export function KnowledgeBase() {
                 </div>
                 {c.description && <small>{c.description}</small>}
                 <small>
-                  {modes[c.mode]}
+                  {modes[c.mode]} · {c.auto_reply ? '允许 AI 自动接待引用' : '仅内部使用'}
                   {c.mode !== 'bm25' && (
                     <>
                       {' '}
@@ -326,6 +341,7 @@ function CollectionForm({ item, close }: Closing & { item?: KnowledgeCollection 
             mode,
             embedding: mode === 'bm25' ? '' : field(f, 'embedding'),
             enabled: f.has('enabled'),
+            auto_reply: f.has('auto_reply'),
           },
           '知识库已保存',
         )
@@ -389,6 +405,11 @@ function CollectionForm({ item, close }: Closing & { item?: KnowledgeCollection 
         启用知识库
       </label>
       <small>停用后，坐席和智能体都无法检索该库的内容。</small>
+      <label className="check">
+        <input type="checkbox" name="auto_reply" defaultChecked={item?.auto_reply ?? false} />
+        允许 AI 自动接待引用（内容将对用户公开）
+      </label>
+      <small>开启前请确认知识库中没有内部操作说明、密钥或用户隐私信息。</small>
     </FormPanel>
   )
 }
@@ -420,14 +441,16 @@ function ReadKnowledge({
   const { notify } = useApp()
   if (!data || read)
     return (
-      <Modal title="查看知识" close={close}>
+      <Modal detail="large" title="查看知识" close={close}>
         {message}
         {data && (
           <div className="stack">
-            <strong>{data.name}</strong>
-            <small>
-              {lists.find((c) => c.id === data.collection)?.name} · {timestamp(data.updated)}
-            </small>
+            <div className="drawerLead">
+              <strong>{data.name}</strong>
+              <small>
+                {lists.find((c) => c.id === data.collection)?.name} · {timestamp(data.updated)}
+              </small>
+            </div>
             <article className="aiPlain aiBody">{data.body}</article>
             <button
               type="button"
@@ -468,7 +491,10 @@ function DocumentForm({
       ? Array.from((d.body || '').matchAll(/^## 文件 · (.+)$/gm), (m) => m[1]).join('\n') || 'README.md'
       : 'README.md',
   )
-  const [enabled, enable] = useState(d?.enabled ?? true)
+  const [enabled, enable] = useState(d?.enabled ?? false)
+  const [imported, recordImport] = useState(false)
+  const prior = d?.body || ''
+  const changed = !!d && (prior !== body || d.source !== source)
   const [method, pick] = useState<'text' | 'file' | 'web' | 'github'>('text')
   const [error, fail] = useState('')
   return (
@@ -485,6 +511,7 @@ function DocumentForm({
             name,
             source,
             body,
+            imported,
             enabled: f.has('enabled'),
           },
           '知识已保存',
@@ -572,6 +599,7 @@ function DocumentForm({
                 title(name || result.name.slice(0, 200))
                 text(result.body)
                 change(result.source)
+                recordImport(true)
                 enable(false)
                 notify('已读取指定文件，核对正文后可启用检索')
               })
@@ -601,6 +629,8 @@ function DocumentForm({
                     text(content)
                     title(name || file.name.replace(/\.[^.]+$/, ''))
                     change(file.name)
+                    recordImport(true)
+                    enable(false)
                     notify('已读取正文，请核对后保存')
                   } catch (e) {
                     fail(e instanceof Error ? e.message : '文件读取失败')
@@ -636,6 +666,8 @@ function DocumentForm({
                 title(name || result.name.slice(0, 200) || '网站正文')
                 text(result.body)
                 change(url.trim())
+                recordImport(true)
+                enable(false)
                 notify('已提取网页正文，请核对后保存')
               })
             }
@@ -669,6 +701,15 @@ function DocumentForm({
       <small>
         {body.length.toLocaleString()} / 200,000 字{source ? ' · ' + source : ''}
       </small>
+      {d && (
+        <small>
+          修订 {d.revision} · 上次保存 {timestamp(d.updated)}
+        </small>
+      )}
+      {changed && (
+        <KnowledgeDifference before={prior} after={body} prior={d?.source || ''} source={source} />
+      )}
+      <small>未启用的条目仅管理员可见。请核对后再允许检索，向量检索还需要更新索引。</small>
       <label className="check">
         <input
           type="checkbox"
@@ -679,6 +720,52 @@ function DocumentForm({
         启用并允许检索
       </label>
     </FormPanel>
+  )
+}
+function KnowledgeDifference({
+  before,
+  after,
+  prior,
+  source,
+}: {
+  before: string
+  after: string
+  prior: string
+  source: string
+}) {
+  // Compare the first changed area without quadratic work on large imported files.
+  let a = 0,
+    b = 0
+  while (a < before.length && a < after.length && before[a] === after[a]) a++
+  while (
+    before.length - b > a &&
+    after.length - b > a &&
+    before[before.length - b - 1] === after[after.length - b - 1]
+  )
+    b++
+  const part = (s: string) =>
+    (a > 40 ? '…' : '') +
+    s.slice(Math.max(0, a - 40), Math.min(s.length, a + 320)) +
+    (a + 320 < s.length ? '…' : '')
+  return (
+    <details className="entry">
+      <summary>
+        查看差异 · {before.length} → {after.length} 字
+      </summary>
+      {prior !== source && (
+        <p>
+          来源 · {prior || '手动录入'} → {source || '手动录入'}
+        </p>
+      )}
+      {before !== after && (
+        <>
+          <small>从第 {a + 1} 个字符开始变化。以下预览首处差异，完整内容见正文。</small>
+          <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>原文 · {part(before)}</p>
+          <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>当前 · {part(after)}</p>
+          <small>相同结尾 {b} 个字符</small>
+        </>
+      )}
+    </details>
   )
 }
 function QuestionImport({ lists, selected, close }: Closing & Lists) {
@@ -757,8 +844,8 @@ function QuestionImport({ lists, selected, close }: Closing & Lists) {
         每次导入 1 至 100 条，question 和 answer 必填，category 可选。任一条格式有误时整批取消。
       </small>
       <label className="check">
-        <input name="enabled" type="checkbox" defaultChecked />
-        导入后启用
+        <input name="enabled" type="checkbox" />
+        已核对本批问答，导入后启用
       </label>
     </FormPanel>
   )

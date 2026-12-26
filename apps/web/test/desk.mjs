@@ -1,0 +1,158 @@
+// Run after npm run build. A simulated queue tests seat behavior without live messages.
+import assert from 'node:assert/strict'
+import { supportPage } from './support-page.mjs'
+
+const base = '/v1/admin/support/'
+const rows = Array.from({ length: 22 }, (_, i) => ({
+  id: 'thread' + i,
+  round: 1,
+  state: 'waiting',
+  member: false,
+  channel: 'guest',
+  owner: '',
+  owner_id: '',
+  assigned: false,
+  mine: false,
+  closed: false,
+  label: '会话编号' + i,
+  latest: 1700000000 + i,
+  unread: 1,
+}))
+function assign(i, owner) {
+  Object.assign(rows[i], {
+    state: 'human',
+    owner_id: owner,
+    owner,
+    assigned: true,
+    mine: owner === 'me',
+  })
+}
+assign(1, 'me')
+assign(20, 'me')
+assign(21, 'other')
+Object.assign(rows[3], { closed: true, state: 'closed' })
+const calls = []
+const searches = []
+let supervisor = true
+const { page, browser, login, field, button, failures } = await supportPage(
+  ['desk'],
+  (p, req, ok, unhandled) => {
+    if (!p.startsWith(base)) return unhandled()
+    const action = p.slice(base.length)
+    const body = req.method() === 'POST' ? req.postDataJSON() : {}
+    if (action === 'heartbeat')
+      return ok({
+        supervisor,
+        allowed: true,
+        seat_enabled: true,
+        active: true,
+        capabilities: ['transfer', 'profile'],
+        settings: { mode: 'on', autoAssign: false, capacity: 5 },
+      })
+    if (action === 'queue') {
+      searches.push(body)
+      const { q, view, offset, limit } = body
+      const visible = rows.filter((x) => !q || x.id === q)
+      const views = {
+        open: visible.filter((x) => !x.closed),
+        mine: visible.filter((x) => x.mine),
+        waiting: visible.filter((x) => x.state === 'waiting'),
+        all: visible,
+        closed: visible.filter((x) => x.closed),
+      }
+      const filtered = views[view] || []
+      return ok({
+        items: filtered.slice(offset, offset + limit),
+        total: filtered.length,
+        counts: Object.fromEntries(Object.entries(views).map(([k, v]) => [k, v.length])),
+      })
+    }
+    calls.push({ action, body })
+    const thread = rows.find((x) => x.id === (body.thread || action.split('/')[0]))
+    if (action === 'targets')
+      return ok([{ id: 'me', name: '我', active: 2, capacity: 5, foreground: true }])
+    if (!thread) return unhandled()
+    if (action.endsWith('/preview') || action === 'messages')
+      return ok({
+        thread,
+        messages: body.after
+          ? []
+          : [{ seq: 5, source: 'user', name: '访客', text: thread.label + '的咨询', at: thread.latest }],
+        more: false,
+      })
+    if (action.endsWith('/context')) return ok({ member: false, channel: 'guest', round: thread.round })
+    if (action.endsWith('/claim') || action.endsWith('/transfer')) assign(rows.indexOf(thread), 'me')
+    else if (!['presence', 'read'].includes(action)) return unhandled()
+    return ok({ ok: true })
+  },
+)
+const row = (i) => page.locator('.deskRows').getByText('会话编号' + i, { exact: true })
+const resize = async (width) => {
+  await page.setViewportSize({ width, height: 810 })
+  await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth)
+}
+const draft = page.getByLabel('消息', { exact: true })
+try {
+  await login('desk')
+  await row(0).click()
+  await button('接单').waitFor()
+  assert.deepEqual(calls, [{ action: 'thread0/preview', body: {} }])
+  assert.equal(await draft.count(), 0)
+  assert.equal(await page.locator('.deskContextPane').count(), 0)
+  await button('接单').click()
+  await draft.fill('尚未发送')
+  await page.locator('.deskContextPane').waitFor()
+  const positions = await page
+    .locator('.deskWorkspace > .deskQueue, .deskWorkspace > .talk, .deskWorkspace > .deskContextPane')
+    .evaluateAll((el) => el.map((x) => x.getBoundingClientRect().x))
+  assert.ok(positions[0] < positions[1] && positions[1] < positions[2])
+  await button('下一页').click()
+  await row(21).waitFor()
+  assert.deepEqual(searches.at(-1), { q: '', view: 'open', offset: 20, limit: 20 })
+  assert.equal(await draft.inputValue(), '尚未发送')
+  await row(21).click()
+  await button('转交会话').click()
+  await field('接收坐席').selectOption('me')
+  await button('确认转交').click()
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  assert.deepEqual(calls.find((x) => x.action === 'thread21/transfer').body, {
+    target: 'me',
+    owner: 'other',
+    round: 1,
+  })
+  await button('上一页').click()
+  await row(0).click()
+  assert.equal(await draft.inputValue(), '尚未发送')
+  await resize(1000)
+  await button('客户资料').click()
+  await page.getByRole('dialog').locator('.deskContextPane').waitFor()
+  await page.keyboard.press('Escape')
+  await resize(390)
+  await button('返回接待队列').click()
+  await field('会话分类').selectOption('closed')
+  await row(3).click()
+  await page.getByText('会话编号3的咨询').waitFor()
+  assert.equal(await draft.count(), 0)
+  assert.equal(await button('接单').count(), 0)
+  assert.equal(await button('转交会话').count(), 0)
+  await button('返回接待队列').click()
+  await field('会话分类').selectOption('all')
+  await field('查找会话').fill('  thread21  ')
+  await button('搜索会话').click()
+  await page.getByText('第 1 页 · 共 1 条').waitFor()
+  await row(21).waitFor()
+  assert.deepEqual(searches.at(-1), { q: 'thread21', view: 'all', offset: 0, limit: 20 })
+  await button('清除搜索').click()
+  await row(0).waitFor()
+  supervisor = false
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await field('会话分类').locator('option[value=all]').waitFor({ state: 'detached' })
+  await row(0).waitFor()
+  assert.equal(await field('会话分类').locator('option[value=all]').count(), 0)
+  assert.deepEqual(failures, [])
+  console.log(
+    'Desk preview, claim, supervisor handoff, pagination, drafts, search and responsive views passed',
+  )
+} finally {
+  await browser.close()
+}

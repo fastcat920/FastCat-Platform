@@ -1773,6 +1773,19 @@ dialog.record-drawer {
   max-height: 100vh;
   max-height: 100dvh;
 }
+@media (min-width: 641px) {
+  .record-drawer .dialog-body .form-grid {
+    gap: 12px;
+  }
+  .record-drawer
+    .dialog-body
+    label:has(> select, > input:not([type='checkbox'], [type='radio'], [type='hidden'])):only-child {
+    display: grid;
+    grid-template-columns: 120px minmax(0, 1fr);
+    align-items: center;
+    gap: 10px;
+  }
+}
 .record-drawer #modal-form {
   display: flex;
   flex-direction: column;
@@ -2392,5 +2405,65 @@ dialog::backdrop {
 }
 
 #modal-form [hidden] {
+  display: none;
+}
+
+.resource-summary {
+  display: grid;
+  gap: 7px;
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.resource-summary p {
+  margin: 0;
+}
+.resource-summary small {
+  font-size: 13px;
+  color: var(--muted);
+}
+.resource-summary code {
+  white-space: normal;
+}
+.resource-summary ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 1.25em;
+}
+.resource-summary li small,
+.dns-impact small,
+.dns-impact code {
+  display: block;
+}
+.dns-impact {
+  outline: none;
+}
+.dns-impact > div {
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+.dns-impact > div code {
+  white-space: pre-wrap;
+}
+.dns-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.dns-filter input {
+  width: min(278px, 100%);
+  min-width: 0;
+}
+.dns-filter output {
+  font-size: 13px;
+  color: var(--muted);
+}
+.panel .panel-head:has(.dns-filter) {
+  flex-wrap: wrap;
+}
+.panel:has(.dns-filter) tr[hidden] {
   display: none;
 }

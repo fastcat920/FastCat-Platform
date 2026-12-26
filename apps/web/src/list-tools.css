@@ -1,6 +1,40 @@
 .adminShell .listFilter {
   margin-block: 8px 14px;
 }
+.adminShell .listFilter:has(.currentFilters),
+.currentFilters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.currentFilters {
+  color: var(--quiet);
+  font-size: 13px;
+}
+.currentFilters > span {
+  display: block;
+  max-width: min(21vw, 260px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.adminShell .listFilter .currentFilters button {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 4px;
+  background: none;
+  border: 0;
+  color: var(--quiet);
+}
+.adminShell .listFilter .currentFilters button:hover {
+  color: var(--primary);
+  background: var(--bg2);
+}
+@media (max-width: 940px) {
+  .currentFilters > span {
+    display: none;
+  }
+}
 .listFilter > button span {
   color: var(--primary);
   font-weight: 600;

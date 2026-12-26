@@ -7,7 +7,8 @@ import { FormPanel } from './assistant-common'
 import { Fault } from './api'
 import { ListFilter } from './list-tools'
 import { timestamp } from './operators'
-import { Card, Empty, Modal, field, useApp, useLoad, useTask } from './ui'
+import { Card, Empty, Modal, field, useApp, useLoad, useTask, useQuery, now } from './ui'
+import { dateInput, dateValue } from './calendar'
 import { Telegram } from './telegram'
 import { MailSettings } from './mail-settings'
 import './notifications.css'
@@ -31,11 +32,66 @@ export default function Notifications({
         ))}
         {page === 'tgbot' && can('noticeRules') && <ServiceBot />}
       </div>
+      {can('noticeHistory') && (
+        <ChannelEvidence channel={page === 'tgbot' ? 'telegram' : page} key={page} />
+      )}
       {page === 'mail' ? <MailSettings /> : page === 'push' ? <MobilePush /> : <Telegram />}
     </>
   )
 }
 
+type Evidence = {
+  test: boolean
+  total: number
+  accepted: number
+  failed: number
+  unknown_count: number
+  skipped: number
+  updated: number
+}
+function ChannelEvidence({ channel }: { channel: string }) {
+  const { visit } = useSpace()
+  const day = dateInput(now())
+  const from = dateValue(day),
+    until = dateValue(day, true)
+  const { data, message } = useQuery<Evidence[]>('/v1/admin/notifications/channel-summary', {
+    channel,
+    from,
+    until,
+  })
+  const business = data?.find((x) => !x.test),
+    test = data?.find((x) => x.test)
+  const goal = (filter: string) => visit('noticeHistory', { channel, from, until, filter })
+  return (
+    <div className="channelEvidence">
+      <div>
+        <strong>今日渠道记录</strong>
+        <small>按本地更新时间 · 统一通知中心</small>
+      </div>
+      {message ?? (
+        <>
+          <div>
+            <span>
+              业务 {business?.total || 0} · 已受理 {business?.accepted || 0} · 失败{' '}
+              {business?.failed || 0} · 结果未知 {business?.unknown_count || 0} · 已跳过{' '}
+              {business?.skipped || 0}
+            </span>
+            <small>
+              {test
+                ? '规则测试 ' + test.total + ' 条 · 最近 ' + timestamp(test.updated)
+                : '今日暂无规则测试'}
+              。受理结果不代表用户已读。
+            </small>
+          </div>
+          <div className="actions">
+            <button onClick={() => goal('business')}>查看业务记录</button>
+            <button onClick={() => goal('tests')}>查看测试记录</button>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
 const names = {
   staff_apns: '客服 APNs',
   user_apns: '用户 APNs',
@@ -210,7 +266,7 @@ function MobilePush() {
         <Empty>没有符合条件的推送通道</Empty>
       )}
       <p className="caption noticeHint">
-        测试连接只验证服务是否可达。实际接收提醒需要客户端注册设备并允许通知。
+        测试连接只验证服务是否可达。无授权设备时，请在客户端登录并允许系统通知，再到「通知规则」模拟发送。
       </p>
       {editor && <PushEditor row={editor} close={() => edit(undefined)} />}
       {reset && (

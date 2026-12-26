@@ -21,7 +21,10 @@ export type Catalog = {
   collections: KnowledgeCollection[]
   usage: AIUsage[]
 }
-export type Knowledge = { collections: KnowledgeCollection[]; documents: KnowledgeDocument[] }
+export type Knowledge = {
+  collections: KnowledgeCollection[]
+  documents: (KnowledgeDocument & { imported: number; indexed: number })[]
+}
 export type Closing = { close: () => void }
 
 export function record(item?: AIRecord) {
@@ -52,13 +55,11 @@ export function FormPanel({
   return (
     <Modal
       title={title}
+      editForm
       locked={busy}
       close={close}
       actions={
         <div className="chainActions">
-          <button type="button" disabled={busy} onClick={close}>
-            取消
-          </button>
           <button
             type="submit"
             className={destructive ? 'danger' : 'primary'}

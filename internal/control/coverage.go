@@ -75,7 +75,8 @@ func planCoverage(q *request, tx pgx.Tx, id string) (api.PlanCoverage, error) {
 	}
 	rows, err := tx.Query(q, `SELECT l.id,l.name,b.line_id IS NOT NULL,l.enabled,
  l.enabled AND EXISTS(SELECT FROM available_lines v JOIN agents a ON a.id=v.agent_id AND a.enabled WHERE v.id=l.id),
- EXISTS(SELECT FROM route_jobs j WHERE j.line_id=l.id AND j.state='pending'),l.revision
+ EXISTS(SELECT FROM route_jobs j WHERE j.line_id=l.id AND j.state='pending'),l.revision,
+ ARRAY(SELECT g.name FROM access_groups g JOIN access_lines al ON al.group_id=g.id JOIN access_plans ap ON ap.group_id=g.id WHERE ap.plan_id=$1 AND al.line_id=l.id ORDER BY g.name)
  FROM lines l LEFT JOIN plan_lines b ON b.line_id=l.id AND b.plan_id=$1
  WHERE l.retired_at IS NULL AND NOT EXISTS(SELECT FROM route_jobs j WHERE j.line_id=l.id AND j.reason='archived') ORDER BY l.id`, id)
 	if err != nil {
@@ -87,16 +88,17 @@ func planCoverage(q *request, tx pgx.Tx, id string) (api.PlanCoverage, error) {
 		ID                string
 		Revision          int64
 		Assigned, Pending bool
+		Sources           []string
 	}
 	var versions []stamp
 	for rows.Next() {
 		var l api.PlanLine
 		var rev int64
-		if err = rows.Scan(&l.ID, &l.Name, &l.Assigned, &l.Enabled, &l.Available, &l.Pending, &rev); err != nil {
+		if err = rows.Scan(&l.ID, &l.Name, &l.Assigned, &l.Enabled, &l.Available, &l.Pending, &rev, &l.Sources); err != nil {
 			return result, err
 		}
 		result.Lines = append(result.Lines, l)
-		versions = append(versions, stamp{l.ID, rev, l.Assigned, l.Pending})
+		versions = append(versions, stamp{l.ID, rev, l.Assigned, l.Pending, l.Sources})
 	}
 	if err = rows.Err(); err != nil {
 		return result, err

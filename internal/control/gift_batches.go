@@ -18,6 +18,7 @@ func (s *Server) giftRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/admin/gift-batches", s.wrap(s.giftBatches, "admin"))
 	m.HandleFunc("POST /v1/admin/gift-batches", s.wrap(s.writeGiftBatch, "admin"))
 	m.HandleFunc("POST /v1/admin/gift-batches/export", s.wrap(s.exportGifts, "admin"))
+	m.HandleFunc("POST /v1/admin/gift-batches/history", s.wrap(s.giftHistory, "admin"))
 	m.HandleFunc("POST /v1/admin/gift-batches/cards", s.wrap(s.giftRecords, "admin"))
 	m.HandleFunc("POST /v1/wallet/gifts/preview", s.wrap(s.previewGift, "user"))
 	m.HandleFunc("GET /v1/wallet/gifts", s.wrap(s.ownedGifts, "user"))
@@ -227,6 +228,17 @@ const giftRecordFields = `SELECT c.id,c.suffix,coalesce(a.email,''),CASE
  c.redeemed_at,c.activated_at,CASE WHEN c.owner IS NOT NULL AND c.activated_at=0 THEN a.expires ELSE 0 END,b.name,b.offer
  FROM gift_batch_cards c JOIN gift_batches b ON b.id=c.batch_id LEFT JOIN accounts a ON a.id=c.owner `
 
+// Never put the secret, its hash or any wallet balance in a marketing view.
+func (s *Server) giftHistory(q *request) (any, error) {
+	var in struct{ Batch, Card int64 }
+	if q.decode(&in) != nil || in.Batch < 1 || in.Card < 1 {
+		return nil, bad
+	}
+	return s.inspectRow(q, `SELECT c.suffix,c.redeemed_at,c.activated_at,b.offer,a.member_no,a.email,
+coalesce((SELECT l.delta FROM money_ledger l WHERE l.event='gift' AND l.reference=c.hash AND l.account_id=c.owner AND l.pocket='balance'),0) credit,
+(SELECT x.benefit FROM benefit_grants x WHERE x.account_id=c.owner AND x.source='gift' AND x.reference=c.hash) benefit
+FROM gift_batch_cards c JOIN gift_batches b ON b.id=c.batch_id JOIN accounts a ON c.owner=a.id WHERE c.batch_id=$1 AND c.id=$2`, in.Batch, in.Card)
+}
 func (s *Server) giftRecords(q *request) (any, error) {
 	var v struct {
 		ID     int64

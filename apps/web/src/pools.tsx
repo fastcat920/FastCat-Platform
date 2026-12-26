@@ -108,9 +108,7 @@ export function ServerGroups({
         return (
           <article className="poolRecord" key={p.id}>
             <div className="poolCaption">
-              <button className="itemName" onClick={() => open(p)}>
-                {p.name}
-              </button>
+              <strong>{p.name}</strong>
               <span>{p.members.length} 台</span>
               <small>
                 {modes[p.strategy]} · 第 {p.version} 版

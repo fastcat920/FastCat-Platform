@@ -1,0 +1,162 @@
+package control_test
+
+import (
+	"crypto/ed25519"
+	"encoding/hex"
+	"io"
+	"log"
+	"net"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"testing"
+	"time"
+
+	"fastcat.local/platform/api"
+	"fastcat.local/platform/internal/control"
+	"fastcat.local/platform/internal/testenv"
+	"fastcat.local/platform/sdk/client"
+)
+
+func TestPreviousPeerContinuity(t *testing.T) {
+	ctx := t.Context()
+	source := os.Getenv("FCP_TEST_DB")
+	db, cleanup, e := testenv.Open(ctx, source)
+	must(t, e)
+	t.Cleanup(func() { must(t, cleanup()) })
+	dsn, e := url.Parse(source)
+	must(t, e)
+	q := dsn.Query()
+	q.Set("search_path", db.Config().ConnConfig.RuntimeParams["search_path"])
+	dsn.RawQuery = q.Encode()
+	ln, e := net.Listen("tcp", "127.0.0.1:0")
+	must(t, e)
+	endpoint := ln.Addr().String()
+	ln.Close()
+	addr, e := url.Parse("http://" + endpoint)
+	must(t, e)
+	proxy := httputil.NewSingleHostReverseProxy(addr)
+	proxy.ErrorLog = log.New(io.Discard, "", 0)
+	server := httptest.NewTLSServer(proxy)
+	t.Cleanup(server.Close)
+	secret := testenv.Random(32)
+	key := ed25519.NewKeyFromSeed(secureRandom(32))
+	ca := testenv.Random(32)
+	payment := testenv.Random(32)
+	var running *exec.Cmd
+	stop := func() {
+		if running != nil {
+			c := running
+			running = nil
+			must(t, c.Process.Signal(os.Interrupt))
+			must(t, c.Wait())
+		}
+	}
+	t.Cleanup(stop)
+	start := func(which string) {
+		exe := filepath.Join(os.Getenv("FCP_COMPAT_LAB"), which)
+		c := exec.Command(exe, "-listen", endpoint)
+		c.Env = []string{"FCP_DB=" + dsn.String(), "FCP_ADMIN=" + secret, "FCP_SEED=" + hex.EncodeToString(key.Seed()), "FCP_CA_SEED=" + ca, "FCP_PAYMENT_KEY=" + payment, "FCP_CHECKOUT_URL=https://payments.example.invalid/test"}
+		c.Stderr = os.Stderr
+		must(t, c.Start())
+		running = c
+		eventually(t, 12*time.Second, func() bool {
+			res, e := server.Client().Get(server.URL + "/v1/ready")
+			if e != nil {
+				return false
+			}
+			res.Body.Close()
+			return res.StatusCode == 204
+		})
+	}
+	start("previous")
+	admin := client.Client{Base: server.URL, HTTP: server.Client(), Token: secret}
+	must(t, admin.Do(ctx, "POST", "/v1/admin/plans", api.Plan{ID: "test", Name: "续用套餐", Devices: 2, Quota: 1 << 30}, nil))
+	must(t, admin.Do(ctx, "POST", "/v1/admin/accounts", api.NewAccount{Email: mail, Password: pass, Plan: "test", Expires: time.Now().Add(time.Hour).Unix()}, nil))
+	var agent api.Agent
+	must(t, admin.Do(ctx, "POST", "/v1/admin/agents", api.Agent{ID: "exit"}, &agent))
+	remote := admin
+	remote.Token = agent.Secret
+	remote.Agent = agent.ID
+	f := &fixture{svc: &control.Server{DB: db, Key: key}, admin: admin, remote: remote, db: db, server: server}
+	managed := machineHost(t, f, "prior-host")
+	tcp, udp := echo(t)
+	roots := f.node(t, tcp, udp)
+	user := f.device(t)
+	session, e := user.Login(ctx, mail, pass, "prior-client")
+	must(t, e)
+	cart := api.Cart{Action: "deposit", Amount: 1750}
+	var quote api.Quote
+	var order api.Order
+	must(t, user.Do(ctx, "POST", "/v1/store/quote", cart, &quote))
+	must(t, user.Do(ctx, "POST", "/v1/orders", api.Checkout{Cart: cart, Key: "baseline-deposit", Expected: quote.Version, Expires: quote.ValidUntil}, &order))
+	must(t, admin.Do(ctx, "POST", "/v1/admin/orders/"+order.ID+"/complete", map[string]int{"payable": 1750}, nil))
+	for i, version := range []string{"previous", "next", "previous", "next"} {
+		if i > 0 {
+			stop()
+			if i == 1 && os.Getenv("FCP_TEST_MOVE_DB") == "1" {
+				// The source API is stopped. Stream its disposable schema to
+				// another cluster. Retain the same proxy, CA and devices.
+				from, to := os.Getenv("FCP_PRIOR_DB_A"), os.Getenv("FCP_PRIOR_DB_B")
+				valid := regexp.MustCompile("^[0-9a-f]{64}$")
+				schema := q.Get("search_path")
+				expect(t, valid.MatchString(from) && valid.MatchString(to) && from != to && regexp.MustCompile("^accept_[0-9a-f]{20}$").MatchString(schema), "isolated cluster pair required")
+				dump := exec.CommandContext(ctx, "docker", "exec", from, "pg_dump", "-U", "postgres", "-Fc", "-n", schema, "fcp_lab")
+				restore := exec.CommandContext(ctx, "docker", "exec", "-i", to, "pg_restore", "-U", "postgres", "--exit-on-error", "--single-transaction", "-d", "fcp_lab")
+				dump.Stderr, restore.Stderr = os.Stderr, os.Stderr
+				input, err := dump.StdoutPipe()
+				must(t, err)
+				restore.Stdin = input
+				must(t, dump.Start())
+				err = restore.Run()
+				_ = input.Close()
+				must(t, dump.Wait())
+				must(t, err)
+				next, err := url.Parse(os.Getenv("FCP_PRIOR_MOVED"))
+				must(t, err)
+				expect(t, next.Hostname() == "127.0.0.1" && next.Path == "/fcp_lab" && next.Host != dsn.Host, "isolated target required")
+				next.RawQuery = q.Encode()
+				dsn = next
+				t.Log("database moved to a separate loopback-only PostgreSQL cluster")
+			}
+			start(version)
+		}
+		must(t, managed.Sync(ctx))
+		var leases []api.Machine
+		must(t, admin.Do(ctx, "GET", "/v1/admin/machines", nil, &leases))
+		found := false
+		for _, l := range leases {
+			if l.ID == "prior-host" && l.Online {
+				found = true
+			}
+		}
+		expect(t, found, "original agent identity not retained")
+		var v []api.Device
+		must(t, user.Do(ctx, "GET", "/v1/devices", nil, &v))
+		expect(t, len(v) == 1 && v[0].ID == session.Device, "old device was not retained")
+		var wallet api.Wallet
+		must(t, user.Do(ctx, "GET", "/v1/wallet", nil, &wallet))
+		expect(t, wallet.Balance == 1750, "ledger changed or replayed")
+		var current api.Order
+		must(t, user.Do(ctx, "GET", "/v1/orders/"+order.ID, nil, &current))
+		expect(t, current.Number == order.Number && current.State == "paid", "order did not survive")
+		var network api.Network
+		must(t, user.Do(ctx, "GET", "/v1/client/network", nil, &network))
+		expect(t, len(network.Lines) == 1 && network.Lines[0].ID == f.line.ID && network.Lines[0].Address == f.line.Address, "old line changed")
+		conn, e := user.Connect(ctx, f.line, roots)
+		must(t, e)
+		roundtrip(t, conn, tcp, false)
+		roundtrip(t, conn, udp, true)
+		conn.CloseWithError(0, "done")
+		var a api.Account
+		eventually(t, 8*time.Second, func() bool {
+			must(t, user.Do(ctx, "GET", "/v1/account", nil, &a))
+			return a.Used == int64((i+1)*4*811)
+		})
+		t.Logf("step %d %s: previous device, managed host, exit, TCP/UDP echo, paid order, 1750 cents, %d billed bytes", i+1, version, a.Used)
+	}
+}

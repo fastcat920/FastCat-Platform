@@ -22,15 +22,16 @@ type Data = {
   active: { kind: string; name: string; id: number; raised: number; recovering: number }[]
 }
 type Specs = Record<string, { name: string }>
-export function MonitorButton({ specs }: { specs: Specs }) {
-  const [open, show] = useState(false)
+export function MonitorButton({ initial = false }: { initial?: boolean }) {
+  const [open, show] = useState(initial)
+  const { data } = useLoad<{ specs: Specs }>(open ? '/v1/admin/notifications' : null)
   return (
     <>
       <button onClick={() => show(true)}>
         <Activity />
         告警设置
       </button>
-      {open && <MonitorLoad specs={specs} close={() => show(false)} />}
+      {open && <MonitorLoad specs={data?.specs || {}} close={() => show(false)} />}
     </>
   )
 }
@@ -99,7 +100,7 @@ function MonitorEditor({ data, specs, close }: { data: Data; specs: Specs; close
           <strong>当前告警 · 最近 {data.active.length} 条</strong>
           {data.active.map((a) => (
             <div key={a.id}>
-              {a.name} · {a.recovering ? '正在确认恢复' : specs[a.kind]?.name}{' '}
+              {a.name} · {a.recovering ? '正在确认恢复' : specs[a.kind]?.name || a.kind}{' '}
               <small>{timestamp(a.raised)}</small>
             </div>
           ))}

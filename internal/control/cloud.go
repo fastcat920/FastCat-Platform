@@ -161,17 +161,6 @@ func (s *Server) reconcileResource(q *request) (any, error) {
 	})
 	return j, e
 }
-func (s *Server) ackAlert(q *request) (any, error) {
-	tag, e := s.DB.Exec(q, `UPDATE operation_alerts SET acknowledged=$2,staff_id=$3 WHERE id=$1 AND resolved=0
- AND ($4 OR kind='configuration') AND (acknowledged=0 OR staff_id=$3)`, q.r.PathValue("id"), time.Now().Unix(), q.staff.ID, q.staff.HasRole("ops"))
-	if e != nil {
-		return nil, e
-	}
-	if tag.RowsAffected() != 1 {
-		return nil, conflict
-	}
-	return api.Result{OK: true}, nil
-}
 func (s *Server) cloudOverview(q *request) (any, error) {
 	v := api.CloudOverview{Offers: s.Offers, Simulation: s.Simulation, Budget: s.MonthlyBudget}
 	e := pgx.BeginTxFunc(q, s.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {

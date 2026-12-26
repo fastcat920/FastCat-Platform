@@ -15,6 +15,8 @@ import (
 )
 
 func (s *Server) notificationRoutes(m *http.ServeMux) {
+	m.HandleFunc("POST /v1/admin/notifications/templates", s.wrap(s.saveNoticeTemplates, "admin"))
+	m.HandleFunc("POST /v1/admin/notifications/channel-summary", s.wrap(s.channelSummary, "admin"))
 	m.HandleFunc("GET /v1/admin/notifications/status", s.wrap(s.deliveryOverview, "admin"))
 	m.HandleFunc("POST /v1/admin/notifications/legacy", s.wrap(s.legacyNotices, "admin"))
 	m.HandleFunc("GET /v1/admin/notifications/automation", s.wrap(s.automation, "admin"))
@@ -24,6 +26,7 @@ func (s *Server) notificationRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/admin/notifications", s.wrap(s.noticeSettings, "admin"))
 	m.HandleFunc("POST /v1/admin/notifications/rule", s.wrap(s.saveNoticeRule, "admin"))
 	m.HandleFunc("POST /v1/admin/notifications/template", s.wrap(s.saveNoticeTemplate, "admin"))
+	m.HandleFunc("POST /v1/admin/notifications/simulate", s.wrap(s.noticeSimulation, "admin"))
 	m.HandleFunc("POST /v1/admin/notifications/test", s.wrap(s.testNotice, "admin"))
 	m.HandleFunc("POST /v1/admin/notifications/history", s.wrap(s.noticeHistory, "admin"))
 	m.HandleFunc("POST /v1/admin/notifications/retry", s.wrap(s.retryNoticeDelivery, "admin"))
@@ -89,7 +92,7 @@ func (s *Server) noticeSettings(q *request) (any, error) {
 		}
 		policies = append(policies, p)
 	}
-	return map[string]any{"policies": policies, "specs": noticeCatalog, "copies": copies, "groups": groups, "members": members}, nil
+	return map[string]any{"examples": noticeExamples, "policies": policies, "specs": noticeCatalog, "copies": copies, "groups": groups, "members": members}, nil
 }
 func uniqueValues[T comparable](vs []T) bool {
 	seen := make(map[T]bool, len(vs))
@@ -176,34 +179,98 @@ func validNoticeCopy(v noticeCopy, spec noticeSpec) bool {
 	}
 	return true
 }
+
+// Store together all edits made to one event. Keep the one-template route for older consoles.
 func (s *Server) saveNoticeTemplate(q *request) (any, error) {
 	var v noticeCopy
 	if q.decode(&v) != nil {
 		return nil, bad
 	}
-	spec, ok := noticeCatalog[v.Kind]
-	v.Title = strings.TrimSpace(v.Title)
-	v.Body = strings.TrimSpace(v.Body)
-	if !ok || v.Revision < 0 || v.Channel == "push" || !slices.Contains(noticeChannels, v.Channel) || (v.Language != "zh" && v.Language != "en") ||
-		(v.Title == "") != (v.Body == "") || !validNoticeCopy(v, spec) {
+	return s.writeNoticeCopies(q, []noticeCopy{v})
+}
+func (s *Server) saveNoticeTemplates(q *request) (any, error) {
+	var v struct {
+		Copies []noticeCopy `json:"copies"`
+	}
+	if q.decode(&v) != nil {
 		return nil, bad
 	}
+	return s.writeNoticeCopies(q, v.Copies)
+}
+func (s *Server) writeNoticeCopies(q *request, copies []noticeCopy) (any, error) {
+	if len(copies) < 1 || len(copies) > 6 {
+		return nil, bad
+	}
+	kind := copies[0].Kind
+	spec, ok := noticeCatalog[kind]
+	if !ok {
+		return nil, bad
+	}
+	paths := map[string]bool{}
+	for i := range copies {
+		v := &copies[i]
+		v.Title = strings.TrimSpace(v.Title)
+		v.Body = strings.TrimSpace(v.Body)
+		key := v.Channel + "/" + v.Language
+		if v.Kind != kind || paths[key] || v.Revision < 0 || v.Channel == "push" || !slices.Contains(noticeChannels, v.Channel) || (v.Language != "zh" && v.Language != "en") || (v.Title == "") != (v.Body == "") || !validNoticeCopy(*v, spec) {
+			return nil, bad
+		}
+		paths[key] = true
+	}
+	sort.Slice(copies, func(i, j int) bool {
+		return copies[i].Channel+copies[i].Language < copies[j].Channel+copies[j].Language
+	})
 	return true, pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(q, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "copy/"+v.Kind+"/"+v.Channel+"/"+v.Language); err != nil {
-			return err
-		}
-		_, rev, err := noticeTemplate(q, tx, v.Kind, v.Channel, v.Language)
-		if err != nil {
-			return err
-		}
-		if rev != v.Revision {
-			return conflict
-		}
-		_, err = tx.Exec(q, `INSERT INTO notification_templates(kind,channel,language,title,body,revision,updated) VALUES($1,$2,$3,$4,$5,$6,$7)
+		var changed []string
+		var diffs []auditChange
+		for _, v := range copies {
+			path := v.Channel + "/" + v.Language
+			if _, err := tx.Exec(q, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "copy/"+v.Kind+"/"+path); err != nil {
+				return err
+			}
+			_, rev, err := noticeTemplate(q, tx, v.Kind, v.Channel, v.Language)
+			if err != nil {
+				return err
+			}
+			if rev != v.Revision {
+				return conflict
+			}
+			_, err = tx.Exec(q, `INSERT INTO notification_templates(kind,channel,language,title,body,revision,updated) VALUES($1,$2,$3,$4,$5,$6,$7)
  ON CONFLICT(kind,channel,language) DO UPDATE SET title=excluded.title,body=excluded.body,revision=excluded.revision,updated=excluded.updated`, v.Kind, v.Channel, v.Language, v.Title, v.Body, rev+1, time.Now().Unix())
-		return err
+			if err != nil {
+				return err
+			}
+			before, after := "v"+strconv.FormatInt(rev, 10), "v"+strconv.FormatInt(rev+1, 10)
+			changed = append(changed, path+" "+before+" → "+after)
+			diffs = append(diffs, auditChange{path, before, after})
+		}
+		return auditChanges(q, tx, kind, strings.Join(changed, " · "), diffs...)
 	})
 }
+
+var noticeExamples = map[string]string{
+	"headline": "更新与维护安排", "reason": "安装失败率达到暂停阈值",
+	"order_no": "202612230012", "amount": "¥18.00", "remaining_traffic": "5 GB", "remaining_days": "3", "expire_date": "2027-01-01", "plan_name": "青铜", "coupon_name": "续费优惠券", "line_name": "新加坡", "server_name": "新加坡 01", "resource_name": "测试服务器", "value": "95%", "metric": "CPU", "count": "2", "minutes": "3",
+	"campaign_name": "新年活动", "date": "2026-12-23", "new_users": "20", "orders": "12", "payers": "10", "refunds": "¥0.00", "traffic": "67 GB", "tickets": "2", "summary": "新增 20 人，支付 12 笔", "subject": "维护预告", "detail": "本周五进行维护。", "version": "1.2.3", "platform": "Android",
+}
+
+func (s *Server) channelSummary(q *request) (any, error) {
+	var v struct {
+		Channel     string
+		From, Until int64
+	}
+	if q.decode(&v) != nil || v.From < 0 || v.Until <= v.From || v.Until-v.From > 26*3600 || !slices.Contains(noticeChannels, v.Channel) {
+		return nil, bad
+	}
+	return projection(q, s.DB, `WITH sample AS (
+ SELECT d.state,d.updated,coalesce(e.fields->>'preview'='yes',false) AS test
+ FROM notification_deliveries d JOIN notification_messages m ON m.id=d.message_id JOIN notification_events e ON e.id=m.event_id
+ WHERE d.channel=$1 AND d.updated>=$2 AND d.updated<$3
+ ) SELECT test,count(*) total,count(*) FILTER(WHERE state='accepted') accepted,
+ count(*) FILTER(WHERE state='failed') failed,count(*) FILTER(WHERE state='unknown') unknown_count,
+ count(*) FILTER(WHERE state='skipped') skipped,max(updated) updated FROM sample GROUP BY test ORDER BY test`, v.Channel, v.From, v.Until)
+}
+
 func (s *Server) testNotice(q *request) (any, error) {
 	var v struct {
 		Kind      string
@@ -233,7 +300,7 @@ func (s *Server) testNotice(q *request) (any, error) {
 	}
 	fields := map[string]string{"preview": "yes"}
 	for _, k := range spec.Fields {
-		fields[k] = "示例"
+		fields[k] = noticeExamples[k]
 	}
 	now := time.Now().Unix()
 	result, err := s.DB.Exec(q, `INSERT INTO notification_events(kind,ref,target,fields,created,due) VALUES($1,$2,$3,$4,$5,$5) ON CONFLICT DO NOTHING`, v.Kind, "preview/"+strconv.FormatInt(now/60, 10), uid, fields, now)
@@ -247,31 +314,46 @@ func (s *Server) testNotice(q *request) (any, error) {
 }
 
 var noticeFilter = map[string]filterColumn{
-	"kind": {"e.kind", "choice"}, "audience": {"m.audience", "choice"}, "channel": {"d.channel", "choice"},
-	"state": {"d.state", "choice"}, "member": {"a.member_no", "number"}, "date": {"d.updated", "date"}, "code": {"d.code", "text"},
+	"delivery": {"d.id", "number"},
+	"article":  {"CASE WHEN m.ann_round IS NOT NULL THEN m.resource ELSE '' END", "text"},
+	"event":    {"e.id", "number"},
+	"kind":     {"e.kind", "choice"}, "audience": {"m.audience", "choice"}, "channel": {"d.channel", "choice"},
+	"test": {"coalesce(e.fields->>'preview'='yes',false)", "bool"}, "state": {"d.state", "choice"}, "member": {"a.member_no", "number"}, "date": {"d.updated", "date"}, "code": {"d.code", "text"},
 }
 
 func (s *Server) noticeHistory(q *request) (any, error) {
 	var v struct {
+		Grouped    bool
+		Event      int64
 		Before     int64
 		Conditions []filterCondition
 		ID         int64
 	}
-	if q.decode(&v) != nil || v.Before < 0 || v.ID < 0 {
+	if q.decode(&v) != nil || v.Before < 0 || v.ID < 0 || v.Event < 0 || v.Grouped && (v.Event != 0 || v.ID != 0) {
 		return nil, bad
 	}
-	where, args, err := filterSQL(noticeFilter, v.Conditions, []any{v.Before, v.ID})
+	where, args, err := filterSQL(noticeFilter, v.Conditions, []any{v.Before, v.ID, v.Event})
 	if err != nil {
 		return nil, err
 	}
-	return projection(q, s.DB, `SELECT d.id,d.channel,d.state,d.attempts,d.code,d.updated,d.due,m.created,m.audience,e.kind,
+	if v.Grouped {
+		return projection(q, s.DB, `SELECT max(d.id) id,max(e.id) event,e.kind,max(m.audience) audience,
+count(*) deliveries,count(DISTINCT m.id) recipients,count(DISTINCT m.id) FILTER(WHERE m.read_at>0) readers,
+count(*) FILTER(WHERE d.state='accepted') accepted,count(*) FILTER(WHERE d.state IN ('failed','unknown')) failed,count(*) FILTER(WHERE d.state='skipped') skipped,
+array_agg(DISTINCT d.channel ORDER BY d.channel) channels,max(d.updated) updated,bool_or(coalesce(e.fields->>'preview'='yes',false)) AS test
+FROM notification_deliveries d JOIN notification_messages m ON m.id=d.message_id JOIN notification_events e ON e.id=m.event_id LEFT JOIN accounts a ON a.id=m.recipient
+WHERE $2::bigint=0 AND $3::bigint=0 `+where+`
+GROUP BY e.kind,CASE WHEN m.ann_round IS NOT NULL THEN 'ann/'||e.ref ELSE e.id::text END
+HAVING ($1::bigint=0 OR max(d.id)<$1) ORDER BY max(d.id) DESC LIMIT 51`, args...)
+	}
+	return projection(q, s.DB, `SELECT d.id,e.id AS event,d.channel,d.state,d.attempts,d.code,d.updated,d.due,m.created,m.audience,e.kind,
  CASE WHEN a.member_no IS NOT NULL THEN concat('用户 #',a.member_no) WHEN m.recipient LIKE 'group:%' THEN concat('Telegram #',substring(m.recipient,7)) ELSE '历史账号' END AS recipient,
  m.received,m.read_at AS read,COALESCE(e.fields->>'preview'='yes',false) AS test,
  CASE WHEN $2::bigint>0 THEN m.title END AS title,CASE WHEN $2::bigint>0 THEN m.body END AS body,
  CASE WHEN $2::bigint>0 THEN (SELECT coalesce(jsonb_agg(jsonb_build_object('attempt',t.attempt,'started',t.started,'finished',t.finished,'state',t.state,'code',t.code) ORDER BY t.attempt),'[]')
  FROM notification_attempts t WHERE t.delivery_id=d.id) END AS history
  FROM notification_deliveries d JOIN notification_messages m ON m.id=d.message_id JOIN notification_events e ON e.id=m.event_id LEFT JOIN accounts a ON a.id=m.recipient
- WHERE ($1::bigint=0 OR d.id<$1) AND ($2::bigint=0 OR d.id=$2) `+where+" ORDER BY d.id DESC LIMIT 51", args...)
+ WHERE ($1::bigint=0 OR d.id<$1) AND ($2::bigint=0 OR d.id=$2) AND ($3::bigint=0 OR e.id=$3 OR (m.ann_round IS NOT NULL AND EXISTS(SELECT 1 FROM notification_events src WHERE src.id=$3 AND src.kind=e.kind AND src.ref=e.ref))) `+where+" ORDER BY d.id DESC LIMIT 51", args...)
 }
 func (s *Server) retryNoticeDelivery(q *request) (any, error) {
 	var v struct {

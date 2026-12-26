@@ -1,0 +1,91 @@
+package control_test
+
+import (
+	"fastcat.local/platform/api"
+	"fastcat.local/platform/sdk/client"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"testing"
+	"time"
+)
+
+// This overlay compiles with the previous SDK, before announcement APIs.
+// The two clusters and all identities are disposable.
+func previousAnnouncements(t *testing.T, f *fixture, user client.Client) func(int, string) {
+	t.Helper()
+	ctx := t.Context()
+	send := func(id, scope string, visible bool) {
+		t.Helper()
+		a := api.Article{ID: id, Kind: "notice", Title: "旧版公告 " + id, Body: "保留原文 " + id, Published: visible, Audience: scope}
+		must(t, f.admin.Do(ctx, "POST", "/v1/admin/content", a, nil))
+	}
+	send("prior-open", "all", true)
+	send("prior-draft", "web", false)
+	send("prior-app", "app", true)
+	var original string
+	fingerprint := func(db *pgxpool.Pool) string {
+		t.Helper()
+		var sig string
+		must(t, db.QueryRow(ctx, `SELECT jsonb_agg(jsonb_build_array(a.id,a.title,a.body,a.kind,a.published,a.revision,a.starts,a.updated,a.locale,a.audience,e.actor,e.data) ORDER BY a.id)::text FROM articles a JOIN article_edits e USING(id,revision) WHERE id IN ('prior-open','prior-draft','prior-app')`).Scan(&sig))
+		return sig
+	}
+	original = fingerprint(f.db)
+	var number int64
+	return func(i int, dsn string) {
+		t.Helper()
+		db, err := pgxpool.New(ctx, dsn)
+		must(t, err)
+		defer db.Close()
+		expect(t, fingerprint(db) == original, "historical content changed on pass %d", i)
+		if i == 1 {
+			var saved map[string]any
+			article := map[string]any{"id": "prior-targeted", "title": "仅限指定套餐", "body": "定向正文", "policy": map[string]any{"level": "normal", "member": true, "app": true, "plans": []string{"test"}}}
+			must(t, f.admin.Do(ctx, "POST", "/v1/admin/announcements", map[string]any{"action": "publish", "article": article}, &saved))
+			must(t, user.Do(ctx, "POST", "/v1/account/announcements/receipt", map[string]any{"id": "prior-targeted", "round": saved["round"], "revision": saved["revision"], "read": true}, nil))
+			eventually(t, 10*time.Second, func() bool {
+				var n int
+				must(t, db.QueryRow(ctx, `SELECT count(*) FROM notification_messages m WHERE resource='prior-targeted' AND recipient=(SELECT id FROM accounts WHERE email=$1) AND read_at>0`, mail).Scan(&n))
+				return n == 1
+			})
+		}
+		if i == 2 {
+			// A rollback must not turn a newly managed private article into a public one.
+			v := api.Article{ID: "prior-targeted", Kind: "notice", Title: "old editor", Body: "overwrite", Published: true, Revision: 1, Audience: "all"}
+			expect(t, f.admin.Do(ctx, "POST", "/v1/admin/content", v, nil) != nil, "old editor overwrote a targeted release")
+			send("prior-rollback", "web", true)
+		}
+		for _, scope := range []string{"web", "app"} {
+			var rows []api.Article
+			must(t, user.Do(ctx, "GET", "/v1/public/articles/"+scope, nil, &rows))
+			found := map[string]bool{}
+			for _, v := range rows {
+				found[v.ID] = true
+			}
+			expect(t, found["prior-open"] && !found["prior-targeted"] && !found["prior-draft"] && found["prior-app"] == (scope == "app") && found["prior-rollback"] == (i >= 2 && scope == "web"), "legacy %s scope changed step %d", scope, i)
+		}
+		if i != 1 && i != 3 {
+			return
+		}
+		var rows []struct {
+			ID, Body            string
+			Round, Number, Read int64
+		}
+		must(t, user.Do(ctx, "GET", "/v1/account/announcements", nil, &rows))
+		var seen bool
+		for _, row := range rows {
+			if row.ID == "prior-open" {
+				if i == 1 {
+					number = row.Number
+				}
+				expect(t, row.Round == 0 && number > 0 && row.Number == number, "old number changed")
+			}
+			if row.ID == "prior-targeted" {
+				seen = row.Round == 1 && row.Read > 0
+			}
+		}
+		expect(t, seen && number > 0, "missing receipt on pass %d", i)
+		var n int
+		must(t, db.QueryRow(ctx, `SELECT count(*) FROM notification_events WHERE ref LIKE 'prior-%' AND kind LIKE 'announcement.%' AND target=(SELECT id FROM accounts WHERE email=$1)`, mail).Scan(&n))
+		expect(t, n == 1, "legacy reminder replay or duplicate current notification")
+		t.Logf("announcement pass %d: originals and audit intact, public scope isolated, one issued event, read state retained", i)
+	}
+}

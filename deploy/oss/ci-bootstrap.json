@@ -1,0 +1,10 @@
+{
+  "oss": {
+    "deployment": "ci-check",
+    "urls": [
+      "https://ci.example.invalid/fastcat.json"
+    ],
+    "public_key": "cma72nfeXtviGAtOBDAFGAIA+XoYGGIqHRT0lOZUzu4=",
+    "minimum": 1
+  }
+}

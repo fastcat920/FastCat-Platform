@@ -1,3 +1,19 @@
+-- Customer-confirmed associations are independent of provider IP changes.
+-- machine_id may be a reserved enrollment before the first heartbeat.
+CREATE TABLE IF NOT EXISTS cloud_instances (
+ id text PRIMARY KEY,provider text NOT NULL,account_id bigint NOT NULL,account_name text NOT NULL,
+ region text NOT NULL,project text NOT NULL,instance text NOT NULL,name text NOT NULL,address text NOT NULL,
+ checked bigint NOT NULL,machine_id text UNIQUE,revision bigint NOT NULL DEFAULT 1,
+ UNIQUE(account_id,region,project,instance)
+);
+ALTER TABLE cloud_instances ADD COLUMN IF NOT EXISTS inventory_page integer NOT NULL DEFAULT 1;
+CREATE INDEX IF NOT EXISTS recent_cloud_inventory ON cloud_instances(checked DESC);
+CREATE TABLE IF NOT EXISTS cloud_create_receipts (
+ operation_key text PRIMARY KEY, request_id text NOT NULL, account_id bigint NOT NULL,region text NOT NULL,
+ status text NOT NULL CHECK(status IN ('submitted','confirmed','verify')), result jsonb,created bigint NOT NULL
+);
+ALTER TABLE cloud_create_receipts ADD COLUMN IF NOT EXISTS payload_tag bytea;
+
 -- A machine controls a set of independently certified, metered service identities.
 CREATE TABLE IF NOT EXISTS machines (
  id text PRIMARY KEY REFERENCES agents, name text NOT NULL, address text NOT NULL,
@@ -192,6 +208,9 @@ CREATE TABLE IF NOT EXISTS line_groups (
 ALTER TABLE line_groups ADD COLUMN IF NOT EXISTS client_name text NOT NULL DEFAULT '';
 ALTER TABLE line_groups ADD COLUMN IF NOT EXISTS position integer NOT NULL DEFAULT 0;
 ALTER TABLE line_groups ADD COLUMN IF NOT EXISTS published jsonb;
+ALTER TABLE line_groups ADD COLUMN IF NOT EXISTS icon text NOT NULL DEFAULT '';
+ALTER TABLE line_groups ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '';
+ALTER TABLE line_groups ADD COLUMN IF NOT EXISTS manual_only boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS line_group_publications (
  group_id text NOT NULL, version bigint NOT NULL, actor text NOT NULL, created bigint NOT NULL,
  snapshot jsonb, PRIMARY KEY(group_id,version));
@@ -201,7 +220,10 @@ CREATE TABLE IF NOT EXISTS line_group_members (
  PRIMARY KEY(group_id,line_id)
 );
 CREATE INDEX IF NOT EXISTS grouped_lines ON line_group_members(line_id);
-
+-- Preserve multiple memberships. Old unpinned members follow the first visible group.
+ALTER TABLE line_group_members ADD COLUMN IF NOT EXISTS pinned boolean NOT NULL DEFAULT false;
+ALTER TABLE line_group_members ADD COLUMN IF NOT EXISTS position integer NOT NULL DEFAULT 2147483647;
+CREATE UNIQUE INDEX IF NOT EXISTS main_line_group ON line_group_members(line_id) WHERE pinned;
 -- Include pinned plans as well as drafts. Neither may lose its source group.
 CREATE OR REPLACE VIEW route_role_pools AS
  SELECT j.id AS job,b->'pool'->>'id' AS pool_id,(b->'pool'->>'version')::bigint AS version

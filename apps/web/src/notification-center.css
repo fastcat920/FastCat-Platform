@@ -57,8 +57,46 @@
 .adminShell .noticeResult.unknown {
   color: var(--danger);
 }
+.adminShell .channelEvidence {
+  padding: 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px 24px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+.adminShell .channelEvidence .actions {
+  margin-left: auto;
+}
+.adminShell .channelEvidence small {
+  display: block;
+  color: var(--quiet);
+  margin-top: 4px;
+}
 .adminShell .noticeResult.skipped {
   color: var(--quiet);
+}
+.adminShell .templateSamples {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+}
+.adminShell .templateSamples .noticeBody {
+  min-width: 0;
+  border: 1px solid var(--border);
+  padding: 12px;
+  overflow-wrap: anywhere;
+  border-radius: 10px;
+}
+.adminShell .templateSamples .noticeBody[data-active='true'] {
+  border-color: var(--primary);
+}
+.adminShell .templateSamples small {
+  display: block;
+  margin-bottom: 6px;
 }
 .adminShell .noticeResult.accepted {
   color: var(--primary);

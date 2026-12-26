@@ -64,9 +64,18 @@ func saveRevision(q *request, tx pgx.Tx, d api.Deployment) error {
 func (s *Server) config(q *request) (any, error) {
 	var d api.Deployment
 	d.Agent = q.agent
-	e := s.DB.QueryRow(q, "SELECT rev,spec FROM revisions WHERE agent_id=$1 ORDER BY rev DESC LIMIT 1", q.agent).Scan(&d.Revision, &d.Spec)
+	e := s.DB.QueryRow(q, `SELECT rev,CASE WHEN $2::text = ('"' || agent_id || '-' || rev::text || '"') THEN NULL ELSE spec END
+ FROM revisions WHERE agent_id=$1 ORDER BY rev DESC LIMIT 1`, q.agent, q.r.Header.Get("If-None-Match")).Scan(&d.Revision, &d.Spec)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return d, nil
+	}
+	if e == nil {
+		q.w.Header().Set("Cache-Control", "private, no-store")
+		q.w.Header().Set("ETag", `"`+d.ConfigVersion()+`"`)
+		if d.Spec == nil {
+			q.w.WriteHeader(304)
+			return nil, nil
+		}
 	}
 	return d, e
 }

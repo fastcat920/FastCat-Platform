@@ -57,6 +57,7 @@ type Session struct {
 	Expires int64  `json:"expires"`
 }
 type Line struct {
+	RateBP     int64      `json:"rate_bp,omitempty"`
 	Entrances  *Entrances `json:"entrances,omitempty"`
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`

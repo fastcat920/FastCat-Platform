@@ -1,0 +1,188 @@
+.adminShell dialog.sidePanel.detailPanel {
+  width: min(var(--detail-width, 640px), 100vw);
+  font-size: 14px;
+  scroll-padding-block: 72px;
+}
+.detailPanel.compactDetail {
+  --detail-width: 480px;
+}
+.detailPanel.largeDetail {
+  --detail-width: 800px;
+}
+.adminShell dialog.detailPanel > .modal {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-bottom: 20px;
+}
+.adminShell dialog.detailPanel > .modal > header {
+  min-height: 60px;
+  margin-bottom: 0;
+  padding-block: 9px;
+  display: flex;
+  align-items: center;
+}
+.adminShell dialog.detailPanel .recordStep {
+  margin: 0;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  font-size: 13px;
+}
+.detailPanel .recordStep button,
+.detailPanel .copyValue button,
+.detailBack {
+  border: 0;
+  background: none;
+  padding: 6px;
+  min-height: 32px;
+  color: var(--primary);
+}
+.detailPanel .stack {
+  gap: 14px;
+  min-width: 0;
+}
+.detailPanel .drawerLead {
+  display: grid;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+}
+.detailPanel .drawerLead strong {
+  font-size: 18px;
+  line-height: 1.4;
+}
+.detailPanel :is(.line, .drawerLead, .detailMetrics, .copyValue, .noticeBody) {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.detailPanel .noticeMeta {
+  padding: 14px;
+  background: var(--faint);
+  border-radius: 10px;
+}
+.detailPanel .orderTimeline .line {
+  border-left: 2px solid var(--border);
+  padding-left: 14px;
+}
+.detailPanel .detailFoot:empty {
+  display: none;
+}
+.detailMetrics {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  background: var(--faint);
+  border-radius: 12px;
+  padding: 15px 0;
+  margin: 0;
+}
+.detailMetrics > div {
+  padding: 0 14px;
+  min-width: 0;
+}
+.detailMetrics > div + div {
+  border-left: 1px solid var(--border);
+}
+.detailMetrics dt {
+  font-size: 13px;
+  color: var(--quiet);
+}
+.detailMetrics dd {
+  margin: 6px 0 0;
+  font-size: clamp(16px, 2vw, 21px);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.detailTabs {
+  display: flex;
+  overflow-x: auto;
+  gap: 20px;
+  border-bottom: 1px solid var(--border);
+  scrollbar-width: thin;
+}
+.adminShell .detailTabs button {
+  background: none;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  color: var(--quiet);
+  padding: 10px 1px;
+  white-space: nowrap;
+  flex: none;
+}
+.adminShell .detailTabs button[aria-pressed='true'] {
+  color: var(--primary);
+  border-color: currentColor;
+}
+.copyValue {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--quiet);
+  max-width: 100%;
+  font-size: 13px;
+}
+.copyValue svg,
+.detailBack svg {
+  width: 16px;
+  height: 16px;
+}
+.detailPanel .detailFoot {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: flex-end;
+  position: sticky;
+  bottom: 0;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 12px 0;
+  z-index: 3;
+  margin-top: auto;
+  flex-wrap: wrap;
+}
+.detailFoot > .createOptions:first-child {
+  margin-right: auto;
+}
+.detailPanel .line {
+  padding-block: 10px;
+  min-height: 40px;
+}
+.detailPanel h3 {
+  font-size: 15px;
+  margin: 5px 0;
+}
+.detailPanel .modal :is(p, dl) {
+  margin-block: 0;
+}
+.detailPanel .modal > header .detailBack {
+  flex: none;
+}
+@media (max-width: 640px) {
+  .adminShell dialog.sidePanel.detailPanel {
+    width: 100vw;
+    border-radius: 0;
+  }
+  .detailPanel > .modal {
+    padding-inline: 16px;
+  }
+  .detailMetrics > div {
+    padding-inline: 8px;
+  }
+  .detailMetrics dt {
+    font-size: 12px;
+  }
+  .detailTabs {
+    gap: 16px;
+  }
+  .detailPanel .detailBack span {
+    display: none;
+  }
+  .detailPanel .recordStep button {
+    padding: 4px;
+  }
+  .detailPanel .detailMetrics dd {
+    font-size: 16px;
+  }
+}

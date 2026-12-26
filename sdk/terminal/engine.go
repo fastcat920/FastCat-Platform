@@ -1,0 +1,779 @@
+// Package terminal provides the application-facing API shared by the six first-party hosts.
+package terminal
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"fastcat.local/platform/api"
+	"fastcat.local/platform/internal/desktopvpn"
+	"fastcat.local/platform/internal/staging"
+	"fastcat.local/platform/internal/sysproxy"
+	"fastcat.local/platform/network/packet"
+	"fastcat.local/platform/sdk/client"
+	"fastcat.local/platform/sdk/remote"
+)
+
+// DeviceKey is implemented by the system keystore, never by a server session token.
+type DeviceKey interface {
+	PublicDER() []byte
+	SignMessage(message []byte) []byte
+}
+type device struct{ key DeviceKey }
+
+func (d device) PublicKey() ([]byte, error) {
+	b := d.key.PublicDER()
+	if len(b) == 0 {
+		return nil, api.Error{Code: "key_unavailable"}
+	}
+	return b, nil
+}
+func (d device) Sign(msg []byte) ([]byte, error) {
+	b := d.key.SignMessage(msg)
+	if len(b) == 0 {
+		return nil, api.Error{Code: "key_unavailable"}
+	}
+	return b, nil
+}
+
+type config struct {
+	UpdateDir    string            `json:"update_dir,omitempty"`
+	OSS          *remote.Bootstrap `json:"oss,omitempty"`
+	Cache        string            `json:"remote_cache,omitempty"`
+	PeerCache    string            `json:"peer_cache,omitempty"`
+	Target       remote.Target     `json:"target,omitempty"`
+	Desk         bool              `json:"desk,omitempty"`
+	SystemTunnel bool              `json:"system_tunnel,omitempty"`
+	Base         string            `json:"base"`
+	Name         string            `json:"name"`
+	Root         []byte            `json:"root,omitempty"`
+	TestTarget   string            `json:"test_target,omitempty"`
+}
+type saved struct {
+	Events         []api.DesktopEvent `json:"update_events,omitempty"`
+	Install        *pendingInstall    `json:"update_install,omitempty"`
+	Restart        *restartTicket     `json:"desktop_restart,omitempty"`
+	MutedBuild     int64              `json:"muted_build,omitempty"`
+	MutedUntil     int64              `json:"muted_until,omitempty"`
+	Downloaded     int64              `json:"downloaded,omitempty"`
+	PreferredName  string             `json:"preferred_name,omitempty"`
+	PreferredLine  string             `json:"preferred_line,omitempty"`
+	PreferredGroup string             `json:"preferred_group,omitempty"`
+	Desk           bool               `json:"desk,omitempty"`
+	Device         string             `json:"device"`
+	Session        api.Session        `json:"session"`
+	Base           string             `json:"base"`
+}
+type panelFeatures struct {
+	Links    remote.SiteLinks `json:"links"`
+	Revision int64            `json:"revision"`
+	Support  bool             `json:"support"`
+	Store    bool             `json:"store"`
+	Invite   bool             `json:"invite"`
+	Latency  string           `json:"latency"`
+}
+type publicSignup struct {
+	Features *panelFeatures  `json:"client_features,omitempty"`
+	Catalog  *remote.Catalog `json:"client_releases,omitempty"`
+	Enabled  *bool           `json:"signup"`
+	Invite   bool            `json:"invite_required"`
+	Verify   bool            `json:"verify_email"`
+}
+
+type Engine struct {
+	restoring                                         *restoreAttempt
+	macFeed                                           *localInstaller
+	panelBase                                         string
+	panelChecked, panelAttempt, reported, reportRetry time.Time
+	latencies                                         *latencyRun
+	latencyID                                         int
+	networkCache                                      networkCache
+	marketingChecked                                  time.Time
+	transfer                                          *staging.Transfer
+	lease                                             *sysproxy.Lease
+	proxyWarning                                      bool
+	feed                                              *remote.Loader
+	signup                                            publicSignup
+	autoFailed                                        time.Time
+	mu                                                sync.Mutex
+	options                                           config
+	c                                                 client.Client
+	sess                                              saved
+	active                                            *client.Connection
+	packets                                           atomic.Pointer[packet.Stack]
+	adapter                                           *desktopvpn.Session
+	proxy                                             *proxy
+	line                                              api.Line
+}
+
+var invalid = api.Error{Code: "invalid_input"}
+var articleID = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
+var id = regexp.MustCompile("^[a-f0-9]{48}$")
+
+func New(settings string, key DeviceKey, stored string) (*Engine, error) {
+	var opts config
+	if json.Unmarshal([]byte(settings), &opts) != nil || key == nil || opts.Name == "" || len(opts.Name) > 96 {
+		return nil, invalid
+	}
+	realm := opts.Base
+	var feed *remote.Loader
+	if opts.OSS != nil {
+		if opts.OSS.Validate() != nil {
+			return nil, invalid
+		}
+		opts.Target = remote.Host(opts.Target.Platform, opts.Target.Version, opts.Target.Build)
+		if !opts.Target.Valid() {
+			return nil, invalid
+		}
+		feed = &remote.Loader{Bootstrap: *opts.OSS}
+		realm = opts.OSS.Realm()
+		opts.Base = ""
+	} else {
+		u, e := url.Parse(opts.Base)
+		if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return nil, invalid
+		}
+	}
+	var roots *x509.CertPool
+	if len(opts.Root) > 0 {
+		cert, e := x509.ParseCertificate(opts.Root)
+		if e != nil {
+			return nil, invalid
+		}
+		roots = x509.NewCertPool()
+		roots.AddCert(cert)
+	}
+	if opts.TestTarget != "" {
+		host, _, e := net.SplitHostPort(opts.TestTarget)
+		if e != nil || !net.ParseIP(host).IsLoopback() || roots == nil {
+			return nil, invalid
+		}
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}, IdleConnTimeout: time.Minute, MaxIdleConnsPerHost: 4}
+	d := device{key}
+	pub, e := d.PublicKey()
+	if e != nil {
+		return nil, e
+	}
+	c := client.Client{Version: opts.Target.Version, Build: opts.Target.Build, Platform: opts.Target.Platform, Key: d, Base: opts.Base, HTTP: &http.Client{Transport: transport, Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	var s saved
+	if json.Unmarshal([]byte(stored), &s) != nil || s.Desk != opts.Desk || s.Device != api.Hash(pub) || s.Base != realm || s.Session.Expires <= time.Now().Unix() {
+		s = saved{Desk: opts.Desk, Device: api.Hash(pub), Base: realm}
+	}
+	if a := s.Install; a != nil && (a.When > time.Now().Unix() || time.Since(time.Unix(a.When, 0)) > 24*time.Hour) {
+		s.Install = nil
+	}
+	c.Token = s.Session.Token
+	if feed != nil {
+		c.Origins = &client.Origins{}
+	}
+	m := &Engine{options: opts, c: c, sess: s, feed: feed}
+	m.restoreNotice()
+	// Restore a stale, owned proxy before the first network operation, including
+	// cold starts with no usable public configuration cache.
+	if !opts.SystemTunnel && opts.TestTarget == "" && feed != nil && (opts.Target.Platform == "linux" || opts.Target.Platform == "windows" || opts.Target.Platform == "macos") {
+		m.lease = sysproxy.Desktop()
+		m.proxyWarning = m.lease.Recover() != nil
+	}
+	if feed != nil {
+		now := time.Now()
+		feed.Restore([]byte(opts.Cache), now)
+		if opts.PeerCache != "" {
+			// Each Apple process owns its cache slot. A stale writer cannot
+			// overwrite a newer revision published by the other process.
+			feed.Restore([]byte(opts.PeerCache), now)
+		}
+		if feed.Last.Fresh(now) {
+			m.c.Base = feed.Last.API
+			m.c.Origins.Set(feed.Last.APIs, feed.Last.Expires)
+		} else if err := m.refreshConfig(context.Background(), time.Now()); err != nil {
+			m.c.HTTP.CloseIdleConnections()
+			return nil, err
+		}
+		m.options.Cache, m.options.PeerCache = "", ""
+		if m.c.Token == "" || feed.Source != "cache" {
+			_ = m.refreshPanel(context.Background(), true)
+		}
+	}
+	return m, nil
+}
+
+// SavedSession must only be written to the operating system's protected storage.
+func (m *Engine) SavedSession() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.c.Token == "" {
+		return ""
+	}
+	b, _ := json.Marshal(m.sess)
+	return string(b)
+}
+func (m *Engine) ReadPacket() []byte {
+	p := m.packets.Load()
+	if p == nil {
+		return nil
+	}
+	return p.Read()
+}
+func (m *Engine) ReadInto(dst []byte, wait bool) int {
+	p := m.packets.Load()
+	if p == nil {
+		return 0
+	}
+	return p.ReadInto(dst, wait)
+}
+func (m *Engine) WritePacket(b []byte) bool { p := m.packets.Load(); return p != nil && p.Write(b) }
+func (m *Engine) stop() {
+	m.cancelLatency()
+	if m.lease != nil && m.lease.Active() {
+		m.proxyWarning = m.lease.Restore() != nil
+	}
+	if m.adapter != nil {
+		m.adapter.Close()
+		m.adapter = nil
+	}
+	if p := m.packets.Swap(nil); p != nil {
+		p.Close()
+	}
+	if m.proxy != nil {
+		m.proxy.close()
+		m.proxy = nil
+	}
+	if m.active != nil {
+		m.active.Close()
+		m.active = nil
+	}
+	m.line = api.Line{}
+}
+func (m *Engine) Close() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stop()
+	m.stopLocalInstaller()
+	m.transfer.Stop()
+	m.transfer = nil
+	m.c.HTTP.CloseIdleConnections()
+}
+func (m *Engine) clear() {
+	m.stop()
+	m.cancelRestart()
+	m.c.Token = ""
+	m.networkCache = networkCache{}
+	m.marketingChecked = time.Time{}
+	m.sess.Session = api.Session{}
+	m.sess.Events = nil
+	m.sess.Install = nil
+	m.reportRetry, m.reported = time.Time{}, time.Time{}
+	m.sess.Downloaded = 0
+	m.sess.PreferredLine = ""
+	m.sess.PreferredGroup = ""
+	m.sess.PreferredName = ""
+}
+
+func encode(data any, e error) string {
+	if e != nil {
+		var a api.Error
+		code := "unavailable"
+		if errors.As(e, &a) {
+			code = a.Code
+		} else if errors.Is(e, client.ErrUnavailable) {
+			code = "no_line"
+		} else if errors.Is(e, context.DeadlineExceeded) {
+			code = "timeout"
+		}
+		data = map[string]string{"error": code}
+	}
+	b, e := json.Marshal(data)
+	if e != nil {
+		return `{"error":"response"}`
+	}
+	return string(b)
+}
+func (m *Engine) Invoke(op, body string) string {
+	if len(body) > 768<<10 || len(body) > 65536 && op != "supportSend" && op != "avatar" {
+		return encode(nil, invalid)
+	}
+	raw := json.RawMessage(body)
+	if body == "" {
+		raw = json.RawMessage("{}")
+	}
+	if !json.Valid(raw) {
+		return encode(nil, invalid)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	data, e := m.run(ctx, op, raw)
+	// Retry one transient read with a new proof. Never resubmit a purchase.
+	if e != nil && op == "overview" && ctx.Err() == nil {
+		var ne net.Error
+		if errors.As(e, &ne) && ne.Timeout() || errors.Is(e, io.ErrUnexpectedEOF) || errors.Is(e, io.EOF) {
+			data, e = m.run(ctx, op, raw)
+		}
+	}
+	var a api.Error
+	if m.options.Desk && m.c.Token != "" && errors.As(e, &a) && a.Code == "forbidden" {
+		var employee api.Staff
+		if err := m.c.Do(ctx, "GET", "/v1/admin/me", nil, &employee); errors.Is(err, api.Error{Code: "unauthorized"}) || (err == nil && !employee.HasRole("support")) {
+			e = api.Error{Code: "unauthorized"}
+		}
+	}
+	if errors.As(e, &a) && a.Code == "unauthorized" && m.c.Token != "" && op != "password" {
+		m.clear()
+	}
+	return encode(data, e)
+}
+
+var endpoints = map[string]string{
+	"noticeArticleView": "POST account/announcements/view", "noticeAnnouncements": "GET account/announcements", "noticeArticleRead": "POST account/announcements/receipt",
+	"noticeFeed": "GET account/notifications", "noticePage": "POST account/notifications/list", "noticeReceipt": "POST account/notifications/receipt",
+	"noticePreferences": "GET account/notifications/preferences", "noticeSave": "POST account/notifications/preferences", "noticeSync": "POST account/notifications/sync",
+	"noticeRegister": "POST account/notifications/push/register", "noticeUnregister": "POST account/notifications/push/unregister", "noticeStatus": "GET account/notifications/push/status",
+	"noticeBot": "GET account/telegram", "noticeLink": "POST account/telegram/link", "noticeUnlink": "POST account/telegram/unlink",
+	"recoverCode": "POST auth/recover/code", "recover": "POST auth/recover", "emailCode": "POST account/email/code", "emailChange": "POST account/email", "avatar": "POST account/avatar", "closeAccount": "POST account/close",
+	"overview": "GET client/overview", "register": "POST auth/register", "registerCode": "POST auth/register/code", "account": "GET account", "devices": "GET devices",
+	"claimCoupon": "POST coupons/claim", "giftPreview": "POST wallet/gifts/preview", "giftHistory": "GET wallet/gifts", "rewards": "GET wallet/rewards", "marketingRead": "POST marketing/read",
+	"store": "GET store", "coupons": "GET coupons", "quote": "POST store/quote",
+	"orders": "GET orders", "checkout": "POST orders", "wallet": "GET wallet", "history": "GET wallet/history",
+	"invites": "POST wallet/invites", "withdrawals": "GET wallet/withdrawals", "withdraw": "POST wallet/withdraw", "transfer": "POST wallet/transfer",
+	"redeem": "POST wallet/redeem", "advance": "POST account/advance", "approve": "POST auth/qr/approve",
+	"password": "POST auth/password", "logout": "POST auth/logout",
+}
+
+func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, error) {
+	switch op {
+	case "updateArm", "updateResume", "updateReconnect", "updateDiscard", "updateFailed", "updateShutdown":
+		return m.restart(ctx, op, b)
+	case "select", "selectRoute", "connect", "disconnect", "logout", "login", "claim":
+		m.cancelRestart()
+	}
+	if op == "updateFeed" || op == "updateFeedClose" {
+		return m.installerFeed(ctx, op, b)
+	}
+	if op == "updateLater" || op == "updateIgnore" {
+		return m.muteRelease(ctx, op, b)
+	}
+	if op == "updateStart" || op == "updateState" || op == "updateCancel" || op == "updateReady" {
+		return m.upgrade(ctx, op, b)
+	}
+	if op == "remote" || op == "foreground" || op == "updatePulse" {
+		if m.feed == nil {
+			return nil, invalid
+		}
+		// A panel-managed release doesn't require fetching a new signed bootstrap.
+		if op == "remote" && m.feed.Last.Fresh(time.Now()) && m.signup.Catalog != nil {
+			if err := m.refreshPanel(ctx, true); err != nil {
+				return nil, err
+			}
+		} else {
+			if e := m.configure(ctx, op); e != nil {
+				return nil, e
+			}
+			if op == "updatePulse" && remote.DirectDesktop(m.updateTarget().Platform) && m.c.Base == m.panelBase && time.Since(m.panelChecked) < 30*time.Minute {
+				m.reportRelease(ctx, false)
+				return m.remoteView(), nil
+			}
+			if err := m.refreshPanel(ctx, op == "remote"); err != nil && op == "remote" && m.signup.Catalog != nil {
+				return nil, err
+			}
+		}
+		return m.remoteView(), nil
+	}
+	if m.feed != nil && op != "status" && op != "disconnect" && op != "latencyState" && op != "latencyCancel" {
+		// Rendering local state never blocks. Serialize the first business
+		// request with refresh so a retired API cannot invalidate the session.
+		if op == "logout" && !m.feed.Last.Fresh(time.Now()) {
+			m.clear()
+			return m.status(), nil
+		}
+		if e := m.configure(ctx, op); e != nil {
+			switch op {
+			case "health":
+				m.stop()
+			case "logout":
+				m.clear()
+				return m.status(), nil
+			}
+			return nil, e
+		}
+		if !m.options.Desk && op != "logout" {
+			if m.panelBase != m.c.Base {
+				_ = m.refreshPanel(ctx, false)
+			}
+			d := m.feed.Last
+			if (op == "register" || op == "registerCode") && !m.canRegister() {
+				return nil, api.Error{Code: "disabled"}
+			}
+			if !m.effectiveFeatures().Support && strings.HasPrefix(op, "support") && op != "supportConsent" {
+				return nil, api.Error{Code: "disabled"}
+			}
+			if update := m.targetUpdate(d); update != nil && update.Required && op != "health" && op != "content" {
+				return nil, api.Error{Code: "update_required"}
+			}
+		}
+	}
+	c := m.c
+	var a struct {
+		Email, Password, Line, Group, ID, Mode string
+		System                                 bool
+	}
+	if json.Unmarshal(b, &a) != nil {
+		return nil, invalid
+	}
+	if op == "status" {
+		return m.status(), nil
+	}
+	if m.options.Desk {
+		return m.desk(ctx, op, b, a.ID, a.Email, a.Password)
+	}
+	if strings.HasPrefix(op, "support") || op == "content" {
+		return m.help(ctx, op, b, a.ID)
+	}
+	switch op {
+	case "disconnect":
+		m.stop()
+		return m.status(), nil
+	case "login", "qr", "claim":
+		if c.Token != "" {
+			return nil, invalid
+		}
+		var s api.Session
+		var e error
+		if op == "qr" {
+			pub, e := c.Key.PublicKey()
+			if e != nil {
+				return nil, e
+			}
+			var qr api.QR
+			e = c.Do(ctx, "POST", "/v1/auth/qr/start", api.QRStart{Name: m.options.Name, Public: pub}, &qr)
+			return qr, e
+		}
+		if op == "login" {
+			s, e = c.Login(ctx, a.Email, a.Password, m.options.Name)
+		} else {
+			if !id.MatchString(a.ID) {
+				return nil, invalid
+			}
+			e = c.Do(ctx, "POST", "/v1/auth/qr/claim", api.Code{Code: a.ID}, &s)
+		}
+		if e != nil {
+			return nil, e
+		}
+		m.c.Token = s.Token
+		m.sess.Session = s
+		m.reportRelease(ctx, true)
+		return m.status(), nil
+	}
+	if c.Token != "" && (op == "recover" || op == "recoverCode") {
+		return nil, invalid
+	}
+	if c.Token == "" && op != "register" && op != "registerCode" && op != "recoverCode" && op != "recover" {
+		return nil, api.Error{Code: "unauthorized"}
+	}
+	switch op {
+	case "latencyStart", "latencyState", "latencyCancel":
+		return m.lineLatencies(op, b)
+	case "noticeArticle":
+		if !articleID.MatchString(a.ID) {
+			return nil, invalid
+		}
+		return m.callJSON(ctx, "GET", "account/announcements/"+a.ID, nil)
+	case "marketingSync":
+		var input struct {
+			Version string `json:"version"`
+			Force   bool   `json:"force"`
+		}
+		if json.Unmarshal(b, &input) != nil {
+			return nil, invalid
+		}
+		if input.Version == "" || (!input.Force && time.Since(m.marketingChecked) < time.Minute) {
+			return map[string]bool{"changed": false}, nil
+		}
+		check, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		var result struct {
+			Version string `json:"version"`
+		}
+		if err := c.Do(check, "GET", "/v1/marketing/version", nil, &result); err != nil {
+			return nil, err
+		}
+		if result.Version == input.Version {
+			m.marketingChecked = time.Now()
+		}
+		return map[string]bool{"changed": result.Version != "" && result.Version != input.Version}, nil
+	case "networkSync":
+		var input struct {
+			Version string `json:"version"`
+			Force   bool   `json:"force"`
+		}
+		if json.Unmarshal(b, &input) != nil {
+			return nil, invalid
+		}
+		return m.syncNetwork(ctx, input.Version, input.Force)
+	case "select", "checkSelection":
+		if op == "select" {
+			m.cancelLatency()
+		}
+		return m.selectRoute(ctx, a.Line, a.Group, op == "checkSelection")
+	case "network", "diagnose":
+		n, e := c.Network(ctx)
+		if e != nil {
+			return nil, e
+		}
+		m.rememberNetwork(n, true)
+		if op == "network" {
+			return publicNetwork(n), nil
+		}
+		pool, e := m.roots(n)
+		if e != nil {
+			return nil, e
+		}
+		s, e := c.Choose(ctx, n.Lines, pool, "", 5*time.Second)
+		if s == nil {
+			return nil, e
+		}
+		if len(n.Checks) != 0 && api.CheckTargets(n.Checks) {
+			s.Close()
+			return append(s.Results, m.serviceChecks(ctx, n)...), nil
+		}
+		s.Close()
+		return s.Results, nil
+	case "connect":
+		// Cancel joins the worker. Its final snapshot is now immutable.
+		measured := m.latencies
+		m.cancelLatency()
+		if a.Line != "" && a.Group != "" {
+			return nil, invalid
+		}
+		// A missing selection after a refresh or relaunch is not permission to
+		// leave a previously selected group. Only an explicit select can do so.
+		if a.Line == "" && a.Group == "" {
+			a.Line, a.Group = m.sess.PreferredLine, m.sess.PreferredGroup
+		}
+		if m.active != nil {
+			return nil, api.Error{Code: "already_connected"}
+		}
+		// Connection fetches the network snapshot once per grant cycle and
+		// uses its current trust root. Keep only the explicit lab fallback.
+		roots, e := m.roots(api.Network{})
+		if e != nil {
+			return nil, e
+		}
+		live := &client.Connection{API: c, Timeout: 6 * time.Second, Line: a.Line, Group: a.Group, FallbackRoots: roots}
+		if m.feed != nil {
+			live.ApplyEndpoint(c.Base, time.Unix(m.feed.Last.Expires, 0))
+		}
+		if measured != nil && measured.err == nil && time.Since(measured.started) < networkInterval {
+			live.Latencies = measured.snapshot.Lines
+			live.LatencyVersion = measured.version
+			live.LatencyAt = measured.started
+		}
+		line, e := live.Connect(ctx)
+		if e != nil {
+			live.Close()
+			return nil, e
+		}
+		m.active = live
+		live.StartRecovery()
+		m.line = line
+		switch a.Mode {
+		case "vpn", "adapter":
+			if a.Mode == "adapter" && (a.System || m.options.TestTarget != "" || m.options.Desk || m.feed == nil || (m.options.Target.Platform != "windows" && m.options.Target.Platform != "linux")) {
+				m.stop()
+				return nil, invalid
+			}
+			p, err := packet.New(func(ctx context.Context, network, target string) (packet.Pipe, error) {
+				s, e := live.Open(ctx, network, target)
+				if e != nil {
+					return nil, e
+				}
+				return packet.Stream{TrackedStream: s}, nil
+			})
+			if err != nil {
+				m.stop()
+				return nil, err
+			}
+			if a.Mode == "adapter" {
+				m.adapter, err = desktopvpn.Start(p)
+				if err != nil {
+					m.stop()
+					return nil, api.Error{Code: "adapter_unavailable"}
+				}
+			} else {
+				m.packets.Store(p)
+			}
+		case "proxy":
+			m.proxy, e = serveProxy(live)
+			if e == nil && a.System {
+				if m.lease == nil || m.lease.Start(m.proxy.addr) != nil {
+					e = api.Error{Code: "proxy_conflict"}
+				}
+			}
+		case "probe":
+			if m.options.TestTarget == "" {
+				e = invalid
+			}
+		default:
+			e = invalid
+		}
+		if e == nil && m.options.TestTarget != "" {
+			e = m.echo(ctx)
+		}
+		if e != nil {
+			m.stop()
+			return nil, e
+		}
+		return m.status(), nil
+	case "health":
+		if m.adapter != nil && !m.adapter.Live() {
+			m.stop()
+			return nil, api.Error{Code: "adapter_unavailable"}
+		}
+		if m.active != nil {
+			l, e := m.active.Health(ctx)
+			if e != nil {
+				m.stop()
+				return nil, e
+			}
+			if l.ID != "" {
+				m.line = l
+			}
+			// The system tunnel has its own engine on Apple devices. It must
+			// observe new routes even while the main application is suspended.
+			if err := m.checkNetwork(ctx, false); errors.Is(err, api.Error{Code: "unauthorized"}) {
+				m.stop()
+				return nil, err
+			}
+		}
+		return m.status(), nil
+	}
+	endpoint := endpoints[op]
+	if op == "revoke" || op == "inspect" || op == "cancel" || op == "pay" {
+		if !id.MatchString(a.ID) {
+			return nil, invalid
+		}
+		switch op {
+		case "revoke":
+			endpoint = "DELETE devices/" + a.ID
+		case "inspect":
+			endpoint = "GET auth/qr/" + a.ID
+		case "pay":
+			endpoint = "POST orders/" + a.ID + "/pay"
+		case "cancel":
+			endpoint = "POST orders/" + a.ID + "/cancel"
+		}
+		b = nil
+	}
+	method, path, ok := strings.Cut(endpoint, " ")
+	if !ok {
+		return nil, invalid
+	}
+	var data json.RawMessage
+	var request any
+	if b != nil && method == "POST" {
+		request = b
+	}
+	e := c.Do(ctx, method, "/v1/"+path, request, &data)
+	if op == "overview" && e == nil {
+		m.marketingChecked = time.Now()
+		var snapshot struct {
+			Network   *api.Network `json:"network"`
+			InviteURL string       `json:"invite_url"`
+			Wallet    api.Wallet   `json:"wallet"`
+		}
+		if json.Unmarshal(data, &snapshot) == nil && snapshot.Network != nil {
+			n := *snapshot.Network
+			m.rememberNetwork(n, false)
+			// Normalize the directory even with an older panel. Retain unknown
+			// extensions elsewhere in the overview.
+			needsURL := snapshot.InviteURL == "" && snapshot.Wallet.Code != "" && m.feed != nil && len(m.feed.Last.Sites) > 0
+			var overview map[string]json.RawMessage
+			if err := json.Unmarshal(data, &overview); err != nil {
+				return nil, err
+			}
+			if needsURL {
+				if u, err := url.Parse(m.feed.Last.Sites[0]); err == nil && u.Scheme == "https" && u.Host != "" {
+					overview["invite_url"], _ = json.Marshal("https://" + u.Host + "/#/register?invite=" + url.QueryEscape(snapshot.Wallet.Code))
+				}
+			}
+			overview["network"], e = json.Marshal(publicNetwork(n))
+			if e != nil {
+				return nil, e
+			}
+			data, e = json.Marshal(overview)
+		}
+	}
+	if op == "logout" || e == nil && (op == "password" || op == "closeAccount" || op == "emailChange" || op == "revoke" && m.sess.Session.Device == a.ID) {
+		m.clear()
+	}
+	if op == "logout" {
+		return m.status(), nil
+	}
+	return data, e
+}
+func (m *Engine) roots(n api.Network) (*x509.CertPool, error) {
+	if len(n.Trust) == 0 && len(m.options.Root) > 0 {
+		cert, e := x509.ParseCertificate(m.options.Root)
+		if e != nil {
+			return nil, e
+		}
+		p := x509.NewCertPool()
+		p.AddCert(cert)
+		return p, nil
+	}
+	return client.Trust(n.Trust).Pool()
+}
+func (m *Engine) status() map[string]any {
+	state := map[string]any{"preferred_name": m.sess.PreferredName, "preferred_line": m.sess.PreferredLine, "preferred_group": m.sess.PreferredGroup, "logged": m.c.Token != "", "connected": m.active != nil, "line": m.line.ID, "name": m.line.Name, "lab": m.options.TestTarget != ""}
+	if m.active != nil {
+		state["capacity"] = m.active.Stats()
+		state["recovering"] = m.active.Recovering()
+		if m.adapter != nil {
+			state["adapter"] = m.adapter.Stats()
+			state["connected"] = m.adapter.Live()
+		}
+	}
+	if m.feed != nil && m.feed.Last.Fresh(time.Now()) {
+		state["remote"] = m.remoteView()
+	}
+	if m.lease != nil {
+		state["system"] = m.lease.Active()
+		state["proxy_warning"] = m.proxyWarning
+	}
+	if m.proxy != nil {
+		state["proxy"] = m.proxy.addr
+	}
+	return state
+}
+func (m *Engine) echo(ctx context.Context) error {
+	s, e := m.active.OpenProbe(ctx, "tcp", m.options.TestTarget)
+	if e != nil {
+		return e
+	}
+	defer s.CancelRead(0)
+	defer s.Close()
+	_ = s.SetDeadline(time.Now().Add(4 * time.Second))
+	msg := bytes.Repeat([]byte("FCP1"), 128)
+	if _, e = s.Write(msg); e != nil {
+		return e
+	}
+	recv := make([]byte, len(msg))
+	if _, e = io.ReadFull(s, recv); e != nil || !bytes.Equal(recv, msg) {
+		return errors.New("echo")
+	}
+	return nil
+}

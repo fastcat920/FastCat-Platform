@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <application android:allowBackup="false" android:label="FastCat local probe"/>
+    <instrumentation android:name=".Probe"
+        android:targetPackage="com.fastcat.platform.osprobe"/>
+</manifest>

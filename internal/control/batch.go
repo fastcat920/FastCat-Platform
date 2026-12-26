@@ -217,11 +217,14 @@ func (s *Server) issueBatch(q *request) (any, error) {
 	})
 	return api.Result{OK: true}, err
 }
+
+const campaignReceipts = `SELECT b.id AS key,b.title,b.recipients AS count,b.created,
+ (SELECT count(*) FROM coupon_recipients m JOIN coupons c ON m.coupon_id=c.id WHERE m.batch_id=b.id AND c.used IS NOT NULL) AS redeemed,coalesce((SELECT name FROM staff WHERE id=b.author),b.author) AS author,b.scope,
+ (SELECT c.data-'id' FROM coupons c JOIN coupon_recipients r ON c.id=r.coupon_id WHERE r.batch_id=b.id ORDER BY c.id LIMIT 1) AS offer
+ FROM coupon_batches b`
+
 func (s *Server) batches(q *request) (any, error) {
-	rows, e := s.DB.Query(q, `SELECT b.id,b.title,b.recipients,b.created,
- (SELECT count(*) FROM coupon_recipients m JOIN coupons c ON m.coupon_id=c.id WHERE m.batch_id=b.id AND c.used IS NOT NULL),coalesce((SELECT name FROM staff WHERE id=b.author),b.author),b.scope,
-  (SELECT c.data-'id' FROM coupons c JOIN coupon_recipients r ON c.id=r.coupon_id WHERE r.batch_id=b.id LIMIT 1)
- FROM coupon_batches b ORDER BY b.created DESC,b.id LIMIT 50`)
+	rows, e := s.DB.Query(q, campaignReceipts+" ORDER BY created DESC,key LIMIT 50")
 	if e != nil {
 		return nil, e
 	}

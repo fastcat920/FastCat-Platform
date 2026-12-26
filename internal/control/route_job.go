@@ -48,6 +48,7 @@ func (s *Server) routeApply(q *request) (any, error) {
 	if s.CA == nil || q.decode(&v) != nil || len(v.Digest) != 64 || !shortName.MatchString(v.Input.Key) {
 		return nil, bad
 	}
+	q.task = &taskContext{Reference: v.Input.Key, Jobs: []string{v.Input.Key}}
 	var result api.RouteJob
 	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		if _, e := tx.Exec(q, "SELECT pg_advisory_xact_lock(hashtextextended($1,6221))", v.Input.Key); e != nil {
@@ -227,7 +228,7 @@ func activateRoute(ctx context.Context, tx pgx.Tx, job api.RouteJob) error {
 			return e
 		}
 		if in.Folder != "" {
-			if _, e = tx.Exec(ctx, "INSERT INTO line_group_members(group_id,line_id) VALUES($1,$2)", in.Folder, p.Line); e != nil {
+			if _, e = tx.Exec(ctx, "INSERT INTO line_group_members(group_id,line_id,pinned) VALUES($1,$2,true)", in.Folder, p.Line); e != nil {
 				return e
 			}
 			if _, e = tx.Exec(ctx, "UPDATE line_groups SET version=version+1 WHERE id=$1", in.Folder); e != nil {

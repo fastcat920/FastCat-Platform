@@ -16,9 +16,11 @@ type preparedMachine struct {
 func (s *Server) prepareMachine(q *request) (any, error) {
 	var v struct {
 		preparedMachine
-		Previous *api.Machine `json:"previous,omitempty"`
+		Cloud         string       `json:"cloud"`
+		CloudRevision int64        `json:"cloud_revision"`
+		Previous      *api.Machine `json:"previous,omitempty"`
 	}
-	if q.decode(&v) != nil || v.ID != "" {
+	if q.decode(&v) != nil || v.ID != "" || (v.Cloud != "" && v.Previous != nil) {
 		return nil, bad
 	}
 	v.ID = "h-" + id()[:12]
@@ -50,6 +52,9 @@ func (s *Server) prepareMachine(q *request) (any, error) {
  AND ($5='' OR EXISTS(SELECT FROM front_pools WHERE id=$5 AND jsonb_array_length(members)<CASE WHEN EXISTS(SELECT FROM used_server_pools WHERE pool_id=$5) THEN 8 ELSE 128 END))`, v.ID, api.Hash([]byte(id())), v.preparedMachine, v.Address, v.Pool)
 		if err == nil && tag.RowsAffected() != 1 {
 			return conflict
+		}
+		if err == nil && v.Cloud != "" {
+			return changeCloudHost(q, tx, v.Cloud, v.ID, v.CloudRevision)
 		}
 		return err
 	})

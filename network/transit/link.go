@@ -134,14 +134,12 @@ func Duplex(ctx context.Context, left, right net.Conn, idle time.Duration, packe
 	defer right.Close()
 	finished := make(chan error, 2)
 	cp := func(dst, src net.Conn) {
-		size := 32768
-		if packets {
-			size = 65535
-		}
-		b := make([]byte, size)
+		reader := NewReader(src, packets)
+		defer reader.Release()
 		for {
 			src.SetReadDeadline(time.Now().Add(idle))
-			n, err := src.Read(b)
+			b, err := reader.Read()
+			n := len(b)
 			if n > 0 {
 				dst.SetWriteDeadline(time.Now().Add(10 * time.Second))
 				m, e := dst.Write(b[:n])

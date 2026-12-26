@@ -1,3 +1,18 @@
+.orderTimeline .line .right small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.orderTimeline .line .right {
+  font-variant-numeric: tabular-nums;
+}
+.orderTimeline.stack {
+  gap: 0;
+}
+.orderTimeline h3 {
+  margin: 0 0 6px;
+}
 .recordSearch,
 .orderFilters {
   display: grid;

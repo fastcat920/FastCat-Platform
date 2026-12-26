@@ -1,12 +1,19 @@
 package api
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strconv"
+)
 
 type Deployment struct {
 	Agent    string          `json:"agent"`
 	Revision int64           `json:"revision"`
 	Spec     json.RawMessage `json:"spec"`
 }
+
+// ConfigVersion scopes monotonic deployment revisions to one service.
+func (d Deployment) ConfigVersion() string { return d.Agent + "-" + strconv.FormatInt(d.Revision, 10) }
+
 type Observation struct {
 	Stats   *ServiceStats `json:"stats,omitempty"`
 	Desired int64         `json:"desired"`
@@ -29,9 +36,13 @@ type Path struct {
 	Group    string   `json:"group"`
 }
 type Group struct {
-	Name  string   `json:"name,omitempty"`
-	ID    string   `json:"id"`
-	Lines []string `json:"lines"`
+	Icon        string   `json:"icon,omitempty"`
+	Description string   `json:"description,omitempty"`
+	ManualOnly  bool     `json:"manual_only,omitempty"`
+	Primary     []string `json:"primary,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	ID          string   `json:"id"`
+	Lines       []string `json:"lines"`
 }
 
 // SelectableGroups omits the implicit one-line groups written by older

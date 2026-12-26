@@ -14,9 +14,10 @@ import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react'
-import { SectionTitle, Shell, useApp, Modal, Empty } from './ui'
+import { DetailReturn, SectionTitle, Shell, useApp, Modal, Empty } from './ui'
 import type { Screen } from './ui'
 import { describe } from './api'
+import { PageState } from './page-state'
 import { StaffBell } from './notification-desk'
 import type { Staff } from './contracts'
 
@@ -40,13 +41,13 @@ export const titles = {
   lines: '节点管理',
   egress: '路由管理',
   cloud: '云账号',
-  cloudHosts: '服务器',
+  cloudHosts: '云主机',
   storage: '对象存储',
   dns: '云解析',
   gtm: '流量调度',
   cf: 'CF 解析',
   certificates: '证书监控',
-  cloudConfig: '客户端配置',
+  cloudConfig: '自定义文件分发',
   noticeRules: '通知规则',
   noticeTemplates: '消息模板',
   noticeHistory: '发送记录',
@@ -55,15 +56,16 @@ export const titles = {
   mail: '邮件通知',
   desk: '在线会话',
   seats: '坐席管理',
+  reception: '接待设置',
+  serviceStats: '接待统计',
   replies: '快捷回复',
   assistant: 'AI 助手',
   knowledge: '知识库',
   models: '模型管理',
-  site: '官网内容',
   library: '公告',
   documents: '文档',
   versions: '版本发布',
-  config: '远程配置',
+  config: '客户端配置',
 
   audit: '操作审计',
   settings: '平台设置',
@@ -100,11 +102,11 @@ const areas: [Screen, PageKey[]][] = [
   ],
   [
     ['在线客服', Headset],
-    ['desk', 'seats', 'replies', 'assistant', 'knowledge', 'models'],
+    ['desk', 'seats', 'reception', 'serviceStats', 'replies', 'assistant', 'knowledge', 'models'],
   ],
   [
     ['内容与发布', BookOpen],
-    ['site', 'library', 'documents', 'versions', 'config'],
+    ['library', 'documents', 'versions', 'config'],
   ],
   [
     ['系统设置', Settings2],
@@ -123,6 +125,7 @@ const legacy: Record<string, PageKey> = {
   agent: 'assistant',
   AI助手: 'assistant',
   model: 'models',
+  site: 'library',
   内容管理: 'library',
   员工与审计: 'members',
   registration: 'members',
@@ -136,6 +139,11 @@ const legacy: Record<string, PageKey> = {
   服务器管理: 'servers',
   线路状态: 'lines',
   云服务器: 'cloudHosts',
+  服务器: 'cloudHosts',
+  客户端设置: 'config',
+  配置文件分发: 'cloudConfig',
+  远程配置: 'config',
+  客户端基础配置: 'config',
   域名与证书: 'cloud',
   domains: 'cloud',
   costs: 'cloud',
@@ -155,7 +163,17 @@ const legacy: Record<string, PageKey> = {
 }
 type Navigation = { staff: Staff; pages: PageKey[] }
 type Jump = {
+  origin?: string
+  trial?: { plan: string; months?: number; coupon?: string; title?: string }
+  region?: string
+  project?: string
+  instance?: string
+  page?: number
+  channel?: string
   promotion?: number
+  member?: number
+  orderNo?: string
+  account?: string
   email?: string
   id?: string
   filter?: string
@@ -215,6 +233,7 @@ export function WorkspaceFrame({ render }: { render: (page: PageKey) => ReactNod
   const [error, fail] = useState('')
   const [check, recheck] = useState(0)
   const [target, point] = useState<Jump>(nodeView)
+  const [navigationKey, remount] = useState(0)
   const [page, move] = useState<PageKey>(() => {
     const saved = api.session.section('menu')
     return (
@@ -275,10 +294,23 @@ export function WorkspaceFrame({ render }: { render: (page: PageKey) => ReactNod
       }
       if (guard.current && !(await guard.current())) return
       move(key)
+      const source = document.querySelector<HTMLDialogElement>('.detailPanel[open]')
+      if (source) {
+        history.replaceState({ ...history.state, drawerScroll: source.scrollTop }, '')
+        detail = { ...detail, origin: source.getAttribute('aria-label') || '详情' }
+      }
       point(detail)
       const hash =
         '#/console/' + key + (key === 'lines' && detail.filter === 'forwards' ? '?view=forwards' : '')
-      if (location.hash !== hash) history.pushState(history.state, '', hash)
+      if (location.hash !== hash || Object.keys(detail).length)
+        history.pushState({ ...history.state, drawerScroll: undefined, adminView: undefined }, '', hash)
+      else
+        history.replaceState(
+          { ...history.state, drawerScroll: undefined, adminView: undefined },
+          '',
+          hash,
+        )
+      remount((x) => x + 1)
       api.session.remember('menu', titles[key])
       window.scrollTo(0, 0)
     },
@@ -294,9 +326,10 @@ export function WorkspaceFrame({ render }: { render: (page: PageKey) => ReactNod
       const next = resolve(location.hash, api.session.section('servers'))
       move(next && auth?.pages.includes(next) ? next : 'overview')
       point(nodeView())
+      remount((x) => x + 1)
     }
-    window.addEventListener('hashchange', back)
-    return () => window.removeEventListener('hashchange', back)
+    window.addEventListener('popstate', back)
+    return () => window.removeEventListener('popstate', back)
   }, [api, auth, page])
   useEffect(() => {
     if (!auth) return
@@ -358,7 +391,20 @@ export function WorkspaceFrame({ render }: { render: (page: PageKey) => ReactNod
           </div>
         )}
         <section className="adminContent" aria-label={titles[activeTab]}>
-          <SectionTitle.Provider value={titles[page]}>{render(page)}</SectionTitle.Provider>
+          <PageState
+            key={page + '-' + navigationKey + '-' + auth.staff.revision}
+            scope={page + '/' + auth.staff.revision}
+            initial={target}
+            session={api.session}
+          >
+            {(restored) => (
+              <NavigationContext.Provider value={{ page, visit, target: restored, can, protect }}>
+                <DetailReturn.Provider value={restored.origin || ''}>
+                  <SectionTitle.Provider value={titles[page]}>{render(page)}</SectionTitle.Provider>
+                </DetailReturn.Provider>
+              </NavigationContext.Provider>
+            )}
+          </PageState>
         </section>
       </Shell>
     </NavigationContext.Provider>
@@ -395,23 +441,44 @@ export function RecordDrawer<T>({
     })
   }
   return (
-    <Modal drawer title={title} locked={locked} close={close}>
-      <div className="recordStep">
-        <button disabled={locked || index <= 0} onClick={() => choose(items[index - 1])}>
-          <ChevronLeft />
-          上一条
-        </button>
-        <span aria-live="polite">
-          {index + 1} / {items.length}
-        </span>
-        <button
-          disabled={locked || index < 0 || index >= items.length - 1}
-          onClick={() => choose(items[index + 1])}
-        >
-          下一条
-          <ChevronRight />
-        </button>
-      </div>
+    <Modal
+      drawer
+      detail="normal"
+      title={title}
+      locked={locked}
+      close={close}
+      actions={
+        items.length > 1 && (
+          <div className="recordStep">
+            <button
+              title="上一条"
+              aria-label="上一条"
+              disabled={locked || index <= 0}
+              onClick={(e) => {
+                e.currentTarget.closest('dialog')?.scrollTo(0, 0)
+                choose(items[index - 1])
+              }}
+            >
+              <ChevronLeft />
+            </button>
+            <span aria-live="polite">
+              {index + 1} / {items.length}
+            </span>
+            <button
+              title="下一条"
+              aria-label="下一条"
+              disabled={locked || index < 0 || index >= items.length - 1}
+              onClick={(e) => {
+                e.currentTarget.closest('dialog')?.scrollTo(0, 0)
+                choose(items[index + 1])
+              }}
+            >
+              <ChevronRight />
+            </button>
+          </div>
+        )
+      }
+    >
       <div key={key} className="stack">
         {children}
       </div>

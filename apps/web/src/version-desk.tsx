@@ -1,9 +1,14 @@
+import { EditorBar } from './ui'
 import { useState } from 'react'
+import type { WebDownload } from './contracts'
+import { useHistorySearch } from './history-search'
+import { useSpace } from './workspace'
+import { usePageState } from './page-state'
 import { Copy, Plus } from 'lucide-react'
-import { DesktopSettings, initialPolicy, type DesktopPolicy } from './desktop-policy'
+import { ReleaseSettings, ReleasePresets } from './desktop-policy'
+import { canInstall, currentPolicy, presetFor, withPolicy, type Release } from './release-presets'
 import { AdminTable } from './admin-table'
 import { Card, Empty, Modal, useApp, useLoad, useTask } from './ui'
-import type { WebDownload } from './contracts'
 
 export const platforms: Record<string, string> = {
   android: 'Android',
@@ -31,12 +36,6 @@ const errors: Record<string, string> = {
 }
 function fraction(n: number, d: number) {
   return d ? n + ' / ' + d + ' · ' + ((100 * n) / d).toFixed(1) + '%' : '—'
-}
-type Release = WebDownload & {
-  desktop?: DesktopPolicy
-  notes: string
-  rollout_bps: number
-  required_below?: number
 }
 type RecordItem = {
   revision: number
@@ -66,6 +65,7 @@ type Metrics = {
   restore_failures: number
 }
 type Studio = {
+  paused?: { platform: string; build: number; reason: string }[]
   auto_available: boolean
   current: number
   releases: Release[]
@@ -82,29 +82,136 @@ type Studio = {
   exceptions: { platform: string; build: number; step: string; recorded: number; devices: number }[]
 }
 function blank(platform: string, available = false): Release {
-  const desktop = ['macos', 'windows', 'linux'].includes(platform)
-  return {
-    platform,
-    desktop: desktop ? initialPolicy(available) : undefined,
-    version: '',
-    build: 0,
-    notes: '',
-    required_below: 0,
-    rollout_bps: 10000,
-    artifacts: [
-      {
-        arch: ['windows', 'linux'].includes(platform) ? 'x64' : 'universal',
-        format: formats[platform]?.[0] || 'appstore',
-        url: '',
-      },
-    ],
-  }
+  return presetFor(
+    {
+      platform,
+      version: '',
+      build: 0,
+      notes: '',
+      required_below: 0,
+      rollout_bps: 10000,
+      artifacts: [
+        {
+          arch: ['windows', 'linux'].includes(platform) ? 'x64' : 'universal',
+          format: formats[platform]?.[0] || 'appstore',
+          url: '',
+        },
+      ],
+    },
+    'daily',
+    available,
+  )
 }
 function version(r: { version: string; build: number }) {
   return r.version + ' (' + r.build + ')'
 }
+function VersionHistory() {
+  const { target } = useSpace()
+  const match = target.id?.match(/^([a-z]+)\/(\d+)$/)
+  const h = useHistorySearch<RecordItem>(
+    '/v1/admin/releases/history',
+    {
+      platform: ['平台', platforms],
+      version: ['版本号', 'text'],
+      build: ['构建号', 'number'],
+      revision: ['修订', 'number'],
+      action: ['变更', logActions],
+      published: ['发布时间', 'date'],
+    },
+    match
+      ? [
+          { field: 'platform', op: '=', value: match[1] },
+          { field: 'build', op: '=', value: match[2] },
+        ]
+      : [],
+  )
+  return (
+    <>
+      {h.filter}
+      {h.message ??
+        (h.data?.length ? (
+          <AdminTable
+            label="发布记录"
+            items={h.data}
+            rowKey={(x) => String(x.revision)}
+            columns={[
+              ['时间', (x) => new Date(x.published * 1000).toLocaleString('zh-CN', { hour12: false })],
+              ['修订', (x) => x.revision],
+              ['平台', (x) => platforms[x.platform] || x.platform],
+              ['版本（构建号）', version],
+              ['变更', (x) => logActions[x.action] || x.action],
+            ]}
+          />
+        ) : (
+          <Empty>{h.filtered ? '暂无符合条件的变更' : '暂无发布记录'}</Empty>
+        ))}
+      {h.pages}
+    </>
+  )
+}
+function UpdateExceptions() {
+  const h = useHistorySearch<Studio['exceptions'][number]>('/v1/admin/releases/exceptions', {
+    platform: ['平台', platforms],
+    build: ['构建号', 'number'],
+    step: ['事件', errors],
+    recorded: ['最近发生', 'date'],
+    devices: ['曾受影响设备', 'number'],
+  })
+  return (
+    <>
+      {h.filter}
+      {h.message ??
+        (h.data?.length ? (
+          <AdminTable
+            label="更新异常"
+            items={h.data}
+            rowKey={(x) => x.platform + '-' + x.build + '-' + x.step}
+            columns={[
+              [
+                '最近发生',
+                (x) => new Date(x.recorded * 1000).toLocaleString('zh-CN', { hour12: false }),
+              ],
+              ['平台', (x) => platforms[x.platform] || x.platform],
+              ['构建号', (x) => x.build],
+              ['事件', (x) => errors[x.step] || x.step],
+              ['曾受影响设备', (x) => x.devices],
+            ]}
+          />
+        ) : (
+          <Empty>{h.filtered ? '暂无符合条件的异常' : '暂无异常记录'}</Empty>
+        ))}
+      {h.pages}
+    </>
+  )
+}
 export function VersionDesk() {
   const { data, message } = useLoad<Studio>('/v1/admin/releases/studio')
+  const files = useLoad<WebDownload[]>('/v1/admin/releases/links')
+  function downloads(r: Release) {
+    const v = files.data?.find((x) => x.platform === r.platform)
+    return !files.data ? (
+      '待核实'
+    ) : v ? (
+      <span>
+        {v.version} · 构建 {v.build}
+        {v.build !== r.build && <small>沿用上次全量版</small>}
+      </span>
+    ) : (
+      '暂无公开下载'
+    )
+  }
+  function rate(r: Release) {
+    const x = data?.stats.find((s) => s.platform === r.platform && s.build === r.build)
+    if (!x || (!x.starts && !x.attempts)) return '暂无样本'
+    return (
+      <span>
+        下载 {fraction(x.download_failures, x.starts)}
+        {x.attempts > 0 && x.platform !== 'android' && (
+          <small>安装 {fraction(x.install_failures, x.attempts)}</small>
+        )}
+      </span>
+    )
+  }
   const { notify, reload, api } = useApp()
   const { busy, submit, run } = useTask()
   const [editor, set] = useState<{
@@ -112,9 +219,16 @@ export function VersionDesk() {
     action: Action
     previous: number
     editing: boolean
+    templateRevision: number
+    customMinimum: boolean
+    needsPreset: boolean
   }>()
   const [due, schedule] = useState('')
-  const [view, choose] = useState('当前版本')
+  const { target } = useSpace()
+  const [view, choose] = usePageState<string>(
+    'view',
+    target.filter === 'history' ? '发布记录' : '当前版本',
+  )
   if (!data) return message
   function open(action: Action, r?: Release) {
     schedule('')
@@ -123,6 +237,9 @@ export function VersionDesk() {
       release: r ? { ...r, rollout_bps: r.rollout_bps || 10000 } : blank('android'),
       previous: data!.current,
       editing: !!r,
+      templateRevision: 0,
+      customMinimum: !!r?.required_below && r.required_below !== r.build,
+      needsPreset: action === 'publish' && r?.rollout_bps === 0,
     })
   }
   const r = editor?.release
@@ -143,9 +260,7 @@ export function VersionDesk() {
     r && formats[r.platform]
       ? ['universal', 'arm64', 'x64', ...(r.platform === 'android' ? ['armv7'] : [])]
       : ['universal']
-  const compatible =
-    !!r &&
-    r.artifacts.every((a) => (r.platform === 'macos' ? a.format === 'dmg' : a.arch !== 'universal'))
+  const compatible = r && canInstall(r)
   const next = arches.find((arch) => !r?.artifacts.some((a) => a.arch === arch))
   return (
     <Card
@@ -175,6 +290,7 @@ export function VersionDesk() {
       </div>
       {view === '当前版本' && (
         <>
+          {files.message}
           {data.scheduled?.length > 0 && (
             <>
               <h3>定时发布</h3>
@@ -240,17 +356,27 @@ export function VersionDesk() {
                 [
                   '发布状态',
                   (x) => (
-                    <span className={'pill ' + (x.rollout_bps === 10000 ? 'green' : 'warn')}>
-                      {!x.rollout_bps
-                        ? '已暂停'
-                        : x.rollout_bps < 10000
-                          ? '灰度 ' + x.rollout_bps / 100 + '%'
-                          : x.required_below
-                            ? '强制更新'
-                            : '全量发布'}
-                    </span>
+                    <>
+                      <span className={'pill ' + (x.rollout_bps === 10000 ? 'green' : 'warn')}>
+                        {!x.rollout_bps
+                          ? '已暂停'
+                          : x.rollout_bps < 10000
+                            ? '灰度 ' + x.rollout_bps / 100 + '%'
+                            : x.required_below
+                              ? '强制更新'
+                              : '全量发布'}
+                      </span>
+                      {!x.rollout_bps && (
+                        <small>
+                          {data.paused?.find((p) => p.platform === x.platform && p.build === x.build)
+                            ?.reason || '请查看发布记录'}
+                        </small>
+                      )}
+                    </>
                   ),
                 ],
+                ['官网可下载版', downloads],
+                ['失败率', rate],
                 [
                   '更新说明',
                   (x) => (
@@ -320,57 +446,36 @@ export function VersionDesk() {
         <>
           <AdminTable
             label={view}
-            items={data.stats.filter((x) => ['windows', 'linux', 'macos'].includes(x.platform))}
+            items={data.stats.filter((x) =>
+              ['windows', 'linux', 'macos', 'android'].includes(x.platform),
+            )}
             rowKey={(x) => x.platform + version(x)}
             columns={[
               ['平台', (x) => platforms[x.platform]],
               ['版本（构建号）', version],
               ['下载失败 / 开始', (x) => fraction(x.download_failures, x.starts)],
-              ['安装成功 / 尝试', (x) => fraction(x.installed, x.attempts)],
-              ['安装失败', (x) => x.install_failures],
-              ['回退', (x) => x.rollbacks],
-              ['连接恢复 / 尝试', (x) => fraction(x.restored, x.resumes)],
-              ['恢复失败', (x) => x.restore_failures],
+              [
+                '安装成功 / 尝试',
+                (x) => (x.platform === 'android' ? '—' : fraction(x.installed, x.attempts)),
+              ],
+              ['安装失败', (x) => (x.platform === 'android' ? '—' : x.install_failures)],
+              ['回退', (x) => (x.platform === 'android' ? '—' : x.rollbacks)],
+              [
+                '连接恢复 / 尝试',
+                (x) => (x.platform === 'android' ? '—' : fraction(x.restored, x.resumes)),
+              ],
+              ['恢复失败', (x) => (x.platform === 'android' ? '—' : x.restore_failures)],
             ]}
           />
           <p className="caption">
-            每个版本按已登录设备去重，安装失败包含回退。没有回报结果的设备不计入成功。自动放量只使用当前灰度阶段的新样本。
+            每个版本按已登录设备去重，桌面安装失败包含回退。Android
+            仅上报下载情况，实际升级数见「版本统计」。没有回报结果的设备不计入成功。自动放量只使用当前灰度阶段的新样本。
           </p>
           <h3>近期异常</h3>
-          {data.exceptions?.length ? (
-            <AdminTable
-              label="近期异常"
-              items={data.exceptions}
-              rowKey={(x) => x.platform + x.build + x.step}
-              columns={[
-                [
-                  '最近发生',
-                  (x) => new Date(x.recorded * 1000).toLocaleString('zh-CN', { hour12: false }),
-                ],
-                ['平台', (x) => platforms[x.platform]],
-                ['构建号', (x) => x.build],
-                ['事件', (x) => errors[x.step] || '其他'],
-                ['曾受影响设备', (x) => x.devices],
-              ]}
-            />
-          ) : (
-            <Empty>暂无异常记录</Empty>
-          )}
+          <UpdateExceptions />
         </>
       )}
-      {view === '发布记录' && (
-        <AdminTable
-          label={view}
-          items={data.history}
-          rowKey={(x) => String(x.revision)}
-          columns={[
-            ['时间', (x) => new Date(x.published * 1000).toLocaleString('zh-CN', { hour12: false })],
-            ['平台', (x) => platforms[x.platform]],
-            ['版本（构建号）', version],
-            ['变更', (x) => logActions[x.action]],
-          ]}
-        />
-      )}
+      {view === '发布记录' && <VersionHistory />}
       {editor && r && (
         <Modal
           title={
@@ -381,8 +486,12 @@ export function VersionDesk() {
         >
           <form
             className="stack"
+            onInvalidCapture={(event) => {
+              const details = (event.target as HTMLElement).closest('details')
+              if (details) details.open = true
+            }}
             onSubmit={submit(async () => {
-              const timed = editor.action === 'publish' && !!r.desktop && !!due
+              const timed = editor.action === 'publish' && !!due
               if (timed && (!Number.isFinite(Date.parse(due)) || Date.parse(due) <= Date.now())) {
                 notify('请选择未来的发布时间', true)
                 return
@@ -390,17 +499,9 @@ export function VersionDesk() {
               await api.request('/v1/admin/releases/apply', {
                 publish_at: timed ? Math.floor(Date.parse(due) / 1000) : 0,
                 release:
-                  !r.desktop || editor.action !== 'publish'
-                    ? r
-                    : {
-                        ...r,
-                        desktop: {
-                          ...r.desktop,
-                          auto_rollout:
-                            r.desktop.auto_install && r.rollout_bps < 10000 && r.desktop.auto_rollout,
-                          mode: r.required_below ? 'normal' : r.desktop.mode,
-                        },
-                      },
+                  editor.action === 'publish' && (r.desktop || r.prompt)
+                    ? withPolicy(r, currentPolicy(r))
+                    : r,
                 previous: editor.previous,
                 action: editor.action,
               })
@@ -419,7 +520,11 @@ export function VersionDesk() {
                     disabled={editor.editing}
                     onChange={(e) => {
                       schedule('')
-                      patch(blank(e.target.value, data.auto_available))
+                      set({
+                        ...editor,
+                        customMinimum: false,
+                        release: blank(e.target.value, data.auto_available),
+                      })
                     }}
                   >
                     {Object.entries(platforms).map(([key, label]) => (
@@ -429,6 +534,24 @@ export function VersionDesk() {
                     ))}
                   </select>
                 </label>
+                <ReleasePresets
+                  release={r}
+                  change={(release) =>
+                    set({
+                      ...editor,
+                      release,
+                      customMinimum: false,
+                      needsPreset: false,
+                      templateRevision: editor.templateRevision + 1,
+                    })
+                  }
+                  available={data.auto_available}
+                />
+                {editor.needsPreset && (
+                  <p className="infraError" role="alert">
+                    该版本已暂停。重新发布前请先选择模板。如需沿用暂停前的发布范围，请关闭抽屉并选择「恢复发布」。
+                  </p>
+                )}
                 <div className="releasePair">
                   <label>
                     版本号
@@ -449,7 +572,14 @@ export function VersionDesk() {
                       max={2100000000}
                       placeholder="例如 120"
                       value={r.build || ''}
-                      onChange={(e) => patch({ build: Number(e.target.value) })}
+                      onChange={(e) => {
+                        const build = Number(e.target.value)
+                        patch({
+                          build,
+                          required_below:
+                            r.required_below && !editor.customMinimum ? build || 1 : r.required_below,
+                        })
+                      }}
                     />
                   </label>
                 </div>
@@ -540,76 +670,24 @@ export function VersionDesk() {
                     添加其他架构
                   </button>
                 )}
-                <label>
-                  发布方式
-                  <select
-                    value={
-                      r.required_below
-                        ? 'required'
-                        : r.rollout_bps > 0 && r.rollout_bps < 10000
-                          ? 'partial'
-                          : 'full'
-                    }
-                    onChange={(e) =>
-                      patch({
-                        required_below: e.target.value === 'required' ? r.build || 1 : 0,
-                        rollout_bps: e.target.value === 'partial' ? (r.desktop ? 500 : 1000) : 10000,
-                      })
-                    }
-                  >
-                    <option value="full">全量发布</option>
-                    <option value="partial">灰度发布</option>
-                    <option value="required">强制更新</option>
-                  </select>
-                </label>
-                {['windows', 'linux', 'macos'].includes(r.platform) && (
-                  <DesktopSettings
-                    due={due}
-                    schedule={(v) => {
-                      schedule(v)
-                      if (!r.desktop) patch({ desktop: initialPolicy(false) })
-                    }}
-                    policy={r.desktop || initialPolicy(false)}
-                    change={(desktop) => patch({ desktop })}
-                    available={data.auto_available}
-                    compatible={compatible}
-                    required={!!r.required_below}
-                    partial={r.rollout_bps < 10000}
-                  />
-                )}
-                {!!r.required_below && (
-                  <label>
-                    低于此构建号必须更新
-                    <input
-                      type="number"
-                      min={1}
-                      max={r.build}
-                      value={r.required_below}
-                      onChange={(e) => patch({ required_below: Number(e.target.value) })}
-                    />
-                  </label>
-                )}
-                {r.rollout_bps > 0 && r.rollout_bps < 10000 && (
-                  <label>
-                    灰度比例（%）
-                    <input
-                      type="number"
-                      required
-                      min={0.01}
-                      max={99.99}
-                      step={0.01}
-                      defaultValue={r.rollout_bps / 100}
-                      onChange={(e) =>
-                        patch({
-                          rollout_bps: Math.min(
-                            9999,
-                            Math.max(1, Math.round(Number(e.target.value) * 100)),
-                          ),
-                        })
-                      }
-                    />
-                  </label>
-                )}
+                <ReleaseSettings
+                  key={r.platform}
+                  templateRevision={editor.templateRevision}
+                  due={due}
+                  schedule={schedule}
+                  release={r}
+                  change={(release) =>
+                    set({
+                      ...editor,
+                      release,
+                      customMinimum:
+                        !!release.required_below &&
+                        !!r.required_below &&
+                        (editor.customMinimum || release.required_below !== r.required_below),
+                    })
+                  }
+                  available={data.auto_available}
+                />
               </>
             ) : (
               <>
@@ -623,23 +701,30 @@ export function VersionDesk() {
                 </p>
               </>
             )}
-            <button
-              className="primary"
-              disabled={
-                busy ||
-                !!(
-                  editor.action === 'publish' &&
-                  r.desktop?.auto_install &&
-                  (!data.auto_available || !compatible)
-                )
-              }
-            >
-              {busy
-                ? '正在处理…'
-                : due && r.desktop && editor.action === 'publish'
-                  ? '确认定时发布'
-                  : '确认' + actions[editor.action]}
-            </button>
+            <EditorBar busy={busy}>
+              <button
+                className="primary"
+                disabled={
+                  busy ||
+                  editor.needsPreset ||
+                  !!(
+                    editor.action === 'publish' &&
+                    r.desktop?.auto_install &&
+                    (!data.auto_available || !compatible)
+                  )
+                }
+              >
+                {busy
+                  ? '正在处理…'
+                  : editor.action === 'publish' && r.required_below
+                    ? due
+                      ? '确认定时强制更新'
+                      : '确认强制更新'
+                    : due && editor.action === 'publish'
+                      ? '确认定时发布'
+                      : '确认' + actions[editor.action]}
+              </button>
+            </EditorBar>
           </form>
         </Modal>
       )}

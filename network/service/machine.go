@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fastcat.local/platform/network/internal/retrylog"
 	"fmt"
 	"log"
 	"os"
@@ -212,11 +213,13 @@ func (m *Machine) runService(ctx context.Context, slot api.ServiceSlot) error {
 
 func (m *Machine) Run(ctx context.Context) error {
 	defer m.Close()
+	failures := retrylog.New("machine sync failed")
+	defer failures.Flush()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
-		if err := m.Sync(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("machine sync failed (%T)", err)
+		if err := m.Sync(ctx); ctx.Err() == nil {
+			failures.Observe(err)
 		}
 		select {
 		case <-ctx.Done():

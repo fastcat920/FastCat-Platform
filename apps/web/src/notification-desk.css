@@ -15,7 +15,13 @@
   width: 17px;
   height: 17px;
 }
-.adminShell .deskList .stack > button[aria-label='值班设置'] {
+.adminShell .deskShift {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.adminShell .deskShift > button {
+  flex: auto;
   height: auto;
   white-space: normal;
   line-height: 1.4;

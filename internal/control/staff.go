@@ -20,6 +20,7 @@ var staffSchema string
 
 func (s *Server) staffRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/staff/login", s.wrap(s.staffLogin, "login"))
+	m.HandleFunc("POST /v1/admin/session/renew", s.wrap(s.renewStaff, "admin"))
 	m.HandleFunc("GET /v1/admin/me", s.wrap(func(q *request) (any, error) { return q.staff, nil }, "admin"))
 	m.HandleFunc("POST /v1/admin/logout", s.wrap(s.staffLogout, "admin"))
 	m.HandleFunc("POST /v1/admin/staff", s.wrap(s.addStaff, "admin"))
@@ -36,39 +37,42 @@ func permitted(role, pattern string) bool {
 	if role == "manager" {
 		return true
 	}
-	if pattern == "GET /v1/admin/announcements/{article}/stats" || pattern == "GET /v1/admin/announcements/options" || pattern == "POST /v1/admin/announcements/preview" || pattern == "GET /v1/admin/announcements" || pattern == "POST /v1/admin/announcements" {
+	if pattern == "POST /v1/admin/announcements/distribution" || pattern == "GET /v1/admin/announcements/{article}/stats" || pattern == "GET /v1/admin/announcements/options" || pattern == "POST /v1/admin/announcements/preview" || pattern == "GET /v1/admin/announcements" || pattern == "POST /v1/admin/announcements" {
 		return role == "publisher" || role == "support"
+	}
+	if pattern == "POST /v1/admin/support/check-links" {
+		return role == "support" || role == "publisher"
 	}
 	if role == "support" {
 		switch pattern {
-		case "GET /v1/admin/catalog", "GET /v1/admin/content/notice", "GET /v1/admin/content", "POST /v1/admin/content", "POST /v1/admin/members/search", "POST /v1/admin/members/{id}/manage", "GET /v1/admin/members/{id}/activity", "POST /v1/admin/lookup", "POST /v1/admin/members/batch":
+		case "GET /v1/admin/members/{id}/traffic", "GET /v1/admin/catalog", "GET /v1/admin/content/notice", "GET /v1/admin/content", "POST /v1/admin/content", "POST /v1/admin/members/search", "POST /v1/admin/members/{id}/manage", "GET /v1/admin/members/{id}/activity", "GET /v1/admin/members/{id}/entitlements", "POST /v1/admin/lookup", "POST /v1/admin/members/batch":
 			return true
 		}
 	}
 	switch pattern {
-	case "GET /v1/admin/alerts", "POST /v1/admin/alerts/{id}/ack":
+	case "GET /v1/admin/alerts/{id}", "POST /v1/admin/alerts/search", "POST /v1/admin/tasks/search", "GET /v1/admin/tasks/{id}", "GET /v1/admin/alerts", "POST /v1/admin/alerts/{id}/ack":
 		return role == "ops" || role == "publisher"
-	case "GET /v1/admin/navigation", "POST /v1/admin/workbench", "GET /v1/admin/me", "POST /v1/admin/logout":
+	case "POST /v1/admin/session/renew", "GET /v1/admin/navigation", "POST /v1/admin/workbench", "GET /v1/admin/me", "POST /v1/admin/logout":
 		return true
-	case "POST /v1/admin/orders/assign", "POST /v1/admin/orders/{id}/cancel", "POST /v1/admin/orders/{id}/complete", "POST /v1/admin/orders/search", "GET /v1/admin/refunds", "GET /v1/admin/reconcile/channels", "POST /v1/admin/reconcile", "GET /v1/admin/summary", "POST /v1/admin/withdrawals/search", "POST /v1/admin/withdrawals/{id}", "GET /v1/admin/withdrawals", "GET /v1/admin/withdrawals/{id}", "POST /v1/admin/ledger":
+	case "GET /v1/admin/orders/{id}/history", "POST /v1/admin/orders/assign", "POST /v1/admin/orders/{id}/cancel", "POST /v1/admin/orders/{id}/complete", "POST /v1/admin/orders/search", "GET /v1/admin/refunds", "POST /v1/admin/refunds/search", "GET /v1/admin/reconcile/channels", "POST /v1/admin/reconcile", "GET /v1/admin/summary", "POST /v1/admin/withdrawals/search", "POST /v1/admin/withdrawals/{id}", "POST /v1/admin/withdrawals/{id}/payment", "GET /v1/admin/withdrawals", "GET /v1/admin/withdrawals/{id}", "POST /v1/admin/ledger":
 		return role == "finance"
-	case "POST /v1/admin/invitation-links", "GET /v1/admin/referral-overview", "POST /v1/admin/promoters", "POST /v1/admin/promoters/update", "POST /v1/admin/referral-rewards", "GET /v1/admin/gift-batches", "POST /v1/admin/gift-batches", "POST /v1/admin/gift-batches/export", "POST /v1/admin/gift-batches/cards", "GET /v1/admin/promotions", "POST /v1/admin/promotions", "GET /v1/admin/coupon-templates", "POST /v1/admin/coupon-templates", "POST /v1/admin/coupon-templates/revoke", "POST /v1/admin/marketing/quote", "POST /v1/admin/plans/remove", "POST /v1/admin/plans/sort", "POST /v1/admin/members/batch", "GET /v1/admin/access-groups", "POST /v1/admin/access-groups", "POST /v1/admin/plans/switch", "POST /v1/admin/plans/save", "POST /v1/admin/plans/edit", "POST /v1/admin/members/search", "GET /v1/admin/members/{id}/activity", "POST /v1/admin/members/{id}/manage", "POST /v1/admin/accounts", "POST /v1/admin/lookup", "POST /v1/admin/benefits", "POST /v1/admin/coupons", "POST /v1/admin/gifts", "POST /v1/admin/campaigns/preview", "POST /v1/admin/campaigns/issue", "GET /v1/admin/campaigns", "POST /v1/admin/plans", "POST /v1/admin/products", "POST /v1/admin/campaigns/price", "GET /v1/admin/plans/{id}/lines", "POST /v1/admin/plans/{id}/lines", "POST /v1/admin/marketing", "GET /v1/admin/referral-policy", "POST /v1/admin/referral-policy":
+	case "POST /v1/admin/invitation-links", "GET /v1/admin/referral-overview", "POST /v1/admin/promoters", "POST /v1/admin/promoters/update", "POST /v1/admin/referral-rewards", "GET /v1/admin/gift-batches", "POST /v1/admin/gift-batches", "POST /v1/admin/gift-batches/export", "POST /v1/admin/gift-batches/history", "POST /v1/admin/gift-batches/cards", "GET /v1/admin/promotions", "POST /v1/admin/promotions", "GET /v1/admin/coupon-templates", "POST /v1/admin/coupon-templates", "POST /v1/admin/coupon-templates/revoke", "POST /v1/admin/coupon-templates/impact", "POST /v1/admin/marketing/trial", "POST /v1/admin/marketing/quote", "POST /v1/admin/plans/remove", "POST /v1/admin/plans/sort", "POST /v1/admin/members/batch", "GET /v1/admin/access-groups", "POST /v1/admin/access-groups", "POST /v1/admin/plans/switch", "POST /v1/admin/plans/save", "POST /v1/admin/plans/edit", "POST /v1/admin/members/search", "GET /v1/admin/members/{id}/activity", "GET /v1/admin/members/{id}/entitlements", "POST /v1/admin/members/{id}/manage", "POST /v1/admin/accounts", "POST /v1/admin/lookup", "POST /v1/admin/benefits", "POST /v1/admin/coupons", "POST /v1/admin/gifts", "POST /v1/admin/campaigns/preview", "POST /v1/admin/campaigns/issue", "POST /v1/admin/campaigns/search", "GET /v1/admin/campaigns", "POST /v1/admin/plans", "POST /v1/admin/products", "POST /v1/admin/campaigns/price", "GET /v1/admin/plans/{id}/lines", "POST /v1/admin/plans/{id}/lines", "POST /v1/admin/marketing", "GET /v1/admin/referral-policy", "POST /v1/admin/referral-policy":
 		return role == "operator"
 	case "GET /v1/admin/catalog":
 		return role == "operator" || role == "finance"
 	case "POST /v1/admin/front-pools/sort", "POST /v1/admin/lines/sort", "GET /v1/admin/lines/{id}/removal", "POST /v1/admin/lines/{id}/remove", "GET /v1/admin/agents/{id}/removal", "POST /v1/admin/agents/{id}/remove",
-		"GET /v1/admin/maintenance", "POST /v1/admin/maintenance/preview", "POST /v1/admin/maintenance/apply", "POST /v1/admin/maintenance/{id}/cancel", "GET /v1/admin/routes/gtm", "GET /v1/admin/routes/paths", "POST /v1/admin/routes/{id}/switch", "GET /v1/admin/routes/traffic", "GET /v1/admin/machines/{id}/samples", "GET /v1/admin/machines/{id}/samples/{span}", "GET /v1/admin/machines/{id}/onboarding", "POST /v1/admin/routes/{id}/diagnose", "POST /v1/admin/egress/import", "GET /v1/admin/proxies", "POST /v1/admin/proxies/save", "POST /v1/admin/proxies/{id}/remove", "POST /v1/admin/proxies/{id}/probe", "GET /v1/admin/egress", "POST /v1/admin/egress/save", "POST /v1/admin/egress/{id}/remove", "POST /v1/admin/routes/batch/preview", "POST /v1/admin/routes/batch/apply", "GET /v1/admin/front-pools/sync", "POST /v1/admin/front-pools/{id}/sync", "GET /v1/admin/line-groups", "POST /v1/admin/line-groups/save", "POST /v1/admin/line-groups/{id}/preview", "POST /v1/admin/line-groups/{id}/publish", "POST /v1/admin/line-groups/{id}/remove", "GET /v1/admin/front-pools", "POST /v1/admin/front-pools/save", "POST /v1/admin/front-pools/{id}/remove", "POST /v1/admin/routes/preview", "POST /v1/admin/routes/apply", "POST /v1/admin/routes/{id}/archive", "POST /v1/admin/routes/{id}/cancel", "GET /v1/admin/routes", "GET /v1/admin/forwards", "POST /v1/admin/forwards", "POST /v1/admin/forwards/remove", "GET /v1/admin/machines", "POST /v1/admin/machines/prepare", "POST /v1/admin/machines/{id}/discard", "POST /v1/admin/machines/invite", "GET /v1/admin/enrollment-origin", "POST /v1/admin/machines/{id}/change", "POST /v1/admin/machines/{id}/archive", "GET /v1/admin/operational-counts", "GET /v1/admin/network", "POST /v1/admin/lines/{id}/settings", "GET /v1/admin/deployments/{id}",
+		"GET /v1/admin/maintenance", "GET /v1/admin/maintenance/batch/{batch}", "POST /v1/admin/maintenance/preview", "POST /v1/admin/maintenance/apply", "POST /v1/admin/maintenance/{id}/cancel", "GET /v1/admin/routes/gtm", "GET /v1/admin/routes/paths", "POST /v1/admin/routes/{id}/switch", "GET /v1/admin/routes/traffic", "GET /v1/admin/machines/{id}/samples", "GET /v1/admin/machines/{id}/samples/{span}", "GET /v1/admin/machines/{id}/onboarding", "POST /v1/admin/routes/{id}/diagnose", "POST /v1/admin/egress/import", "GET /v1/admin/proxies", "POST /v1/admin/proxies/save", "POST /v1/admin/proxies/{id}/remove", "POST /v1/admin/proxies/{id}/probe", "GET /v1/admin/egress", "POST /v1/admin/egress/{id}/simulate", "POST /v1/admin/egress/save", "POST /v1/admin/egress/{id}/remove", "POST /v1/admin/routes/batch/preview", "POST /v1/admin/routes/batch/apply", "GET /v1/admin/front-pools/sync", "POST /v1/admin/front-pools/{id}/sync", "POST /v1/admin/line-groups/layout", "POST /v1/admin/line-groups/batch/preview", "POST /v1/admin/line-groups/batch/publish", "GET /v1/admin/line-groups", "POST /v1/admin/line-groups/save", "POST /v1/admin/line-groups/{id}/preview", "POST /v1/admin/line-groups/{id}/publish", "POST /v1/admin/line-groups/{id}/remove", "GET /v1/admin/front-pools", "POST /v1/admin/front-pools/save", "POST /v1/admin/front-pools/{id}/remove", "POST /v1/admin/routes/preview", "POST /v1/admin/routes/apply", "POST /v1/admin/routes/{id}/archive", "POST /v1/admin/routes/{id}/cancel", "GET /v1/admin/routes", "GET /v1/admin/forwards", "POST /v1/admin/forwards", "POST /v1/admin/forwards/remove", "GET /v1/admin/machines", "POST /v1/admin/machines/prepare", "POST /v1/admin/machines/{id}/discard", "POST /v1/admin/machines/invite", "GET /v1/admin/enrollment-origin", "POST /v1/admin/machines/{id}/change", "POST /v1/admin/machines/{id}/archive", "GET /v1/admin/operational-counts", "GET /v1/admin/network", "POST /v1/admin/lines/{id}/settings", "GET /v1/admin/deployments/{id}",
 		"POST /v1/admin/deployments/preview", "POST /v1/admin/deployments/apply", "POST /v1/admin/enrollments/{id}/cancel",
 		"POST /v1/admin/quick-fronts", "POST /v1/admin/quick-exits", "POST /v1/admin/enrollments", "POST /v1/admin/deployments", "GET /v1/admin/paths", "POST /v1/admin/paths", "GET /v1/admin/fleet", "POST /v1/admin/lines",
-		deskPattern, "GET /v1/admin/cloud/inventory", "POST /v1/admin/cloud/accounts", "POST /v1/admin/cloud/expenses", "GET /v1/admin/cloud/costs/{month}", "POST /v1/admin/cloud/change/preview", "POST /v1/admin/cloud/change/apply", "POST /v1/admin/cloud/{id}/mirror",
+		deskPattern, "POST /v1/admin/cloud-references", "GET /v1/admin/cloud-hosts", "POST /v1/admin/cloud-hosts/{id}", "GET /v1/admin/cloud/inventory", "POST /v1/admin/cloud/accounts", "POST /v1/admin/cloud/expenses", "GET /v1/admin/cloud/costs/{month}", "POST /v1/admin/cloud/change/preview", "POST /v1/admin/cloud/change/apply", "POST /v1/admin/cloud/{id}/mirror",
 		"POST /v1/admin/cloud/preview", "POST /v1/admin/cloud/confirm", "POST /v1/admin/cloud/link", "GET /v1/admin/cloud", "POST /v1/admin/cloud/{id}/reconcile", "POST /v1/admin/notices/{id}/retry":
 		return role == "ops"
-	case "GET /v1/admin/releases/links", "GET /v1/admin/releases/studio", "POST /v1/admin/releases/apply", "GET /v1/admin/site", "POST /v1/admin/site", "POST /v1/admin/releases/preview", "GET /v1/admin/releases", "GET /v1/admin/releases/downloads", "POST /v1/admin/releases", "GET /v1/admin/content/guide", "GET /v1/admin/content/notice", "GET /v1/admin/content", "POST /v1/admin/content":
+	case "POST /v1/admin/site/history/{page}/{locale}", "POST /v1/admin/releases/compare", "GET /v1/admin/releases/links", "GET /v1/admin/releases/studio", "POST /v1/admin/releases/history", "POST /v1/admin/releases/exceptions", "POST /v1/admin/releases/config-history", "POST /v1/admin/releases/apply", "GET /v1/admin/site", "POST /v1/admin/releases/preview", "GET /v1/admin/releases", "GET /v1/admin/releases/downloads", "POST /v1/admin/releases", "POST /v1/admin/content/guides/search", "GET /v1/admin/content/guides/{id}/references", "GET /v1/admin/content/guide", "GET /v1/admin/content/notice", "GET /v1/admin/content", "POST /v1/admin/content":
 		return role == "publisher"
-	case "GET /v1/admin/inbox/telegram", "POST /v1/admin/inbox/telegram/link", "POST /v1/admin/inbox/telegram/unlink", "GET /v1/admin/inbox", "POST /v1/admin/inbox/list", "POST /v1/admin/inbox/receipt", "GET /v1/admin/inbox/preferences", "POST /v1/admin/inbox/preferences", "GET /v1/admin/support/duty", "POST /v1/admin/support/duty", "POST /v1/admin/support/presence",
+	case "POST /v1/admin/support/queue", "POST /v1/admin/support/{id}/preview", "POST /v1/admin/support/{id}/context", "POST /v1/admin/support/{id}/history", "POST /v1/admin/support/{id}/handback", "POST /v1/admin/support/{id}/summary", "GET /v1/admin/support/targets", "POST /v1/admin/support/{id}/transfer", "POST /v1/admin/support/heartbeat", "GET /v1/admin/inbox/telegram", "POST /v1/admin/inbox/telegram/link", "POST /v1/admin/inbox/telegram/unlink", "GET /v1/admin/inbox", "POST /v1/admin/inbox/list", "POST /v1/admin/inbox/receipt", "GET /v1/admin/inbox/preferences", "POST /v1/admin/inbox/preferences", "GET /v1/admin/support/duty", "POST /v1/admin/support/duty", "POST /v1/admin/support/presence",
 		"GET /v1/admin/support/push/status", "POST /v1/admin/support/push/register", "POST /v1/admin/support/push/presence", "POST /v1/admin/support/push/unregister",
 		"GET /v1/admin/support/ai/knowledge", "GET /v1/admin/support/ai/documents/{id}", "POST /v1/admin/support/ai/retrieve", "GET /v1/admin/support/ai/options", "POST /v1/admin/support/ai/draft",
-		"GET /v1/admin/support/reply-categories", "POST /v1/admin/support/reply-categories", "GET /v1/admin/support/replies", "POST /v1/admin/support/replies", "POST /v1/admin/support/draft", "GET /v1/admin/support", "POST /v1/admin/support/{id}/claim", "POST /v1/admin/support/{id}/close", "POST /v1/admin/support/{id}/release",
+		"GET /v1/admin/support/reply-categories", "POST /v1/admin/support/reply-categories", "GET /v1/admin/support/replies", "POST /v1/admin/support/replies/search", "POST /v1/admin/support/snippets", "POST /v1/admin/support/replies", "POST /v1/admin/support/draft", "GET /v1/admin/support", "POST /v1/admin/support/{id}/claim", "POST /v1/admin/support/{id}/close", "POST /v1/admin/support/{id}/release",
 		"POST /v1/admin/support/{id}/diagnose", "POST /v1/admin/support/{id}/refresh", "POST /v1/admin/support/messages",
 		"POST /v1/admin/support/send", "POST /v1/admin/support/read", "GET /v1/admin/support/files/{id}", "POST /v1/admin/support/suggest":
 		return role == "support"
@@ -79,9 +83,16 @@ func (s *Server) operator(q *request, token string) error {
 	if subtle.ConstantTimeCompare([]byte(token), []byte(s.Admin)) == 1 && len(token) >= 32 {
 		q.staff = api.Staff{ID: "bootstrap", Name: "部署管理员", Role: "manager", Roles: []string{"manager"}, Enabled: true}
 	} else {
-		e := s.DB.QueryRow(q, `SELECT s.id,s.name,s.role,s.email,s.enabled,array_prepend(s.role,s.extra_roles),s.revision,s.pending_review,t.public_key FROM staff_sessions t JOIN staff s ON t.staff_id=s.id
-   WHERE s.enabled AND t.digest=$1 AND t.expires>$2`, q.token, time.Now().Unix()).Scan(&q.staff.ID, &q.staff.Name, &q.staff.Role, &q.staff.Email, &q.staff.Enabled, &q.staff.Roles, &q.staff.Revision, &q.staff.PendingReview, &q.key)
+		e := s.DB.QueryRow(q, `SELECT s.id,s.name,s.role,s.email,s.enabled,array_prepend(s.role,s.extra_roles),s.revision,s.pending_review,t.public_key,
+ s.seat_only AND s.role<>'manager',coalesce(d.supervisor AND d.seat_enabled,false),NOT coalesce(d.seat_enabled,true),coalesce(d.capabilities,'{profile,orders,ai,diagnose,transfer}')
+ FROM staff_sessions t JOIN staff s ON t.staff_id=s.id LEFT JOIN notification_duty d ON d.staff_id=s.id
+ LEFT JOIN accounts a ON a.id=s.account_id
+ WHERE s.enabled AND t.digest=$1 AND t.expires>$2 AND (a.id IS NULL OR (NOT a.suspended AND a.closed_at=0))
+ AND (NOT s.seat_only OR s.role='manager' OR coalesce(d.seat_enabled,true))`, q.token, time.Now().Unix()).Scan(&q.staff.ID, &q.staff.Name, &q.staff.Role, &q.staff.Email, &q.staff.Enabled, &q.staff.Roles, &q.staff.Revision, &q.staff.PendingReview, &q.key, &q.seatOnly, &q.supervisor, &q.seatDisabled, &q.seatCaps)
 		if e != nil {
+			if errors.Is(e, pgx.ErrNoRows) {
+				q.w.Header().Set("X-FCP-Session", "expired")
+			}
 			return e
 		}
 		if e = s.proof(q, q.key, token); e != nil {
@@ -91,13 +102,51 @@ func (s *Server) operator(q *request, token string) error {
 	if (q.staff.ID != "bootstrap" || (s.BootstrapManagerOnly && q.r.Pattern != "POST /v1/admin/staff")) && q.r.Method == "POST" && strings.HasPrefix(q.r.Pattern, "POST /v1/admin/staff") {
 		return forbidden
 	}
-	if !slices.ContainsFunc(q.staff.Roles, func(role string) bool { return permitted(role, q.r.Pattern) }) {
+	if !q.seatPermitted() || !slices.ContainsFunc(q.staff.Roles, func(role string) bool { return permitted(role, q.r.Pattern) }) {
 		if e := s.auditStart(q, "denied"); e != nil {
 			return e
 		}
 		return forbidden
 	}
 	return nil
+}
+
+func (q *request) seatCan(action string) bool {
+	return q.staff.ID == "bootstrap" || slices.Contains(q.seatCaps, action)
+}
+
+// Keep the limited identity out of member, billing and publishing actions,
+// even when a client calls the underlying endpoint directly.
+func (q *request) seatPermitted() bool {
+	p := q.r.Pattern
+	if q.seatDisabled && strings.Contains(p, "/admin/support") && !q.staff.HasRole("manager") {
+		return p == "GET /v1/admin/support/duty" || p == "POST /v1/admin/support/push/unregister"
+	}
+	switch p {
+	case "POST /v1/admin/support/{id}/handback", "POST /v1/admin/support/{id}/summary", "POST /v1/admin/support/ai/draft", "POST /v1/admin/support/draft":
+		if !q.seatCan("ai") {
+			return false
+		}
+	case "POST /v1/admin/support/{id}/diagnose", "POST /v1/admin/support/{id}/refresh":
+		if !q.seatCan("diagnose") {
+			return false
+		}
+	case "GET /v1/admin/support/targets", "POST /v1/admin/support/{id}/transfer":
+		if !q.seatCan("transfer") {
+			return false
+		}
+	}
+	if !q.seatOnly {
+		return true
+	}
+	switch p {
+	case "POST /v1/admin/session/renew", "GET /v1/admin/navigation", "POST /v1/admin/workbench", "GET /v1/admin/me", "POST /v1/admin/logout":
+		return true
+	case "POST /v1/admin/support/replies", "POST /v1/admin/support/reply-categories":
+		return false
+	}
+	// permitted() also checks the exact method and registered route.
+	return strings.Contains(p, "/admin/support") || strings.Contains(p, "/admin/inbox")
 }
 func (s *Server) auditStart(q *request, outcome string) error {
 	target := q.r.PathValue("id")
@@ -120,7 +169,7 @@ func (s *Server) auditDone(q *request, err error) error {
 	// Finish the audit even when the client disconnects after committing.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(q), 3*time.Second)
 	defer cancel()
-	_, e := s.DB.Exec(ctx, "UPDATE audit_events SET outcome=$2 WHERE id=$1", q.auditID, result)
+	_, e := s.DB.Exec(ctx, "UPDATE audit_events SET outcome=$2,task=$3 WHERE id=$1", q.auditID, result, q.task)
 	return e
 }
 func (s *Server) auditLog(q *request) (any, error) {
@@ -293,8 +342,19 @@ func (s *Server) updateStaff(q *request, action string, in api.StaffRoles) (any,
 	})
 	return api.Result{OK: true}, err
 }
+func (s *Server) renewStaff(q *request) (any, error) {
+	now := time.Now().Unix()
+	var expires int64
+	err := s.DB.QueryRow(q, `UPDATE staff_sessions SET expires=greatest(expires,least(renew_until,$2::bigint+86400))
+ WHERE digest=$1 AND expires>$2 AND staff_id=$3 RETURNING expires`, q.token, now, q.staff.ID).Scan(&expires)
+	return map[string]int64{"expires": expires}, err
+}
 func (s *Server) staffLogin(q *request) (any, error) {
-	var v api.Login
+	var v struct {
+		api.Login
+		Remember bool `json:"remember"`
+		Browser  bool `json:"browser"`
+	}
 	if q.decode(&v) != nil || email(v.Email) == "" || len(v.Password) > 72 {
 		return nil, bad
 	}
@@ -304,7 +364,7 @@ func (s *Server) staffLogin(q *request) (any, error) {
 	var r api.StaffAuth
 	var hash []byte
 	u := &r.Staff
-	e := s.DB.QueryRow(q, "SELECT "+staffFields+",secret FROM staff WHERE email=$1 AND enabled", email(v.Email)).Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.Enabled, &u.Roles, &u.Revision, &u.PendingReview, &hash)
+	e := s.DB.QueryRow(q, "SELECT "+staffFields+",secret FROM staff WHERE email=$1 AND enabled AND NOT EXISTS(SELECT FROM accounts a WHERE a.id=staff.account_id AND (a.suspended OR a.closed_at<>0)) AND (NOT seat_only OR role='manager' OR NOT EXISTS(SELECT FROM notification_duty d WHERE d.staff_id=staff.id AND NOT d.seat_enabled))", email(v.Email)).Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.Enabled, &u.Roles, &u.Revision, &u.PendingReview, &hash)
 	if errors.Is(e, pgx.ErrNoRows) {
 		bcrypt.GenerateFromPassword([]byte(v.Password), bcrypt.DefaultCost)
 		return nil, unauthorized
@@ -316,10 +376,19 @@ func (s *Server) staffLogin(q *request) (any, error) {
 		return nil, unauthorized
 	}
 	r.Token = id()
-	r.Expires = time.Now().Add(2 * time.Hour).Unix()
+	now := time.Now()
+	r.Expires = now.Add(2 * time.Hour).Unix()
+	var limit int64
+	if v.Browser {
+		limit = now.Add(7 * 24 * time.Hour).Unix()
+		r.Expires = now.Add(24 * time.Hour).Unix()
+		if v.Remember {
+			r.Expires = limit
+		}
+	}
 	e = pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
-		tag, e := tx.Exec(q, `INSERT INTO staff_sessions(digest,staff_id,public_key,expires)
-    SELECT $1,id,$2,$3 FROM staff WHERE id=$4 AND enabled AND secret=$5 AND revision=$6 FOR SHARE`, api.Hash([]byte(r.Token)), v.Public, r.Expires, u.ID, hash, u.Revision)
+		tag, e := tx.Exec(q, `INSERT INTO staff_sessions(digest,staff_id,public_key,expires,renew_until)
+    SELECT $1,id,$2,$3,$7 FROM staff WHERE id=$4 AND enabled AND secret=$5 AND revision=$6 FOR SHARE`, api.Hash([]byte(r.Token)), v.Public, r.Expires, u.ID, hash, u.Revision, limit)
 		if e != nil {
 			return e
 		}

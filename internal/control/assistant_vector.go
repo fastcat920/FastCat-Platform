@@ -18,7 +18,7 @@ const aiVectorJoin = `
  LEFT JOIN support_ai_vectors v ON v.document=k.document AND v.part=k.part AND v.model=m.id
    AND v.model_revision=m.revision AND v.provider_revision=p.revision `
 
-const aiCollectionsSQL = `SELECT c.id,c.revision,c.name,c.description,c.enabled,c.mode,coalesce(c.embedding,'') AS embedding,
+const aiCollectionsSQL = `SELECT c.id,c.revision,c.name,c.description,c.enabled,c.auto_reply,c.mode,coalesce(c.embedding,'') AS embedding,
  stats.chunks,stats.indexed FROM support_ai_collections c
  CROSS JOIN LATERAL (
    SELECT count(*) AS chunks,count(v.document) AS indexed

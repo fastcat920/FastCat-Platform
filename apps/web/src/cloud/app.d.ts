@@ -11,6 +11,7 @@ export function mountCloud(
   scope: HTMLElement,
   route: CloudRoute,
   request: (action: string, data: unknown) => Promise<unknown>,
-  go: (target: 'servers' | 'cloudflare', id: string) => void,
+  go: (target: 'managed' | 'servers' | 'cloudflare' | 'alerts', id: string) => void,
   selected?: string,
+  place?: { region?: string; project?: string; instance?: string; page?: number },
 ): { beforeLeave: () => boolean | Promise<boolean>; dispose: () => void }

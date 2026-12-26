@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,17 +32,29 @@ func workspacePages(employee api.Staff) []string {
 	add("finance", "orders", "ledger", "reconcile", "withdrawals")
 	add("ops", "servers", "lines", "egress", "cloud", "cloudHosts", "storage", "dns", "gtm", "cf", "certificates", "cloudConfig", "tgbot")
 	add("support", "desk", "replies", "knowledge")
-	add("publisher", "site", "library", "documents", "versions", "config")
-	add("manager", "payments", "seats", "assistant", "models", "audit", "settings", "push", "mail", "noticeRules", "noticeTemplates", "noticeHistory")
+	add("publisher", "library", "documents", "versions", "config")
+	add("manager", "payments", "seats", "reception", "serviceStats", "assistant", "models", "audit", "settings", "push", "mail", "noticeRules", "noticeTemplates", "noticeHistory")
 	return pages
 }
 
 func (s *Server) workspaceRoutes(m *http.ServeMux) {
+	s.historyRoutes(m)
 	m.HandleFunc("GET /v1/admin/navigation", s.wrap(func(q *request) (any, error) {
-		return map[string]any{"pages": workspacePages(q.staff), "staff": q.staff}, nil
+		pages := workspacePages(q.staff)
+		if q.seatOnly {
+			pages = []string{"overview", "desk"}
+		}
+		if q.seatDisabled && !q.staff.HasRole("manager") {
+			pages = slices.DeleteFunc(pages, func(p string) bool { return p == "desk" || p == "knowledge" || p == "replies" })
+		}
+		return map[string]any{"pages": pages, "staff": q.staff, "supervisor": q.supervisor || q.staff.HasRole("manager")}, nil
 	}, "admin"))
 	m.HandleFunc("POST /v1/admin/workbench", s.wrap(s.workbench, "admin"))
 	m.HandleFunc("GET /v1/admin/alerts", s.wrap(s.alerts, "admin"))
+	m.HandleFunc("GET /v1/admin/alerts/{id}", s.wrap(s.alertDetail, "admin"))
+	m.HandleFunc("GET /v1/admin/tasks/{id}", s.wrap(s.taskDetail, "admin"))
+	m.HandleFunc("POST /v1/admin/tasks/search", s.wrap(s.searchTasks, "admin"))
+	m.HandleFunc("POST /v1/admin/alerts/search", s.wrap(s.searchAlerts, "admin"))
 	m.HandleFunc("GET /v1/admin/seats", s.wrap(s.seats, "admin"))
 	m.HandleFunc("POST /v1/admin/seats/{id}/return", s.wrap(s.returnThread, "admin"))
 	m.HandleFunc("POST /v1/admin/ledger", s.wrap(s.staffLedger, "admin"))
@@ -91,7 +104,7 @@ func (s *Server) workbench(q *request) (any, error) {
 			}
 		}
 		if q.staff.HasRole("support") {
-			if err := query("support", `SELECT count(*) FILTER(WHERE assigned IS NULL) waiting, count(*) FILTER(WHERE assigned=$1) active,
+			if err := query("support", `SELECT count(*) FILTER(WHERE assigned IS NULL AND NOT ai_active) waiting, count(*) FILTER(WHERE assigned=$1) active,
       count(*) FILTER(WHERE EXISTS(SELECT FROM support_messages m WHERE m.thread_id=t.id AND NOT m.from_staff AND m.seq>t.staff_seen)) unread
       FROM support_threads t WHERE latest>0 AND NOT closed AND (account_id IS NOT NULL OR guest_until>$2) AND (assigned IS NULL OR assigned=$1)`, q.staff.ID, time.Now().Unix()); err != nil {
 				return err
@@ -99,14 +112,10 @@ func (s *Server) workbench(q *request) (any, error) {
 		}
 		ops, publisher := q.staff.HasRole("ops"), q.staff.HasRole("publisher")
 		if ops || publisher {
-			if err := query("issues", `SELECT kind,object,level,opened,id FROM operation_alerts WHERE resolved=0 AND ($1 OR ($2 AND kind='configuration')) ORDER BY opened DESC LIMIT 50`, ops, publisher); err != nil {
+			if err := query("issues", `SELECT kind,object,level,opened,id,label,count(*) OVER() total FROM (`+issueSource+`) a WHERE active AND ($1 OR ($2 AND kind='configuration')) ORDER BY opened DESC LIMIT 50`, ops, publisher); err != nil {
 				return err
 			}
-			if err := query("tasks", `SELECT id,actor,action,target,outcome,floor(extract(epoch FROM occurred))::bigint created FROM audit_events
-       WHERE occurred>=to_timestamp($1) AND occurred<to_timestamp($2) AND
-        (($3 AND action IN ('POST /v1/admin/maintenance/apply','POST /v1/admin/routes/apply','POST /v1/admin/cloud/confirm'))
-        OR ($4 AND action IN ('POST /v1/admin/releases','POST /v1/admin/releases/apply','POST /v1/admin/content','POST /v1/admin/site')))
-        ORDER BY occurred DESC LIMIT 200`, filter.From, filter.Until, ops, publisher); err != nil {
+			if err := query("tasks", `SELECT t.*,count(*) OVER() total FROM (`+taskSource(q)+`) t WHERE sort_key>=to_timestamp($1) AND sort_key<to_timestamp($2) ORDER BY sort_key DESC,id DESC LIMIT 200`, filter.From, filter.Until); err != nil {
 				return err
 			}
 		}
@@ -115,36 +124,41 @@ func (s *Server) workbench(q *request) (any, error) {
 	return data, err
 }
 
-func (s *Server) alerts(q *request) (any, error) {
-	return projection(q, s.DB, `SELECT a.id,a.kind,a.object,a.level,a.opened,a.acknowledged,a.resolved,coalesce(s.name,a.staff_id,'') actor,
-  coalesce(l.name,m.name,j.spec->>'name',a.object) label,
-  coalesce((SELECT jsonb_agg(jsonb_build_object('id',n.id,'created',n.created,'state',n.state,'attempts',n.attempts)) FROM notices n WHERE n.topic='alert' AND n.ref IN (a.id,a.id||'-critical',a.id||'-warning')),'[]') notices
-  FROM operation_alerts a LEFT JOIN staff s ON s.id=a.staff_id LEFT JOIN lines l ON a.kind='line' AND l.id=a.object LEFT JOIN machines m ON a.kind='agent' AND m.id=a.object LEFT JOIN resource_jobs j ON j.id=a.object
-  WHERE $1 OR a.kind='configuration' ORDER BY (a.resolved=0) DESC,a.opened DESC LIMIT 500`, q.staff.HasRole("ops"))
-}
 func (s *Server) seats(q *request) (any, error) {
 	now := time.Now().Unix()
-	rows, err := projection(q, s.DB, `SELECT s.id,s.name,s.enabled,s.desk_seen,notification_on_duty(s.id,extract(epoch FROM now())::bigint) AS duty,coalesce((SELECT auto_assign FROM notification_duty d WHERE d.staff_id=s.id),false) AS automatic,
-  coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'latest',latest)) FROM support_threads WHERE assigned=s.id AND NOT closed),'[]') chats,
-  (SELECT count(DISTINCT thread_id) FROM support_messages WHERE from_staff AND actor=s.id AND created>=$1) handled
-  FROM staff s WHERE role IN ('manager','support') OR 'support'=ANY(extra_roles) ORDER BY s.name,s.id`, now-86400)
+	rows, err := projection(q, s.DB, `SELECT s.id,s.name,s.enabled,s.desk_seen,s.email,s.role,s.employee,
+s.id=$3 AS self,coalesce(a.member_no,0) AS member_no,(s.seat_only AND s.role<>'manager') AS seat_only,
+coalesce(d.seat_enabled,true) AS seat_enabled,coalesce(d.supervisor,false) AS supervisor,
+coalesce(d.max_capacity,50) AS max_capacity,coalesce(d.revision,0) AS revision,coalesce(d.capabilities,$5::text[]) AS capabilities,
+notification_foreground(s.id,$1) AS foreground,notification_pushable(s.id,$1) AS pushable,
+coalesce((p.config->>'autoAssign')::boolean,false) AS dispatch_enabled,
+notification_available(s.id,$1) AND coalesce((p.config->>'autoAssign')::boolean,false) AS available,notification_on_duty(s.id,$1) AS duty,coalesce(d.auto_assign,false) AS automatic,
+coalesce(d.mode,'auto') mode,coalesce(d.capacity,5) capacity,coalesce(d.start_min,540) start_min,coalesce(d.end_min,1080) end_min,
+notification_desk_eligible(s.id) AS eligible,
+coalesce($4::boolean AND s.enabled AND NOT s.pending_review AND NOT a.suspended AND a.closed_at=0
+ AND (s.employee OR s.role='support' OR (s.role='manager' AND s.id=$3)),false) AS editable,
+CASE WHEN d.mode='schedule' THEN $1::bigint-($1::bigint+28800)%86400+d.start_min*60+CASE WHEN (($1::bigint+28800)%86400)/60>=d.start_min THEN 86400 ELSE 0 END ELSE 0 END next_shift,
+  coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'latest',latest,'round',round_no)) FROM support_threads t WHERE t.assigned=s.id AND `+liveDeskThread+`),'[]') chats,
+  (SELECT count(DISTINCT thread_id) FROM support_messages WHERE from_staff AND actor=s.id AND created>=$2) handled
+  FROM staff s LEFT JOIN notification_duty d ON d.staff_id=s.id JOIN desk_policy p ON p.singleton LEFT JOIN accounts a ON a.id=s.account_id WHERE s.role IN ('manager','support') OR s.employee OR 'support'=ANY(s.extra_roles) ORDER BY s.name,s.id`, now, now-86400, q.staff.ID, q.staff.Role == "manager", defaultSeatCapabilities)
 	if err != nil {
 		return nil, err
 	}
 	var waiting, oldest int64
-	err = s.DB.QueryRow(q, `SELECT count(*),coalesce(min(t.latest),0) FROM support_threads t WHERE t.latest>0 AND t.assigned IS NULL AND NOT t.closed AND (t.account_id IS NOT NULL OR t.guest_until>$1)`, now).Scan(&waiting, &oldest)
+	err = s.DB.QueryRow(q, `SELECT count(*),coalesce(min(coalesce(w.waiting_since,t.latest)),0) FROM support_threads t LEFT JOIN notification_waiting w ON w.thread_id=t.id WHERE t.latest>0 AND t.assigned IS NULL AND `+liveDeskThread, now).Scan(&waiting, &oldest)
 	return map[string]any{"seats": rows, "waiting": waiting, "oldest": oldest}, err
 }
 func (s *Server) returnThread(q *request) (any, error) {
 	var in struct {
 		Owner string `json:"owner"`
+		Round int64  `json:"round"`
 	}
-	if q.decode(&in) != nil || in.Owner == "" {
+	if q.decode(&in) != nil || in.Owner == "" || in.Round < 0 {
 		return nil, bad
 	}
 	key := q.r.PathValue("id")
 	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
-		tag, e := tx.Exec(q, "UPDATE support_threads SET assigned=NULL WHERE id=$1 AND assigned=$2 AND NOT closed", key, in.Owner)
+		tag, e := tx.Exec(q, "UPDATE support_threads SET assigned=NULL WHERE id=$1 AND assigned=$2 AND NOT closed AND ($3::bigint=0 OR round_no=$3)", key, in.Owner, in.Round)
 		if e != nil {
 			return e
 		}
@@ -172,32 +186,42 @@ func (f browseFilter) valid() bool {
 }
 
 func (s *Server) staffLedger(q *request) (any, error) {
-	var f browseFilter
-	if q.decode(&f) != nil || !f.valid() {
+	var f struct {
+		browseFilter
+		Member    int64
+		Reference string
+		Source    string
+	}
+	if q.decode(&f) != nil || !f.valid() || f.Member < 0 || len(f.Reference) > 128 || (f.Source != "" && f.Source != "order" && f.Source != "withdrawal") || (f.Source != "" && f.Reference == "") {
 		return nil, bad
 	}
 	// Aggregate filtered rows before pagination, and link the other half of
 	// a transfer by account as well as reference (keys are user supplied).
 	const statement = `WITH hits AS (
- SELECT t.seq,t.pocket,t.delta,t.after_value,t.event,t.created,a.email,
+ SELECT t.seq,t.pocket,t.delta,t.after_value,t.event,t.created,a.email,o.id order_id,rf.reference refund_id,
  CASE WHEN t.event='gift' THEN '••••'||coalesce(g.suffix,'') ELSE coalesce(o.order_no,t.reference) END reference,
  CASE WHEN t.event='transfer' THEN (SELECT jsonb_build_object('pocket',p.pocket,'delta',p.delta,'balance',p.after_value)
    FROM money_ledger p WHERE p.event=t.event AND p.account_id=t.account_id AND p.reference=t.reference AND p.pocket<>t.pocket) END peer
  FROM money_ledger t JOIN accounts a ON a.id=t.account_id
- LEFT JOIN orders o ON o.id=t.reference AND t.event IN ('order','referral','change_return','purchase','refund','deposit','release')
+ LEFT JOIN refunds rf ON rf.reference=t.reference AND t.event IN ('refund','referral_refund')
+ LEFT JOIN orders o ON o.id=coalesce(rf.order_id,t.reference) AND t.event IN ('order','referral','change_return','purchase','refund','referral_refund','deposit','release')
  LEFT JOIN gifts g ON t.event='gift' AND g.hash=t.reference
  WHERE ($1='' OR strpos(lower(a.email),lower($1))>0 OR strpos(coalesce(o.order_no,''),$1)>0 OR (t.event NOT IN ('gift') AND t.reference=$1))
- AND ($2='' OR t.pocket=$2) AND ($3='' OR t.event=$3) AND t.created>=$4 AND ($5::bigint=0 OR t.created<$5)
+ AND ($7::bigint=0 OR a.member_no=$7) AND ($8::text='' OR CASE $9::text WHEN 'order' THEN o.id=$8 WHEN 'withdrawal' THEN t.event IN ('withdraw','withdrawal_return') AND t.reference=$8 ELSE t.event<>'gift' AND (t.reference=$8 OR o.id=$8) END) AND ($2='' OR t.pocket=$2) AND ($3='' OR t.event=$3) AND t.created>=$4 AND ($5::bigint=0 OR t.created<$5)
  ) SELECT jsonb_build_object('total',count(*),
  'summary',coalesce((SELECT jsonb_agg(d) FROM (SELECT pocket,sum(greatest(0,delta)) income,-sum(least(0,delta)) expense,sum(delta) net FROM hits GROUP BY pocket)d),'[]'),
  'rows',coalesce((SELECT jsonb_agg(d) FROM (SELECT * FROM hits ORDER BY seq DESC LIMIT 50 OFFSET $6)d),'[]')) FROM hits`
 	var result json.RawMessage
-	err := s.DB.QueryRow(q, statement, f.Search, f.State, f.Kind, f.From, f.Until, f.Offset).Scan(&result)
+	err := s.DB.QueryRow(q, statement, f.Search, f.State, f.Kind, f.From, f.Until, f.Offset, f.Member, f.Reference, f.Source).Scan(&result)
 	return result, err
 }
 func (s *Server) marketing(q *request) (any, error) {
-	var f browseFilter
-	if q.decode(&f) != nil || !f.valid() {
+	var f struct {
+		browseFilter
+		Member  int64
+		OrderID string
+	}
+	if q.decode(&f) != nil || !f.valid() || f.Member < 0 || len(f.OrderID) > 128 || (f.View != "coupons" && (f.Member != 0 || f.OrderID != "")) {
 		return nil, bad
 	}
 	var view string
@@ -218,17 +242,17 @@ func (s *Server) marketing(q *request) (any, error) {
     FROM money_ledger t JOIN accounts a ON a.id=t.account_id LEFT JOIN orders o ON o.id=t.reference
     LEFT JOIN accounts c ON c.id=o.account_id WHERE t.event='referral' AND t.pocket='commission' AND $6::bigint>0`
 	case "coupons":
-		view = `SELECT a.email,c.data->>'title' title,c.template_id,c.source,coalesce(nullif(c.awarded_at,0),(c.data->>'from')::bigint) created,(c.data->>'until')::bigint expires,
+		view = `SELECT a.email,a.member_no,o.id order_id,c.data->>'title' title,c.template_id,c.source,coalesce(nullif(c.awarded_at,0),(c.data->>'from')::bigint) created,(c.data->>'until')::bigint expires,
     CASE WHEN c.voided_at>0 THEN 'void' WHEN c.used IS NOT NULL THEN 'used' WHEN c.reserved IS NOT NULL THEN 'reserved' WHEN (c.data->>'until')::bigint<=$6 THEN 'expired'
      WHEN (c.data->>'from')::bigint>$6 THEN 'future' ELSE 'ready' END state,
-    coalesce(o.order_no,'') reference,a.email||' '||coalesce(c.data->>'title','')||' '||coalesce(o.order_no,'') haystack,c.id sort_id
-    FROM coupons c JOIN accounts a ON a.id=c.account_id LEFT JOIN orders o ON o.id=coalesce(c.used,c.reserved) WHERE ($7::text='' OR c.template_id::text=$7)`
+    coalesce(o.order_no,o.id,'') reference,a.email||' '||coalesce(c.data->>'title','')||' '||coalesce(o.order_no,'') haystack,c.id sort_id
+    FROM coupons c JOIN accounts a ON a.id=c.account_id LEFT JOIN orders o ON o.id=coalesce(c.used,c.reserved) WHERE ($7::text='' OR c.template_id::text=$7) AND ($8::bigint=0 OR a.member_no=$8) AND ($9::text='' OR o.id=$9)`
 	default:
 		return nil, bad
 	}
 	args := []any{f.Search, f.State, f.From, f.Until, f.Offset, time.Now().Unix()}
 	if f.View == "coupons" {
-		args = append(args, f.Kind)
+		args = append(args, f.Kind, f.Member, f.OrderID)
 	}
 	return projection(q, s.DB, `SELECT to_jsonb(item)-'sort_id'-'haystack' data,count(*) OVER() total FROM (`+view+`) item
   WHERE ($1='' OR strpos(lower(haystack),lower($1))>0) AND ($2='' OR state=$2) AND created>=$3 AND ($4::bigint=0 OR created<$4)
@@ -278,16 +302,22 @@ func (s *Server) previewOffer(q *request) (any, error) {
 }
 
 func (s *Server) staffWithdrawals(q *request) (any, error) {
-	var f browseFilter
+	var f struct {
+		browseFilter
+		Owner string
+	}
 	if q.decode(&f) != nil || !f.valid() {
 		return nil, bad
 	}
 	return projection(q, s.DB, `SELECT w.id,a.email,w.created,w.amount,w.method,w.status state,
   CASE WHEN char_length(w.destination)>4 THEN right(w.destination,4) ELSE '' END suffix,
-  w.decision_at,w.reason,coalesce(r.name,w.reviewer) reviewer,count(*) OVER() total
+  w.decision_at,w.reason,coalesce(r.name,w.reviewer) reviewer,count(*) OVER() total,
+  CASE WHEN w.status='approved' THEN coalesce(p.stage,'verify') ELSE '' END payment,
+  coalesce(p.revision,0) revision, coalesce((SELECT jsonb_agg(jsonb_build_object('stage',e.stage,'recorded',e.recorded,'note',e.note,'receipt',e.receipt,'operator',coalesce(u.name,'历史记录')) ORDER BY e.revision DESC) FROM payout_events e LEFT JOIN staff u ON u.id=e.actor WHERE e.withdrawal=w.id),'[]'::jsonb) payments
   FROM withdrawals w JOIN accounts a ON a.id=w.account_id LEFT JOIN staff r ON r.id=w.reviewer
-  WHERE ($1='' OR strpos(lower(a.email),lower($1))>0 OR w.id=$1) AND ($2='' OR w.status=$2) AND ($3='' OR w.method=$3)
+  LEFT JOIN LATERAL (SELECT stage,revision FROM payout_events WHERE withdrawal=w.id ORDER BY revision DESC LIMIT 1) p ON true
+  WHERE ($7::text='' OR a.email=$7) AND ($1='' OR strpos(lower(a.email),lower($1))>0 OR w.id=$1) AND ($2='' OR w.status=$2 OR (w.status='approved' AND coalesce(p.stage,'verify')=$2)) AND ($3='' OR w.method=$3)
     AND w.created>=$4 AND ($5::bigint=0 OR w.created<$5)
   ORDER BY (w.status='requested') DESC,CASE WHEN w.status='requested' THEN w.created ELSE -w.created END,w.id
-  LIMIT 50 OFFSET $6`, strings.TrimSpace(f.Search), f.State, f.Kind, f.From, f.Until, f.Offset)
+  LIMIT 50 OFFSET $6`, strings.TrimSpace(f.Search), f.State, f.Kind, f.From, f.Until, f.Offset, f.Owner)
 }

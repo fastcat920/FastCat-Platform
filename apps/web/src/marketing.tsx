@@ -1,4 +1,6 @@
 import { useState, type ReactNode } from 'react'
+import { useSpace } from './workspace'
+import { usePageState } from './page-state'
 import { Calculator } from 'lucide-react'
 import { AdminTable } from './admin-table'
 import { FieldFilter, matches, type Condition, type Fields } from './field-filter'
@@ -100,7 +102,8 @@ export function MarketingList<T>({
 }
 
 export function TrialButton() {
-  const [open, show] = useState(false)
+  const { target } = useSpace()
+  const [open, show] = usePageState('trial-open', !!target.trial)
   return (
     <>
       <button onClick={() => show(true)}>
@@ -111,12 +114,22 @@ export function TrialButton() {
     </>
   )
 }
+type TrialChoice = { id: string; title: string; reason?: string; until: number }
+type TrialPrice = { quote: Quote; options: TrialChoice[]; promotions: string[] }
 function Trial({ close }: { close: () => void }) {
   const { api } = useApp(),
     { busy, submit } = useTask()
   const { data, message } = useLoad<CatalogItem[]>('/v1/admin/catalog')
-  const [plan, pick] = useState('')
-  const [quote, set] = useState<Quote>()
+  const { target, visit, can } = useSpace()
+  const [plan, pick] = useState(target.trial?.plan || '')
+  const [output, set] = useState<TrialPrice & { email: string; coupon: string }>()
+  const [coupons, list] = useState<TrialChoice[]>([])
+  const [choice, choose] = useState('')
+  function clear() {
+    list([])
+    choose('')
+    set(undefined)
+  }
   const options = data?.filter((x) => x.prices?.length)
   const selected = options?.find((p) => p.plan === plan)
   return (
@@ -124,26 +137,48 @@ function Trial({ close }: { close: () => void }) {
       {message}
       <form
         className="stack"
-        onChange={() => set(undefined)}
+        onChange={(e) => {
+          if (e.target.getAttribute('name') !== 'coupon') clear()
+          else set(undefined)
+        }}
         onSubmit={submit(async (f) => {
-          const months = Number(field(f, 'months'))
+          const months = Number(field(f, 'months')),
+            email = field(f, 'email'),
+            coupon = field(f, 'coupon')
           set(undefined)
-          set(
-            await api.request<Quote>('/v1/admin/marketing/quote', {
-              email: field(f, 'email'),
-              cart: { plan, action: months ? 'purchase' : 'reset', months, coupon: field(f, 'coupon') },
-            }),
-          )
+          const result = await api
+            .request<TrialPrice>('/v1/admin/marketing/trial', {
+              email,
+              cart: { plan, action: months ? 'purchase' : 'reset', months, coupon },
+            })
+            .catch((e) => {
+              clear()
+              throw e
+            })
+          list(result.options)
+          set({ ...result, email, coupon })
         })}
       >
         <fieldset disabled={busy} className="marketFields">
           <label>
             用户邮箱
-            <input required type="email" name="email" placeholder="输入完整邮箱" />
+            <input
+              required
+              type="email"
+              name="email"
+              defaultValue={target.email}
+              placeholder="输入完整邮箱"
+            />
           </label>
           <label>
             套餐
-            <select aria-label="套餐" required value={plan} onChange={(e) => pick(e.target.value)}>
+            <select
+              aria-label="套餐"
+              required
+              value={plan}
+              key={String(!!data)}
+              onChange={(e) => pick(e.target.value)}
+            >
               <option value="">选择套餐</option>
               {options?.map((x) => (
                 <option key={x.plan} value={x.plan}>
@@ -154,7 +189,13 @@ function Trial({ close }: { close: () => void }) {
           </label>
           <label>
             购买周期
-            <select name="months" required key={plan} disabled={!selected}>
+            <select
+              name="months"
+              required
+              key={plan + String(!!selected)}
+              defaultValue={plan === target.trial?.plan ? target.trial?.months : undefined}
+              disabled={!selected}
+            >
               {selected?.prices.map((x) => (
                 <option key={x.months} value={x.months}>
                   {x.months ? cycle(x.months) : '重置流量'} · {money(x.amount)}
@@ -164,19 +205,57 @@ function Trial({ close }: { close: () => void }) {
           </label>
           <label>
             优惠券
-            <select name="coupon">
+            <select name="coupon" value={choice} onChange={(e) => choose(e.target.value)}>
               <option value="">自动选择最优组合</option>
               <option value="-">不使用优惠券</option>
+              {coupons.map((c) => (
+                <option key={c.id} value={c.id} disabled={!!c.reason}>
+                  {c.title} · {new Date(c.until * 1000).toLocaleDateString()}{' '}
+                  {c.reason ? ' · ' + c.reason : ''}
+                </option>
+              ))}
             </select>
           </label>
         </fieldset>
-        <small>使用该用户当前权益和余额计算，不下单、不占用优惠券。</small>
+        <small>按当前权益和余额计算，试算后可指定优惠券。试算不会下单或占用优惠券。</small>
         <button className="primary" disabled={busy || !selected}>
           开始试算
         </button>
-        {quote && (
-          <div aria-live="polite">
-            <Breakdown quote={quote} />
+        {output && (
+          <div aria-live="polite" className="stack">
+            <Breakdown quote={output.quote} />
+            <small>
+              {output.promotions.length ? '当前可参与试算的活动' : '当前没有满足时间和参与次数的活动'}
+            </small>
+            {output.promotions.map((msg, i) => (
+              <span key={i}>{msg}</span>
+            ))}
+            {coupons.length === 0 && <small>该用户没有未使用且未过期的优惠券。</small>}
+            {coupons
+              .filter((c) => c.reason)
+              .map((c) => (
+                <small key={c.id}>
+                  {c.title} · {c.reason}
+                </small>
+              ))}
+            {can('orders') && (
+              <button
+                type="button"
+                onClick={() =>
+                  visit('orders', {
+                    email: output.email,
+                    trial: {
+                      plan,
+                      months: output.quote.months,
+                      coupon: output.coupon,
+                      title: output.quote.coupon_title,
+                    },
+                  })
+                }
+              >
+                带入代客下单
+              </button>
+            )}
           </div>
         )}
       </form>

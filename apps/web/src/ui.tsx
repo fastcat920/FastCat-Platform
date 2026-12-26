@@ -181,11 +181,32 @@ export function useLoad<T>(path: string | null, refreshMs = 0, wakeOnFocus = fal
   return { data, message, loading }
 }
 export const InsideOptions = createContext(false)
+import './detail.css'
+import './editor.css'
+export const DetailReturn = createContext('')
+export function EditorBar({ busy, children }: { busy: boolean; children: ReactNode }) {
+  return (
+    <footer className="editorBar">
+      <button
+        type="button"
+        disabled={busy}
+        onClick={(e) =>
+          e.currentTarget.closest('dialog')?.dispatchEvent(new Event('cancel', { cancelable: true }))
+        }
+      >
+        取消
+      </button>
+      {children}
+    </footer>
+  )
+}
 export function Modal({
+  detail,
   title,
   close,
   children,
   drawer = false,
+  editForm = false,
   actions,
   wide = false,
   locked = false,
@@ -193,7 +214,9 @@ export function Modal({
   title: string
   close: () => void
   children: ReactNode
+  detail?: 'normal' | 'compact' | 'large'
   drawer?: boolean
+  editForm?: boolean
   actions?: ReactNode
   wide?: boolean
   locked?: boolean
@@ -203,35 +226,119 @@ export function Modal({
     const d = ref.current!
     const unbind = dismissOnBackdrop(d)
     d.showModal()
+    const y = d.classList.contains('detailPanel') && history.state?.drawerScroll
+    const observer = new ResizeObserver(() => {
+      if (y && d.scrollHeight - d.clientHeight >= y) {
+        d.scrollTop = y
+        observer.disconnect()
+      }
+    })
+    if (y) {
+      history.replaceState({ ...history.state, drawerScroll: undefined }, '')
+      observer.observe(d.firstElementChild!)
+    }
+    const timer = setTimeout(() => observer.disconnect(), 3000)
     return () => {
+      clearTimeout(timer)
+      observer.disconnect()
       unbind()
       d.close()
     }
   }, [])
   const inOptions = useContext(InsideOptions)
   const { api } = useApp()
+  const origin = useContext(DetailReturn)
+  const size =
+    api.consoleMode &&
+    (detail ||
+      (/详情|明细|预览|核查|记录|投递|告警|接入进度/.test(title)
+        ? wide
+          ? 'large'
+          : 'normal'
+        : undefined))
   const panel = drawer || api.consoleMode
+  const editor =
+    api.consoleMode &&
+    !size &&
+    (editForm ||
+      /新建|新增|编辑|添加|修改|调整|创建|复制节点|发布版本|调整路径|确认链路|确认批量创建|设置|消息模板|导入路由/.test(
+        title,
+      ))
+  const dirty = useRef(false)
+  const dismiss = () => {
+    if (!locked && (!editor || !dirty.current || window.confirm('有未保存的修改，确定放弃并关闭？')))
+      close()
+  }
   const modal = (
     <dialog
-      className={[panel && 'sidePanel', wide && 'wideModal'].filter(Boolean).join(' ') || undefined}
+      className={
+        [
+          panel && 'sidePanel',
+          editor && 'formDrawer',
+          editor && /权限组|分类/.test(title) && 'smallEditor',
+          editor && /节点|链路|路径|路由|服务器|批量创建/.test(title) && 'networkDrawer',
+          wide && 'wideModal',
+          size && 'detailPanel',
+          size === 'compact' && 'compactDetail',
+          size === 'large' && 'largeDetail',
+        ]
+          .filter(Boolean)
+          .join(' ') || undefined
+      }
       aria-label={title}
       ref={ref}
+      onScroll={(e) => {
+        if (editor && e.target === ref.current)
+          e.currentTarget.classList.toggle('compactPath', e.currentTarget.scrollTop > 100)
+      }}
+      onClickCapture={(e) => {
+        const btn = (e.target as Element).closest('button')
+        if (
+          editor &&
+          btn?.closest('dialog') === ref.current &&
+          btn?.closest('.modeBar,.chainRelay,.chainAddHop') &&
+          !btn.matches('[aria-pressed=true]')
+        )
+          dirty.current = true
+      }}
+      onChangeCapture={(e) => {
+        if (editor && (e.target as Element).closest('dialog') === ref.current) dirty.current = true
+      }}
       onSubmit={(event) => event.stopPropagation()}
       onCancel={(event) => {
         event.stopPropagation()
         event.preventDefault()
-        if (!locked) close()
+        dismiss()
       }}
     >
       <div className="modal">
         <header>
+          {origin && size && (
+            <button
+              className="detailBack"
+              disabled={locked}
+              aria-label={'返回' + origin}
+              title={'返回' + origin}
+              onClick={() => history.back()}
+            >
+              <ArrowLeft />
+            </button>
+          )}
           <h2>{title}</h2>
-          {actions}
-          <button type="button" aria-label="关闭" className="icon" disabled={locked} onClick={close}>
+          {!editor && actions}
+          <button type="button" aria-label="关闭" className="icon" disabled={locked} onClick={dismiss}>
             <X />
           </button>
         </header>
-        {children}
+        <FilterSlot.Provider value={null}>{children}</FilterSlot.Provider>
+        {editor && actions && (
+          <footer className="editorBar">
+            <button type="button" disabled={locked} onClick={dismiss}>
+              取消
+            </button>
+            {actions}
+          </footer>
+        )}
       </div>
     </dialog>
   )
@@ -262,7 +369,7 @@ export function Line({
     </>
   )
   return onClick ? (
-    <button onClick={onClick} className="line">
+    <button type="button" onClick={onClick} className="line">
       {inner}
     </button>
   ) : (
@@ -425,7 +532,12 @@ export function Shell({
               <button className="icon" disabled={refreshing} onClick={reload} aria-label="刷新">
                 <RefreshCw />
               </button>
-              <button className="icon mobileOnly" onClick={signOut} aria-label="退出登录">
+              <button
+                className="icon mobileOnly"
+                data-sign-out=""
+                onClick={signOut}
+                aria-label="退出登录"
+              >
                 <LogOut />
               </button>
             </div>
@@ -446,7 +558,13 @@ export function Shell({
             </button>
           ))}
         </nav>
-        <button className="exit" onClick={signOut} aria-label="退出登录" title="退出登录">
+        <button
+          className="exit"
+          data-sign-out=""
+          onClick={signOut}
+          aria-label="退出登录"
+          title="退出登录"
+        >
           <LogOut />
           <span>退出登录</span>
         </button>
@@ -461,7 +579,12 @@ export function Shell({
               <button className="icon" disabled={refreshing} onClick={reload} aria-label="刷新">
                 <RefreshCw />
               </button>
-              <button className="icon mobileOnly" onClick={signOut} aria-label="退出登录">
+              <button
+                className="icon mobileOnly"
+                data-sign-out=""
+                onClick={signOut}
+                aria-label="退出登录"
+              >
                 <LogOut />
               </button>
             </div>
@@ -514,6 +637,7 @@ export function LoginForm({
         password,
         register ? field(data, 'invite') : undefined,
         register && features.verify_email ? field(data, 'code') : undefined,
+        admin && data.has('remember'),
       )
       if (!linked) notify('已登录，访客记录合并未确认，请查看客服会话', true)
       else if (!api.session.id) notify('浏览器未能保存登录状态，刷新后需重新登录', true)
@@ -543,7 +667,7 @@ export function LoginForm({
         </div>
         <div>
           <p>{admin ? 'FASTCAT  /  OPERATIONS' : 'FASTCAT  /  ACCOUNT'}</p>
-          <h1>{admin ? '运营工作台' : '我的 FastCat'}</h1>
+          <h1>{admin ? '运营工作台' : 'FastCat 会员中心'}</h1>
           <span>{admin ? '管理套餐、账务和线路运行状态。' : '管理设备、查看用量，为套餐续费。'}</span>
         </div>
       </section>
@@ -551,7 +675,7 @@ export function LoginForm({
         <form onSubmit={submit} className="stack">
           <Brand />
           <header>
-            <h2>{admin ? '管理登录' : register ? '创建账户' : '欢迎回来'}</h2>
+            <h2>{admin ? '管理登录' : register ? '注册账号' : '欢迎回来'}</h2>
             {features.simulation && <span className="pill warn">本地演练</span>}
           </header>
           <label>
@@ -631,6 +755,12 @@ export function LoginForm({
               />
             </label>
           )}
+          {admin && (
+            <label className="check">
+              <input type="checkbox" name="remember" />
+              在此设备上保持登录 7 天
+            </label>
+          )}
           {error && (
             <p className="danger" role="alert">
               {error}
@@ -640,29 +770,33 @@ export function LoginForm({
             {busy ? '请稍候…' : register ? '注册并登录' : '登录'}
             <ArrowRight />
           </button>
-          {!admin && features.signup && (
-            <button
-              className="ghost"
-              type="button"
-              onClick={() => {
-                show(!register)
-                fail('')
-              }}
-            >
-              {register ? (
-                <>
-                  <ArrowLeft />
-                  返回登录
-                </>
-              ) : (
-                '注册账号'
+          {!admin && (
+            <div className="accountLinks">
+              {features.signup && (
+                <button
+                  className="ghost"
+                  type="button"
+                  onClick={() => {
+                    show(!register)
+                    fail('')
+                  }}
+                >
+                  {register ? (
+                    <>
+                      <ArrowLeft />
+                      返回登录
+                    </>
+                  ) : (
+                    '注册账号'
+                  )}
+                </button>
               )}
-            </button>
-          )}
-          {!admin && !register && (
-            <button type="button" className="ghost" disabled={busy} onClick={() => reset(true)}>
-              忘记密码
-            </button>
+              {!register && (
+                <button type="button" className="ghost" disabled={busy} onClick={() => reset(true)}>
+                  忘记密码
+                </button>
+              )}
+            </div>
           )}
           {!admin && guest?.(busy)}
           {!admin && (

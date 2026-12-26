@@ -20,9 +20,12 @@ END $$;
 CREATE TABLE IF NOT EXISTS staff_sessions (
  digest text PRIMARY KEY, staff_id text NOT NULL REFERENCES staff, public_key bytea NOT NULL, expires bigint NOT NULL
 );
+ALTER TABLE staff_sessions ADD COLUMN IF NOT EXISTS renew_until bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS staff_session_owner ON staff_sessions(staff_id);
 CREATE TABLE IF NOT EXISTS audit_events (
  id text PRIMARY KEY, occurred timestamptz NOT NULL DEFAULT clock_timestamp(), actor text NOT NULL, role text NOT NULL,
  action text NOT NULL, target text NOT NULL DEFAULT '', outcome text NOT NULL
 );
+ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS task jsonb;
+ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS changes jsonb NOT NULL DEFAULT '[]';
 CREATE INDEX IF NOT EXISTS audit_by_date ON audit_events(occurred DESC);

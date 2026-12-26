@@ -1,0 +1,87 @@
+package control_test
+
+import (
+	"testing"
+	"time"
+
+	"fastcat.local/platform/api"
+)
+
+// This test is compiled entirely against the previous API. It is optional so
+// the regular peer test can also exercise versions predating store support.
+func previousMarketing(t *testing.T, f *fixture) func(int) {
+	t.Helper()
+	ctx := t.Context()
+	admin := f.admin
+	const buyerMail = "marketing-member@example.invalid"
+	const referrer = "marketing-owner@example.invalid"
+	oldBuyer, oldOwner := f.device(t), f.device(t)
+	for _, addr := range []string{buyerMail, referrer} {
+		must(t, admin.Do(ctx, "POST", "/v1/admin/accounts", api.NewAccount{Email: addr, Password: pass, Plan: "test", Expires: time.Now().Unix() + 86400}, nil))
+	}
+	must(t, admin.Do(ctx, "POST", "/v1/admin/products", api.Product{Plan: "test", Visible: true, Renewable: true, Prices: []api.Price{{Months: 1, Amount: 2400}, {Months: 12, Amount: 24000}}}, nil))
+	must(t, admin.Do(ctx, "POST", "/v1/admin/benefits", api.Benefits{Email: referrer, ReferralBP: 1000, AllOrders: true}, nil))
+	_, err := f.db.Exec(ctx, "UPDATE accounts SET inviter=(SELECT id FROM accounts WHERE email=$1) WHERE email=$2", referrer, buyerMail)
+	must(t, err)
+	_, err = oldBuyer.Login(ctx, buyerMail, pass, "previous-member")
+	must(t, err)
+	_, err = oldOwner.Login(ctx, referrer, pass, "previous-promoter")
+	must(t, err)
+	makeOrder := func(tag string, months int, save int64) api.Order {
+		t.Helper()
+		c := api.Coupon{ID: tag, Title: tag, Periods: []int{months}, Discount: api.Discount{Type: "amount", Value: save}, Until: time.Now().Unix() + 3600}
+		must(t, admin.Do(ctx, "POST", "/v1/admin/coupons", api.Award{Email: buyerMail, Coupon: c}, nil))
+		cart := api.Cart{Plan: "test", Action: "purchase", Months: months, Coupon: tag}
+		var q api.Quote
+		var o api.Order
+		must(t, oldBuyer.Do(ctx, "POST", "/v1/store/quote", cart, &q))
+		expect(t, q.Coupon == save && q.CouponID == tag, "previous coupon not applied")
+		must(t, oldBuyer.Do(ctx, "POST", "/v1/orders", api.Checkout{Cart: cart, Key: tag, Expected: q.Version, Expires: q.ValidUntil}, &o))
+		return o
+	}
+	paid := makeOrder("prior-paid", 1, 200)
+	must(t, admin.Do(ctx, "POST", "/v1/admin/orders/"+paid.ID+"/complete", map[string]int{"payable": 2200}, nil))
+	pending := makeOrder("prior-held", 12, 500)
+	var gift api.Gift
+	must(t, admin.Do(ctx, "POST", "/v1/admin/gifts", api.Gift{Amount: 1234, Until: time.Now().Unix() + 3600}, &gift))
+	var before api.Wallet
+	must(t, oldOwner.Do(ctx, "GET", "/v1/wallet", nil, &before))
+	expect(t, before.Commission == 220 && before.Code != "", "expected original commission")
+	return func(i int) {
+		t.Helper()
+		var w api.Wallet
+		must(t, oldOwner.Do(ctx, "GET", "/v1/wallet", nil, &w))
+		expect(t, w.Code == before.Code && w.Commission == 220, "original code or commission changed")
+		if i == 1 || i == 3 {
+			var reward []struct{ Net int64 }
+			must(t, oldOwner.Do(ctx, "GET", "/v1/wallet/rewards", nil, &reward))
+			expect(t, len(reward) == 1 && reward[0].Net == 220, "commission was lost or duplicated")
+		}
+		checkCoupons := func(state string) {
+			var list []api.WalletCoupon
+			must(t, oldBuyer.Do(ctx, "GET", "/v1/coupons", nil, &list))
+			states := map[string]string{}
+			for _, c := range list {
+				states[c.ID] = c.State
+			}
+			expect(t, len(list) == 2 && states["prior-paid"] == "used" && states["prior-held"] == state, "legacy coupon mismatch on step %d: %v", i, states)
+		}
+		if i < 2 {
+			checkCoupons("reserved")
+		}
+		if i == 1 {
+			must(t, oldBuyer.Do(ctx, "POST", "/v1/orders/"+pending.ID+"/cancel", nil, nil))
+		}
+		if i > 0 {
+			checkCoupons("available")
+			must(t, oldBuyer.Do(ctx, "POST", "/v1/wallet/redeem", api.Code{Code: gift.Code}, nil))
+			var b api.Wallet
+			must(t, oldBuyer.Do(ctx, "GET", "/v1/wallet", nil, &b))
+			expect(t, b.Balance == 1234, "legacy gift changed or double counted at step %d", i)
+		}
+		var order api.Order
+		must(t, oldBuyer.Do(ctx, "GET", "/v1/orders/"+paid.ID, nil, &order))
+		expect(t, order.Number == paid.Number && order.Quote.Coupon == 200 && order.State == "paid", "legacy settlement changed")
+		t.Logf("step %d: verified legacy coupons, referral and invoice", i+1)
+	}
+}

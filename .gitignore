@@ -23,3 +23,6 @@ local.properties
 coverage.out
 *.prof
 *.log
+
+/docs/acceptance-local.json
+/docs/acceptance-native.json

@@ -19,7 +19,9 @@ func (s *Server) aiKnowledge(q *request) (any, error) {
 			return e
 		}
 		docs, e := projection(q, tx, `SELECT d.id,d.revision,d.collection,d.name,CASE WHEN $1 THEN d.source ELSE '' END AS source,
-  d.enabled,d.updated,(SELECT count(*) FROM support_ai_chunks k WHERE k.document=d.id) AS chunks
+  d.enabled,d.updated,CASE WHEN $1 THEN d.imported ELSE 0 END AS imported,
+ (SELECT count(*) FROM support_ai_chunks k WHERE k.document=d.id) AS chunks,
+ (SELECT count(v.document) FROM support_ai_chunks k `+aiVectorJoin+` WHERE k.document=d.id AND d.enabled) AS indexed
   FROM support_ai_docs d JOIN support_ai_collections c ON c.id=d.collection WHERE $1 OR d.enabled AND c.enabled ORDER BY d.updated DESC,d.id`, manager)
 		data["collections"] = cols
 		data["documents"] = docs
@@ -65,20 +67,20 @@ func (s *Server) aiCollection(q *request) (any, error) {
 		if _, e := tx.Exec(q, `DELETE FROM support_ai_vectors v USING support_ai_docs d WHERE d.collection=$1 AND v.document=d.id AND v.model<>$2`, key, c.Embedding); e != nil {
 			return e
 		}
-		_, err := tx.Exec(q, `INSERT INTO support_ai_collections(id,name,description,enabled,mode,embedding) VALUES($1,$2,$3,$4,$5,nullif($6,''))
-   ON CONFLICT(id) DO UPDATE SET name=$2,description=$3,enabled=$4,mode=$5,embedding=excluded.embedding,revision=support_ai_collections.revision+1`, key, c.Name, c.Description, c.Enabled, c.Mode, c.Embedding)
+		_, err := tx.Exec(q, `INSERT INTO support_ai_collections(id,name,description,enabled,mode,embedding,auto_reply) VALUES($1,$2,$3,$4,$5,nullif($6,''),$7)
+   ON CONFLICT(id) DO UPDATE SET name=$2,description=$3,enabled=$4,mode=$5,embedding=excluded.embedding,auto_reply=$7,revision=support_ai_collections.revision+1`, key, c.Name, c.Description, c.Enabled, c.Mode, c.Embedding, c.AutoReply)
 		return err
 	})
 }
 
-func saveKnowledge(q *request, tx pgx.Tx, key string, d api.KnowledgeDocument) error {
+func saveKnowledge(q *request, tx pgx.Tx, key string, d api.KnowledgeDocument, imported bool) error {
 	d.Name = strings.TrimSpace(d.Name)
 	d.Body = strings.TrimSpace(strings.ReplaceAll(d.Body, "\r\n", "\n"))
 	if !shortName.MatchString(d.Collection) || !aiText(d.Name, 1, 200) || !aiText(d.Body, 1, 200000) || !aiText(d.Source, 0, 2048) {
 		return bad
 	}
-	_, e := tx.Exec(q, `INSERT INTO support_ai_docs(id,collection,name,body,source,enabled,updated) VALUES($1,$2,$3,$4,$5,$6,$7)
-  ON CONFLICT(id) DO UPDATE SET collection=$2,name=$3,body=$4,source=$5,enabled=$6,updated=$7,revision=support_ai_docs.revision+1`, key, d.Collection, d.Name, d.Body, d.Source, d.Enabled, time.Now().Unix())
+	_, e := tx.Exec(q, `INSERT INTO support_ai_docs(id,collection,name,body,source,enabled,updated,imported) VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $8 THEN $7::bigint ELSE 0 END)
+  ON CONFLICT(id) DO UPDATE SET collection=$2,name=$3,body=$4,source=$5,enabled=$6,updated=$7,revision=support_ai_docs.revision+1,imported=CASE WHEN $8 THEN $7::bigint ELSE support_ai_docs.imported END`, key, d.Collection, d.Name, d.Body, d.Source, d.Enabled, time.Now().Unix(), imported)
 	if e != nil {
 		return e
 	}
@@ -90,11 +92,14 @@ func saveKnowledge(q *request, tx pgx.Tx, key string, d api.KnowledgeDocument) e
 }
 
 func (s *Server) aiDocument(q *request) (any, error) {
-	var d api.KnowledgeDocument
+	var d struct {
+		api.KnowledgeDocument
+		Imported bool `json:"imported,omitempty"`
+	}
 	if q.decode(&d) != nil {
 		return nil, bad
 	}
-	return s.aiChange(q, "document", d.AIRecord, func(tx pgx.Tx, key string) error { return saveKnowledge(q, tx, key, d) })
+	return s.aiChange(q, "document", d.AIRecord, func(tx pgx.Tx, key string) error { return saveKnowledge(q, tx, key, d.KnowledgeDocument, d.Imported) })
 }
 func (s *Server) aiImport(q *request) (any, error) {
 	var in struct {
@@ -110,7 +115,7 @@ func (s *Server) aiImport(q *request) (any, error) {
 	}
 	e = pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		for _, item := range entries {
-			if err := saveKnowledge(q, tx, id(), api.KnowledgeDocument{Collection: in.Collection, Name: item.Question, Body: item.Answer, Source: strings.TrimSpace("问答 " + item.Category), Enabled: in.Enabled}); err != nil {
+			if err := saveKnowledge(q, tx, id(), api.KnowledgeDocument{Collection: in.Collection, Name: item.Question, Body: item.Answer, Source: strings.TrimSpace("问答 " + item.Category), Enabled: in.Enabled}, true); err != nil {
 				return err
 			}
 		}

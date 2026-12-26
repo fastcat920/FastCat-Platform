@@ -85,9 +85,7 @@
   max-width: 100%;
   justify-content: flex-start;
 }
-.chainView:hover strong {
-  text-decoration: underline;
-}
+
 .recordGrid td[data-title='链路拓扑'] {
   min-width: 310px;
   width: 42%;

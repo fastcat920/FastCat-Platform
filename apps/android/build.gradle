@@ -1,0 +1,59 @@
+buildscript {
+ repositories { google(); mavenCentral(); gradlePluginPortal() }
+ dependencies {
+  classpath 'com.android.tools.build:gradle:8.9.2'
+  classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.20'
+ }
+}
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+android {
+ namespace 'com.fastcat.platform.fastcat'
+ compileSdk 35
+ compileOptions {sourceCompatibility JavaVersion.VERSION_17;targetCompatibility JavaVersion.VERSION_17}
+ defaultConfig {
+  applicationId 'com.fastcat.platform.fastcat'
+  minSdk 26
+  targetSdk 35
+  versionCode Integer.parseInt(System.getenv('FCP_BUILD') ?: "1")
+  versionName System.getenv('FCP_VERSION') ?: '0.1.0'
+ }
+ // Generate one universal APK and three ABI packages from the same release.
+ if (System.getenv('FCP_SPLIT_APKS') == '1') {
+  splits {
+   abi {
+    enable true
+    reset()
+    include 'armeabi-v7a', 'arm64-v8a', 'x86_64'
+    universalApk true
+   }
+  }
+ }
+ buildFeatures {buildConfig true}
+ buildTypes {
+  debug {applicationIdSuffix ".local"}
+  release {minifyEnabled false}
+  // Optional public Android client config. Never package a Firebase admin key.
+  def input = System.getenv('FCP_ANDROID_FIREBASE')
+  if (input) {
+   def value = new groovy.json.JsonSlurper().parse(new File(input))
+   if (value.private_key || !value.project_info?.project_number || !value.project_info?.project_id) throw new GradleException('Invalid Firebase client config')
+   def target = (System.getenv('FCP_MODE') ?: 'Debug') == 'Release' ? release : debug
+   def pkg = 'com.fastcat.platform.fastcat' + (target.name == 'debug' ? '.local' : '')
+   def app = value.client?.find { it.client_info?.android_client_info?.package_name == pkg }
+   if (!app?.client_info?.mobilesdk_app_id || !app?.api_key?.first()?.current_key) throw new GradleException('Missing Firebase client for the selected build')
+   target.resValue 'string','google_app_id',app.client_info.mobilesdk_app_id
+   target.resValue 'string','project_id',value.project_info.project_id
+   target.resValue 'string','gcm_defaultSenderId',value.project_info.project_number.toString()
+   target.resValue 'string','google_api_key',app.api_key.first().current_key
+  }
+ }
+ sourceSets.main.assets.srcDirs += ['../../build/android-assets', '../../design/i18n']
+}
+kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }
+dependencies {
+ testImplementation "junit:junit:4.13.2"
+ implementation files('../../build/terminal.aar')
+ implementation 'com.google.zxing:core:3.5.3'
+ implementation 'com.google.firebase:firebase-messaging:24.1.0'
+}

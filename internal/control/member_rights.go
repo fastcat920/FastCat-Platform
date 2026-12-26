@@ -2,6 +2,8 @@ package control
 
 import (
 	_ "embed"
+	"strconv"
+
 	"fastcat.local/platform/api"
 	"github.com/jackc/pgx/v5"
 )
@@ -38,8 +40,8 @@ func (s *Server) memberRights(q *request) (any, error) {
 			return conflict
 		}
 		var sid, oldRole string
-		var enabled bool
-		e := tx.QueryRow(q, "SELECT id,role,enabled FROM staff WHERE account_id=$1 FOR UPDATE", uid).Scan(&sid, &oldRole, &enabled)
+		var enabled, oldEmployee bool
+		e := tx.QueryRow(q, "SELECT id,role,enabled,employee FROM staff WHERE account_id=$1 FOR UPDATE", uid).Scan(&sid, &oldRole, &enabled, &oldEmployee)
 		if e != nil && e != pgx.ErrNoRows {
 			return e
 		}
@@ -91,8 +93,8 @@ func (s *Server) memberRights(q *request) (any, error) {
 		if _, e = tx.Exec(q, "UPDATE accounts SET management_revision=management_revision+1 WHERE id=$1", uid); e != nil {
 			return e
 		}
-		_, e = tx.Exec(q, "UPDATE audit_events SET reason='is_admin='||$2::boolean::text||', is_staff='||$3::boolean::text WHERE id=$1", q.auditID, v.Admin, v.Employee)
-		return e
+		reason := "is_admin=" + strconv.FormatBool(v.Admin) + ", is_staff=" + strconv.FormatBool(v.Employee)
+		return auditChanges(q, tx, uid, reason, switchChange("管理员", enabled && oldRole == "manager", v.Admin), switchChange("员工", enabled && oldEmployee, v.Employee))
 	})
 	return api.Result{OK: true}, err
 }

@@ -16,6 +16,18 @@ import (
 )
 
 const registrySchema = `
+CREATE TABLE IF NOT EXISTS discovery_drafts(
+ deployment text PRIMARY KEY, id bigserial NOT NULL, base bigint NOT NULL, apis jsonb NOT NULL, targets jsonb NOT NULL, actor text NOT NULL
+);
+CREATE TABLE IF NOT EXISTS discovery_history(
+ deployment text NOT NULL, revision bigint NOT NULL, raw bytea NOT NULL, targets jsonb NOT NULL, actor text NOT NULL,
+ PRIMARY KEY(deployment,revision)
+);
+CREATE TABLE IF NOT EXISTS discovery_delivery(
+ deployment text NOT NULL, revision bigint NOT NULL, stamp text NOT NULL,
+ status text NOT NULL DEFAULT 'queued', attempts int NOT NULL DEFAULT 0, due bigint NOT NULL DEFAULT 0, checked bigint NOT NULL DEFAULT 0,
+ PRIMARY KEY(deployment,revision,stamp)
+);
 CREATE TABLE IF NOT EXISTS release_history(
  deployment text NOT NULL, revision bigint NOT NULL CHECK(revision>0),
  digest text NOT NULL, raw bytea NOT NULL CHECK(octet_length(raw)<=262144),
@@ -49,10 +61,14 @@ func (s *Server) ConfigurePublic(b remote.Bootstrap) error {
 
 func (s *Server) publicationRoutes(m *http.ServeMux) {
 	s.releaseRoutes(m)
+	m.HandleFunc("GET /oss/fastcat-v2.json", s.discoveryFile)
+	m.HandleFunc("GET /v1/admin/discovery", s.wrap(s.discoveryDesk, "admin"))
+	m.HandleFunc("POST /v1/admin/discovery", s.wrap(s.discoveryDesk, "admin"))
 	s.downloadWake = make(chan struct{}, 1)
 	m.HandleFunc("GET /v1/public/downloads", s.wrap(s.publicDownloads, "public"))
 	m.HandleFunc("GET /v1/admin/releases/downloads", s.wrap(s.downloadStatus, "admin"))
 	m.HandleFunc("GET /v1/admin/releases", s.wrap(s.registry, "admin"))
+	m.HandleFunc("POST /v1/admin/releases/compare", s.wrap(s.comparePublication, "admin"))
 	m.HandleFunc("POST /v1/admin/releases/preview", s.wrap(s.previewPublication, "admin"))
 	m.HandleFunc("POST /v1/admin/releases", s.wrap(s.commitPublication, "admin"))
 	m.HandleFunc("GET /oss/fastcat.json", s.servePublic)
@@ -132,6 +148,23 @@ func review(d remote.Document) api.Publication {
 	}
 	return p
 }
+
+// Verify a mirror file offline without changing the active revision or fetching a caller-supplied URL.
+func (s *Server) comparePublication(q *request) (any, error) {
+	b := s.distribution.Load()
+	if b == nil {
+		return nil, api.Error{Code: "publishing_disabled"}
+	}
+	var v struct{ Document string }
+	if q.decode(&v) != nil || len(v.Document) > 262144 {
+		return nil, bad
+	}
+	d, e := b.Verify([]byte(v.Document), time.Now())
+	if e != nil {
+		return nil, api.Error{Code: "untrusted_publication"}
+	}
+	return review(d), nil
+}
 func (s *Server) previewPublication(q *request) (any, error) { return s.publication(q, false) }
 func (s *Server) commitPublication(q *request) (any, error)  { return s.publication(q, true) }
 
@@ -148,7 +181,7 @@ func (s *Server) publication(q *request, commit bool) (any, error) {
 	}
 	raw := []byte(in.Document)
 	d, e := b.Verify(raw, time.Now())
-	if e != nil {
+	if e != nil || d.Format != remote.Format {
 		return nil, api.Error{Code: "untrusted_publication"}
 	}
 	changed := false

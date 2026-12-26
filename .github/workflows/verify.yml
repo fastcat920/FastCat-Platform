@@ -1,0 +1,147 @@
+name: Verify platform and assemble candidates
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version x.y.z
+        type: string
+        default: '0.1.0'
+      build:
+        description: Optional monotonic integer build
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fastcat-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FCP_VERSION: ${{ inputs.version || '0.1.0' }}
+  FCP_BUILD: ${{ inputs.build || github.run_number }}
+  FCP_PUBLIC_BOOTSTRAP_JSON: ${{ vars.FCP_PUBLIC_BOOTSTRAP_JSON }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      pg:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: fcp_lab
+          POSTGRES_PASSWORD: lab-${{ github.run_id }}
+        ports: ['5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d fcp_lab"
+          --health-interval 5s --health-timeout 4s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Cloud adapter requirements
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php-cli php-xml php-curl
+          php -r 'exit(PHP_VERSION_ID >= 80200 && extension_loaded("sodium") && extension_loaded("openssl") && extension_loaded("curl") && extension_loaded("simplexml") ? 0 : 1);'
+      - name: Local-only contract, integration and UI checks
+        env:
+          FCP_TEST_DB: postgres://postgres:lab-${{ github.run_id }}@127.0.0.1:${{ job.services.pg.ports['5432'] }}/fcp_lab?sslmode=disable
+        run: |
+          bash tools/phase2.sh
+          go test -race -count=1 -tags volume -run '^TestCampaignVolume$' ./internal/control
+          bash tools/test-web.sh
+          bash tools/test-machines.sh
+          go test -tags web ./apps/web ./cmd/server
+          go vet -tags fcplab ./cmd/drill ./cmd/upgrade-lab
+          bash tools/ci-services.sh
+      - name: Save unsigned service binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: services-check
+          path: build/service-check/
+          retention-days: 7
+          if-no-files-found: error
+
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: desktop
+            os: ubuntu-24.04
+          - part: apple
+            os: macos-26
+          - part: android
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - if: matrix.part == 'android'
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+        with:
+          gradle-version: '8.11.1'
+      - if: matrix.part == 'android'
+        name: Select SDK and NDK
+        run: |
+          echo "GRADLE=$(command -v gradle)" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+      - name: Compile and inspect real package resources
+        env:
+          FCP_GROUP: ${{ matrix.part }}
+        run: bash tools/ci-build.sh "$FCP_GROUP"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-${{ matrix.part }}
+          path: build/candidates/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  inventory:
+    needs: [verify, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: build/candidates
+      - run: bash tools/ci-build.sh verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-inventory
+          path: build/candidates/candidate.json
+          if-no-files-found: error
+          retention-days: 7

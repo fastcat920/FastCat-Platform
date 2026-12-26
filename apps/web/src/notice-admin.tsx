@@ -1,16 +1,18 @@
+import { useSpace } from './workspace'
+import { usePageState } from './page-state'
 import { HistoryPages, NoticeHistoryPanel, states } from './notice-archive'
 import { AutomationButton } from './notification-automation'
-import { MonitorButton } from './notification-monitor'
 import { useState } from 'react'
 import { ArrowUp, ArrowDown, Check, RefreshCw } from 'lucide-react'
 import { AdminTable } from './admin-table'
 import { FormPanel } from './assistant-common'
-import { Card, Empty, Modal, useApp, useLoad, useQuery, useTask } from './ui'
+import { Card, Empty, Modal, field, useApp, useLoad, useQuery, useTask } from './ui'
 import {
   FieldFilter,
   type Fields,
   type Condition,
   encodeConditions,
+  dateConditions,
   matches,
   yesNo,
 } from './field-filter'
@@ -39,11 +41,26 @@ type Copy = { title: string; body: string }
 type Template = Copy & { kind: string; language: 'zh' | 'en'; channel: Channel; revision: number }
 type Spec = { name: string; audience: Audience; zh: Copy; en: Copy; fields: string[] }
 type Config = {
+  examples: Record<string, string>
   policies: Policy[]
   specs: Record<string, Spec>
   copies: Template[]
   groups: { id: number; name: string; enabled: boolean }[]
   members: { uid: string; name: string; admin: boolean; support: boolean }[]
+}
+type EventGroup = {
+  event: number
+  kind: string
+  id: number
+  channels: Channel[]
+  deliveries: number
+  recipients: number
+  readers: number
+  accepted: number
+  failed: number
+  skipped: number
+  updated: number
+  test: boolean
 }
 type Entry = {
   id: number
@@ -64,27 +81,11 @@ type Entry = {
   body: string
   history: { attempt: number; state: keyof typeof states; code: string; started: number }[]
 }
-type Dialog = { action: 'rule' | 'test' | 'template'; item: Policy }
+type Dialog = { action: 'simulate' | 'rule' | 'test' | 'template'; item: Policy }
 const keys = Object.keys(channels) as Channel[]
 const clock = (n: number) =>
   [Math.floor(n / 60), n % 60].map((x) => String(x).padStart(2, '0')).join(':')
 const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(-2))
-const example: Record<string, string> = {
-  order_no: '202612230012',
-  amount: '¥18.00',
-  remaining_traffic: '5 GB',
-  remaining_days: '3',
-  expire_date: '2027-01-01',
-  plan_name: '青铜',
-  coupon_name: '续费优惠券',
-  line_name: '新加坡',
-  server_name: '新加坡 01',
-  resource_name: '测试服务器',
-  value: '95%',
-  metric: 'CPU',
-  count: '2',
-  minutes: '3',
-}
 function audienceName(s: Spec, r: Rule) {
   return (
     (r.members.length ? r.members.length + ' 名指定人员' : recipients[s.audience]) +
@@ -105,8 +106,9 @@ export function NoticeAdmin({ page }: { page: 'noticeRules' | 'noticeTemplates' 
 }
 function Rules({ templates, config }: { templates: boolean; config: Config }) {
   const { api, notify, reload } = useApp()
-  const [audience, pick] = useState<Audience>('user')
-  const [filter, setFilter] = useState<Condition[]>([])
+  const { visit, can } = useSpace()
+  const [audience, pick] = usePageState<Audience>('audience', 'user')
+  const [filter, setFilter] = usePageState<Condition[]>('policyFilter', [])
   const [edit, show] = useState<Dialog>()
   const { busy, run } = useTask()
   const close = () => show(undefined)
@@ -137,7 +139,9 @@ function Rules({ templates, config }: { templates: boolean; config: Config }) {
       extra={
         <>
           {!templates && <AutomationButton />}
-          {!templates && <MonitorButton specs={config.specs} />}
+          {!templates && can('alerts') && (
+            <button onClick={() => visit('alerts', { filter: 'monitor' })}>前往告警设置</button>
+          )}
           <button onClick={reload}>
             <RefreshCw />
             刷新
@@ -145,7 +149,7 @@ function Rules({ templates, config }: { templates: boolean; config: Config }) {
         </>
       }
     >
-      <FieldFilter fields={fields} apply={setFilter} />
+      <FieldFilter initial={filter} fields={fields} apply={setFilter} />
       <div className="noticeViews" aria-label="通知对象">
         {(Object.keys(audiences) as Audience[]).map((x) => (
           <button key={x} aria-pressed={audience === x} onClick={() => pick(x)}>
@@ -161,12 +165,7 @@ function Rules({ templates, config }: { templates: boolean; config: Config }) {
           items={items}
           rowKey={(p) => p.kind}
           columns={[
-            [
-              '通知事件',
-              (p) => (
-                <button onClick={() => show({ action: 'template', item: p })}>{spec(p).name}</button>
-              ),
-            ],
+            ['通知事件', (p) => <strong>{spec(p).name}</strong>],
             ['默认内容', (p) => spec(p).zh.body],
             ['自定义版本', (p) => (modified(p) ? modified(p) + ' 个' : '使用默认')],
             [
@@ -195,9 +194,7 @@ function Rules({ templates, config }: { templates: boolean; config: Config }) {
               '通知事件',
               (p) => (
                 <>
-                  <button className="noticeLink" onClick={() => show({ action: 'rule', item: p })}>
-                    {spec(p).name}
-                  </button>
+                  <strong>{spec(p).name}</strong>
                   <small className="noticeSummary">
                     {p.rule.channels.map((c) => channels[c]).join(' · ')}
                   </small>
@@ -238,6 +235,7 @@ function Rules({ templates, config }: { templates: boolean; config: Config }) {
                 <>
                   <button onClick={() => show({ action: 'rule', item: p })}>编辑规则</button>
                   <button onClick={() => show({ action: 'template', item: p })}>消息模板</button>
+                  <button onClick={() => show({ action: 'simulate', item: p })}>模拟发送</button>
                   <button disabled={!p.rule.enabled} onClick={() => show({ action: 'test', item: p })}>
                     发送测试
                   </button>
@@ -250,6 +248,9 @@ function Rules({ templates, config }: { templates: boolean; config: Config }) {
       {edit?.action === 'rule' && <RuleEditor policy={edit.item} config={config} close={close} />}
       {edit?.action === 'template' && (
         <TemplateEditor policy={edit.item} config={config} close={close} />
+      )}
+      {edit?.action === 'simulate' && (
+        <Simulation item={edit.item} spec={spec(edit.item)} close={close} />
       )}
       {edit?.action === 'test' && (
         <FormPanel
@@ -276,6 +277,91 @@ function Rules({ templates, config }: { templates: boolean; config: Config }) {
         </FormPanel>
       )}
     </Card>
+  )
+}
+type SimulationResult = {
+  member: number
+  mode: keyof typeof modes
+  reason?: string
+  groups: number
+  group_total: number
+  channels: { channel: Channel; count: number; due: number; condition?: string; reason?: string }[]
+}
+function Simulation({ item, spec, close }: { item: Policy; spec: Spec; close: () => void }) {
+  const { api } = useApp()
+  const { busy, submit } = useTask()
+  const [data, show] = useState<SimulationResult>()
+  return (
+    <Modal title="模拟发送" close={close} locked={busy}>
+      <form
+        className="stack"
+        onChange={() => show(undefined)}
+        onSubmit={submit(async (f) => {
+          show(undefined)
+          show(
+            await api.request<SimulationResult>(apiPath + '/simulate', {
+              kind: item.kind,
+              revision: item.revision,
+              member: Number(field(f, 'member')),
+              resource: field(f, 'resource'),
+            }),
+          )
+        })}
+      >
+        <strong>
+          {spec.name} · {audiences[spec.audience]}
+        </strong>
+        <small>只读模拟，不创建消息或发送通知。按当前时间和已保存规则计算。</small>
+        <label>
+          接收人用户 ID
+          <input type="number" min="1" name="member" disabled={busy} placeholder="留空使用当前账号" />
+        </label>
+        {item.rule.cooldown > 0 && (
+          <label>
+            去重资源标识
+            <input
+              name="resource"
+              maxLength={128}
+              disabled={busy}
+              placeholder="与实际事件的资源标识一致"
+            />
+          </label>
+        )}
+        <button className="primary" disabled={busy}>
+          开始模拟
+        </button>
+        {data && (
+          <div className="stack" role="status">
+            <strong>
+              {data.member ? '用户 #' + data.member + ' · ' : ''}
+              {data.reason ? '跳过 · ' + data.reason : modes[data.mode]}
+            </strong>
+            {data.channels.map((c) => (
+              <div key={c.channel} className="impact">
+                <strong>
+                  {channels[c.channel]} ·{' '}
+                  {c.reason
+                    ? '跳过'
+                    : c.channel === 'inbox'
+                      ? '预计入箱'
+                      : '预计尝试 ' + c.count + ' 个目标'}
+                </strong>
+                <div>{c.reason || timestamp(c.due)}</div>
+                {c.condition && <small>{c.condition}</small>}
+              </div>
+            ))}
+            {!!data.group_total && (
+              <small>
+                管理员广播另有 {data.groups} / {data.group_total} 个有效 Telegram 群（已去重）。
+              </small>
+            )}
+            <small>
+              假设业务事件有效。实际投递还需核对接待归属、前台阅读、公告范围或版本灰度，以及渠道是否可用。
+            </small>
+          </div>
+        )}
+      </form>
+    </Modal>
   )
 }
 function toggle<T>(values: T[], v: T) {
@@ -487,29 +573,71 @@ function TemplateEditor({
   const [channel, select] = useState<Channel>('inbox')
   const [lang, change] = useState<'zh' | 'en'>('zh')
   const spec = config.specs[policy.kind]
-  const saved = config.copies.find(
-    (t) => t.kind === policy.kind && t.channel === channel && t.language === lang,
-  )
+  const [originals] = useState(() => config.copies.filter((t) => t.kind === policy.kind))
+  const [drafts, set] = useState<Template[]>([])
   const defaults = spec[lang]
-  const [draft, edit] = useState<Copy>()
-  const value = draft || (saved?.title ? saved : defaults)
-  const preview = (v: string) => v.replace(/\{(\w+)\}/g, (_, k) => example[k] || '示例')
+  const stored = (c: Channel, l: 'zh' | 'en') =>
+    originals.find((t) => t.channel === c && t.language === l)
+  const current = (c: Channel, l: 'zh' | 'en') => {
+    const saved = stored(c, l)
+    return saved?.title ? saved : spec[l]
+  }
+  const proposed = (c: Channel) =>
+    drafts.find((t) => t.language === lang && t.channel === c) || current(c, lang)
+  const value = proposed(channel)
+  function edit(next: Copy) {
+    const prev = current(channel, lang)
+    set((old) => {
+      const rows = old.filter((t) => t.channel !== channel || t.language !== lang)
+      if (next.title === prev.title && next.body === prev.body) return rows
+      return [
+        ...rows,
+        {
+          kind: policy.kind,
+          channel,
+          language: lang,
+          title: next.title,
+          body: next.body,
+          revision: stored(channel, lang)?.revision || 0,
+        },
+      ]
+    })
+  }
+  const known = (k: string) => spec.fields.includes(k) && !!config.examples[k]
+  const slots = /\{([a-z][a-z0-9_]*)\}/g
+  function issue(v: Copy) {
+    const raw = v.title + '\n' + v.body
+    if (!v.title.trim() || !v.body.trim()) return '标题和正文都要填写'
+    if ([...v.title].length > 80 || [...v.body].length > 1500) return '标题或正文超出长度限制'
+    if (/[{}]/.test(raw.replace(slots, ''))) return '请检查变量名和花括号'
+    const missing = Array.from(raw.matchAll(slots), (m) => m[1]).find((k) => !known(k))
+    return missing ? '当前事件不支持变量 {' + missing + '}' : ''
+  }
+  const invalid = drafts.find((t) => issue(t))
+  const preview = (v: string) => v.replace(slots, (s, k) => (known(k) ? config.examples[k] : s))
+  const title = (c: Channel) =>
+    channels[c] + ' · ' + (policy.rule.enabled && policy.rule.channels.includes(c) ? '已启用' : '未启用')
+  const changeLabel = (v: Template) =>
+    channels[v.channel] + ' ' + (v.language === 'zh' ? '中文' : 'English')
+  const omitted = spec.fields.filter(
+    (f) =>
+      (defaults.title + defaults.body).includes('{' + f + '}') &&
+      !(value.title + value.body).includes('{' + f + '}'),
+  )
   const { api, reload, notify } = useApp()
   return (
     <FormPanel
       title={'消息模板 · ' + spec.name}
       close={close}
-      disabled={!value.title.trim() || !value.body.trim()}
+      disabled={!drafts.length || !!invalid}
       submit={async () => {
-        const reset = value.title === defaults.title && value.body === defaults.body
-        await api.request(apiPath + '/template', {
-          kind: policy.kind,
-          channel,
-          language: lang,
-          title: reset ? '' : value.title,
-          body: reset ? '' : value.body,
-          revision: saved?.revision || 0,
+        if (!drafts.length || invalid) return
+        const copies = drafts.map((t) => {
+          const reset =
+            t.title.trim() === spec[t.language].title && t.body.trim() === spec[t.language].body
+          return { ...t, title: reset ? '' : t.title, body: reset ? '' : t.body }
         })
+        await api.request(apiPath + '/templates', { copies })
         notify('模板已保存')
         reload()
         close()
@@ -522,7 +650,6 @@ function TemplateEditor({
             value={channel}
             onChange={(e) => {
               select(e.target.value as Channel)
-              edit(undefined)
             }}
           >
             {keys
@@ -540,7 +667,6 @@ function TemplateEditor({
             value={lang}
             onChange={(e) => {
               change(e.target.value as 'zh' | 'en')
-              edit(undefined)
             }}
           >
             <option value="zh">简体中文</option>
@@ -582,13 +708,66 @@ function TemplateEditor({
           恢复默认
         </button>
       </div>
-      <strong>示例预览</strong>
-      <div className="noticeBody">
-        <b>{preview(value.title)}</b>
-        <p>{preview(value.body)}</p>
+      {invalid && (
+        <div role="alert" className="stale">
+          {changeLabel(invalid)} · {issue(invalid)}
+        </div>
+      )}
+      {omitted.length > 0 && (
+        <small>已省略默认变量 {omitted.map((f) => '{' + f + '}').join('、')}，可按需保留。</small>
+      )}
+      <strong>同一事件预览 · {audiences[spec.audience]}</strong>
+      <small>
+        {recipients[spec.audience]} · {modes[policy.rule.mode]} · 实际渠道取决于规则、偏好和设备授权。
+      </small>
+      <div className="templateSamples">
+        {keys.map((c) => (
+          <section key={c} className="noticeBody" data-active={c === channel}>
+            <small>{title(c)}</small>
+            {c === 'push' ? (
+              <p>系统仅显示通用提醒，登录后查看站内消息。</p>
+            ) : (
+              <>
+                <b>{preview(proposed(c).title)}</b>
+                <p>{preview(proposed(c).body)}</p>
+              </>
+            )}
+          </section>
+        ))}
       </div>
-      {channel === 'inbox' && (
-        <small>客户端推送与站内消息共用此模板。系统通知只显示通用提醒，登录后查看详情。</small>
+      <details className="entry">
+        <summary>查看默认内容与当前生效版本</summary>
+        <strong>默认内容</strong>
+        <p>{defaults.title}</p>
+        <p>{defaults.body}</p>
+        <strong>已保存 · 第 {stored(channel, lang)?.revision || 0} 版</strong>
+        <p>{current(channel, lang).title}</p>
+        <p>{current(channel, lang).body}</p>
+      </details>
+      {drafts.length > 0 && (
+        <div className="stack">
+          <strong>本次一并保存 {drafts.length} 项</strong>
+          {drafts.map((d) => {
+            const prev = current(d.channel, d.language)
+            return (
+              <details className="entry" key={changeLabel(d)}>
+                <summary>
+                  {changeLabel(d)} · {prev.title !== d.title ? '标题' : ''}
+                  {prev.body !== d.body ? ' 正文' : ''}
+                </summary>
+                <p>
+                  原文 · {prev.title} ｜ {prev.body}
+                </p>
+                <p>
+                  改为 · {d.title} ｜ {d.body}
+                </p>
+                <button type="button" onClick={() => set((rows) => rows.filter((t) => t !== d))}>
+                  放弃本项改动
+                </button>
+              </details>
+            )
+          })}
+        </div>
       )}
     </FormPanel>
   )
@@ -633,9 +812,27 @@ const reasons: Record<string, string> = {
 }
 function History({ config }: { config: Config }) {
   const { api, reload, notify } = useApp()
-  const [filter, apply] = useState<Condition[]>([])
-  const [pages, set] = useState([0])
+  const { target } = useSpace()
+  const [filter, apply] = usePageState<Condition[]>(
+    'deliveries',
+    target.id
+      ? [{ field: target.filter === 'article' ? 'article' : 'delivery', op: '=', value: target.id }]
+      : target.channel
+        ? [
+            { field: 'channel', op: '=', value: target.channel },
+            ...(target.from && target.until ? dateConditions('date', target.from, target.until) : []),
+            ...(target.filter === 'tests' || target.filter === 'business'
+              ? [{ field: 'test', op: '=', value: String(target.filter === 'tests') }]
+              : []),
+          ]
+        : [],
+  )
+  const [pages, set] = usePageState('deliveryPages', [0])
   const fields: Fields = {
+    article: ['公告编号', 'text'],
+    event: ['事件编号', 'number'],
+    delivery: ['发送编号', 'number'],
+    test: ['记录类型', { true: '测试发送', false: '业务通知' }],
     kind: ['通知事件', Object.fromEntries(Object.entries(config.specs).map(([k, v]) => [k, v.name]))],
     audience: ['接收对象', audiences],
     member: ['用户 ID', 'number'],
@@ -644,69 +841,163 @@ function History({ config }: { config: Config }) {
     date: ['更新时间', 'date'],
     code: ['结果代码', 'text'],
   }
-  const { data, message } = useQuery<Entry[]>(apiPath + '/history', {
+  const [mode, change] = usePageState(
+    'deliveryMode',
+    target.channel || (target.id && target.filter !== 'article') ? 'details' : 'group',
+  )
+  const [event, focus] = usePageState('event', 0)
+  const [groups, move] = usePageState('groupPages', [0])
+  const grouped = mode === 'group'
+  const { data, message } = useQuery<(Entry | EventGroup)[]>(apiPath + '/history', {
+    grouped,
+    event,
     conditions: encodeConditions(fields, filter),
-    before: pages.at(-1),
+    before: (grouped ? groups : pages).at(-1),
   })
   const [selected, view] = useState<Entry>()
   const [retry, confirm] = useState<Entry>()
   const { busy, run } = useTask()
-  const name = (p: Entry) => (p.test ? '[测试] ' : '') + (config.specs[p.kind]?.name || p.kind)
+  const name = (p: Entry | EventGroup) =>
+    (p.test ? '[测试] ' : '') + (config.specs[p.kind]?.name || p.kind)
   const result = (p: Entry) =>
     p.channel === 'inbox' && p.state === 'accepted' ? '已入箱' : states[p.state]
   return (
     <>
       <FieldFilter
         fields={fields}
+        initial={filter}
         apply={(c) => {
           set([0])
+          move([0])
+          focus(0)
           apply(c)
         }}
       />
       {message}
+      <div className="actions">
+        <div className="noticeChannels" role="group" aria-label="记录视图">
+          <button
+            aria-pressed={grouped}
+            onClick={() => {
+              focus(0)
+              change('group')
+            }}
+          >
+            按事件汇总
+          </button>
+          <button
+            aria-pressed={!grouped}
+            onClick={() => {
+              set([0])
+              focus(0)
+              change('details')
+            }}
+          >
+            按渠道查看
+          </button>
+        </div>
+        {event > 0 ? (
+          <small>限本次事件的渠道记录</small>
+        ) : (
+          grouped && <small>统计符合过滤条件的记录。同一轮公告合并显示。</small>
+        )}
+      </div>
       {data &&
         (data.length ? (
-          <AdminTable
-            label="发送记录"
-            rowKey={(p) => String(p.id)}
-            items={data.slice(0, 50)}
-            widths={{ 通知事件: 183, 接收人: 138, 渠道: 109, 更新时间: 185, 结果: 96, 操作: 96 }}
-            columns={[
-              ['通知事件', (p) => name(p)],
-              ['接收人', (p) => p.recipient],
-              ['渠道', (p) => channels[p.channel]],
-              ['结果', (p) => <span className={'noticeResult ' + p.state}>{result(p)}</span>],
-              ['站内状态', (p) => (p.read ? '已读' : p.received ? '已接收' : '—')],
-              ['更新时间', (p) => <time className="noticeStatus">{timestamp(p.updated)}</time>],
-              [
-                '操作',
-                (p) => (
-                  <>
+          grouped ? (
+            <AdminTable
+              label="通知事件汇总"
+              items={(data as EventGroup[]).slice(0, 50)}
+              rowKey={(p) => String(p.event)}
+              columns={[
+                [
+                  '通知事件',
+                  (p) => (
                     <button
-                      disabled={busy}
-                      onClick={() =>
-                        run(async () => {
-                          const [d] = await api.request<Entry[]>(apiPath + '/history', { id: p.id })
-                          view(d)
-                        })
-                      }
+                      className="itemName"
+                      onClick={() => {
+                        set([0])
+                        change('details')
+                        focus(p.event)
+                      }}
                     >
-                      查看详情
+                      {name(p)}
                     </button>
-                    {['failed', 'unknown'].includes(p.state) && (
-                      <button onClick={() => confirm(p)}>重新发送</button>
-                    )}
-                  </>
-                ),
-              ],
-            ]}
-          />
+                  ),
+                ],
+                ['接收对象', (p) => p.recipients],
+                ['渠道', (p) => p.channels.map((k) => channels[k]).join('、')],
+                ['入箱或受理 / 总数', (p) => p.accepted + ' / ' + p.deliveries],
+                [
+                  '失败或未知',
+                  (p) => <span className={p.failed ? 'needsAttention' : ''}>{p.failed}</span>,
+                ],
+                ['跳过', (p) => p.skipped],
+                ['已读', (p) => p.readers],
+                ['更新时间', (p) => <time className="noticeStatus">{timestamp(p.updated)}</time>],
+                [
+                  '操作',
+                  (p) => (
+                    <button
+                      onClick={() => {
+                        set([0])
+                        change('details')
+                        focus(p.event)
+                      }}
+                    >
+                      查看渠道
+                    </button>
+                  ),
+                ],
+              ]}
+            />
+          ) : (
+            <AdminTable
+              label="发送记录"
+              rowKey={(p) => String(p.id)}
+              items={(data as Entry[]).slice(0, 50)}
+              widths={{ 通知事件: 183, 接收人: 138, 渠道: 109, 更新时间: 185, 结果: 96, 操作: 96 }}
+              columns={[
+                ['通知事件', (p) => name(p)],
+                ['接收人', (p) => p.recipient],
+                ['渠道', (p) => channels[p.channel]],
+                ['结果', (p) => <span className={'noticeResult ' + p.state}>{result(p)}</span>],
+                ['站内状态', (p) => (p.read ? '已读' : p.received ? '已接收' : '—')],
+                ['更新时间', (p) => <time className="noticeStatus">{timestamp(p.updated)}</time>],
+                [
+                  '操作',
+                  (p) => (
+                    <>
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          run(async () => {
+                            const [d] = await api.request<Entry[]>(apiPath + '/history', { id: p.id })
+                            view(d)
+                          })
+                        }
+                      >
+                        查看详情
+                      </button>
+                      {['failed', 'unknown'].includes(p.state) && (
+                        <button onClick={() => confirm(p)}>重新发送</button>
+                      )}
+                    </>
+                  ),
+                ],
+              ]}
+            />
+          )
         ) : (
           <Empty>暂无匹配的发送记录</Empty>
         ))}
-      <HistoryPages pages={pages} set={set} next={data && data.length > 50 ? data[49].id : undefined} />
+      <HistoryPages
+        pages={grouped ? groups : pages}
+        set={grouped ? move : set}
+        next={data && data.length > 50 ? data[49].id : undefined}
+      />
       {selected && (
-        <Modal title={name(selected)} close={() => view(undefined)}>
+        <Modal detail="normal" title={name(selected)} close={() => view(undefined)}>
           <div className="stack">
             <div className="noticeMeta">
               <span>接收人</span>
@@ -731,6 +1022,7 @@ function History({ config }: { config: Config }) {
               <b>{selected.title}</b>
               <p>{selected.body}</p>
             </div>
+            {!!selected.history?.length && <h3>投递历史</h3>}
             {selected.history?.map((h) => (
               <div key={h.attempt}>
                 {timestamp(h.started)} · {states[h.state]} · {reasons[h.code] || h.code}

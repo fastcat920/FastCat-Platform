@@ -27,6 +27,7 @@ export function RegistrationButton() {
 }
 
 function Registration({ close }: { close: () => void }) {
+  const { visit, can } = useSpace()
   const { api, notify, reload } = useApp()
   const { data, message } = useLoad<{
     revision: number
@@ -50,9 +51,6 @@ function Registration({ close }: { close: () => void }) {
       locked={busy}
       actions={
         <div className="chainActions">
-          <button type="button" disabled={busy} onClick={close}>
-            取消
-          </button>
           <button
             type="submit"
             form="registrationSettings"
@@ -113,6 +111,14 @@ function Registration({ close }: { close: () => void }) {
             注册时验证邮箱
           </label>
           {!data.mail && <p className="caption">尚未配置邮件服务，暂时无法发送验证码。</p>}
+          {can('mail') && (
+            <div className="actions">
+              <small>跳转将关闭当前表单，请先保存修改。</small>
+              <button type="button" onClick={() => visit('mail')}>
+                前往邮件自检
+              </button>
+            </div>
+          )}
           <label>
             注册赠送套餐
             <select value={gift} onChange={(e) => choose(e.target.value)}>

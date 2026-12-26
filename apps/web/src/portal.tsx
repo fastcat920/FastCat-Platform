@@ -1,3 +1,4 @@
+import { copy } from './brand'
 import {
   useMarketingUpdates,
   Inbox,
@@ -34,7 +35,15 @@ import {
   Wallet,
 } from 'lucide-react'
 import { Fault, key } from './api'
-import type { Device, Entry, WalletCoupon, WebOverview, Withdrawal, InvitePage } from './contracts'
+import type {
+  Order,
+  Device,
+  Entry,
+  WalletCoupon,
+  WebOverview,
+  Withdrawal,
+  InvitePage,
+} from './contracts'
 import { Checkout, Coupons, Orders, Shop, Highlight } from './commerce'
 import type { Selection } from './commerce'
 import {
@@ -63,16 +72,17 @@ import { MemberBulletins } from './bulletins'
 import { Library } from './operators'
 import { Downloads } from './downloads'
 const menu: Screen[] = [
-  ['首页', House],
-  ['套餐商店', ShoppingBag],
-  ['我的订单', ReceiptText],
+  [copy.home, House],
+  [copy.store, ShoppingBag],
+  [copy.orders, ReceiptText],
   ['优惠券', Ticket],
   ['钱包', Wallet],
-  ['邀请', UsersRound],
+  [copy.invite, UsersRound],
   ['设备与账户', MonitorSmartphone],
-  ['在线客服', Headset],
+  [copy.support, Headset],
   ['公告与指南', BookOpen],
   ['客户端下载', Download],
+  [copy.account, CircleUserRound],
 ]
 
 export function Portal({ tab, planID, payment }: { tab: string; planID?: string; payment?: string }) {
@@ -82,9 +92,9 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
   const website = features.entry?.website
   const initial: Record<string, string> = {
     account: '设备与账户',
-    orders: '我的订单',
-    shop: '套餐商店',
-    help: '在线客服',
+    orders: copy.orders,
+    shop: copy.store,
+    help: copy.support,
     downloads: '客户端下载',
   }
   const { index, select } = useGo(menu, initial[tab])
@@ -112,11 +122,50 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
   }
   const account = v?.account
   const available = v?.coupons.filter((x) => x.state === 'available' && !x.blocked).length
+  const entries = useUnread(menu, 7, index === 7)
+  const primary = [0, 1, 5, 10]
+  const active = primary.includes(index) ? primary.indexOf(index) : 3
+  const tabs = primary.map((i) => entries[i])
   return (
-    <Shell menu={useUnread(menu, 7, index === 7)} index={index} select={go} refreshing={loading}>
+    <Shell
+      menu={tabs}
+      index={active}
+      select={(i) => go(primary[i])}
+      refreshing={loading}
+      staffTools={
+        <button className="icon" aria-label="客户端下载" onClick={() => go(9)}>
+          <Download />
+        </button>
+      }
+    >
+      {!primary.includes(index) && (
+        <header className="memberSub">
+          <button onClick={() => go(10)}>返回我的</button>
+          <h2>{entries[index][0]}</h2>
+        </header>
+      )}
       {message}
       {v && account && (
         <>
+          {index === 10 && (
+            <div className="stack">
+              <Card title="账号信息">
+                <strong style={{ overflowWrap: 'anywhere' }}>{account.email}</strong>
+                <Line icon={entries[6][1]} label={entries[6][0]} onClick={() => go(6)} />
+              </Card>
+              <Card title="我的服务">
+                {[4, 2, 3].map((i) => (
+                  <Line key={i} icon={entries[i][1]} label={entries[i][0]} onClick={() => go(i)} />
+                ))}
+              </Card>
+              <PersonalInbox go={go} />
+              <Card title="帮助与支持">
+                {[7, 8].map((i) => (
+                  <Line key={i} icon={entries[i][1]} label={entries[i][0]} onClick={() => go(i)} />
+                ))}
+              </Card>
+            </div>
+          )}
           {index === 7 && <Help />}
           {index === 8 && (
             <div className="stack">
@@ -128,8 +177,8 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
           {index === 0 && (
             <div className="stack">
               <MemberBulletins />
-              <Highlight items={v.store} buy={buy} />
-              <section className="membership">
+
+              <section className="membership memberPlan">
                 <header>
                   <span>当前套餐</span>
                   <span className="pill">
@@ -144,10 +193,13 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
                       到期日 {at(account.expires)}{' '}
                       {account.reset_at > now() && ' · ' + at(account.reset_at) + ' 重置流量'}
                     </p>
+                    <div className="remaining">
+                      <strong>{bytes(Math.max(0, account.quota - account.used))}</strong> 剩余流量
+                    </div>
                     <progress
-                      aria-label="流量使用情况"
-                      value={Math.min(account.used, account.quota)}
-                      max={account.quota}
+                      aria-label="剩余流量"
+                      value={Math.max(0, account.quota - account.used)}
+                      max={Math.max(1, account.quota)}
                     />
                     <header>
                       <span>已用 {bytes(account.used)}</span>
@@ -184,11 +236,23 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
                   )}
                 </div>
               </section>
-              <PersonalInbox go={go} />
+
+              <div className="memberOverview">
+                <Card title="我的设备" extra={<button onClick={() => go(6)}>管理设备</button>}>
+                  {v.devices.slice(0, 2).map((d) => (
+                    <Line key={d.id} label={d.name} icon={Laptop}>
+                      {d.last_seen ? at(d.last_seen) : d.platform}
+                    </Line>
+                  ))}
+                  <p>
+                    已用 {v.devices.length} / {account.devices} 个设备名额
+                  </p>
+                </Card>
+                <Card title="最近订单" extra={<button onClick={() => go(2)}>全部订单</button>}>
+                  <RecentOrders />
+                </Card>
+              </div>
               <Card title="我的服务">
-                <Line icon={MonitorSmartphone} label="设备管理" onClick={() => go(6)}>
-                  {v.devices.length} / {account.devices} 台
-                </Line>
                 <Line icon={Wallet} label="钱包余额" onClick={() => go(4)}>
                   {money(v.wallet.balance)}
                 </Line>
@@ -196,7 +260,7 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
                 <Line icon={Ticket} label="优惠券" onClick={() => go(3)}>
                   {available} 张可用
                 </Line>
-                <Line icon={ReceiptText} label="订单记录" onClick={() => go(2)} />
+
                 <Line icon={Download} label="下载与安装" onClick={() => go(9)} />
                 <a
                   href={website && website !== location.origin ? website + '/#/site' : '#/site'}
@@ -206,6 +270,8 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
                   <ArrowRight />
                 </a>
               </Card>
+              <PersonalInbox go={go} />
+              <Highlight items={v.store} buy={buy} />
               <Card>
                 <Line icon={CircleUserRound} label={account.email} onClick={() => go(6)} />
               </Card>
@@ -791,5 +857,21 @@ function Invitations() {
         </>
       )}
     </Card>
+  )
+}
+
+function RecentOrders() {
+  const { data, message, loading } = useLoad<Order[]>('/v1/orders')
+  if (message) return message
+  if (loading) return <p role="status">正在读取订单…</p>
+  if (!data?.length) return <p>暂无订单</p>
+  return (
+    <>
+      {data.slice(0, 2).map((o) => (
+        <Line key={o.id} label={o.quote.plan_name || label(o.quote.action)} icon={ReceiptText}>
+          {label(o.state)} · {money(o.quote.final)}
+        </Line>
+      ))}
+    </>
   )
 }

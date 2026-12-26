@@ -195,7 +195,13 @@ func (s *Server) writeAnnouncement(q *request) (any, error) {
 		if _, err := tx.Exec(q, "INSERT INTO article_edits(id,revision,data,actor) VALUES($1,$2,$3,$4)", a.ID, a.Revision, edit, q.staff.ID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(q, "UPDATE audit_events SET target=$2 WHERE id=$1", q.auditID, a.ID)
+		if edit.Action != "draft" && edit.Action != "pin" {
+			q.task = &taskContext{Reference: a.ID, State: "saved"}
+			if a.Published && a.Starts > now {
+				q.task.State = "scheduled"
+			}
+		}
+		_, err := tx.Exec(q, "UPDATE audit_events SET target=$2,reason=$3 WHERE id=$1", q.auditID, a.ID, edit.Action)
 		return err
 	})
 	return a, err

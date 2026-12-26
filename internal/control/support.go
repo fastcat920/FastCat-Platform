@@ -50,7 +50,7 @@ func (s *Server) guest(q *request) (any, error) {
 		return nil, e
 	}
 	r := api.Session{Token: id(), Expires: time.Now().Unix() + 7200}
-	_, e := s.DB.Exec(q, "INSERT INTO support_threads(id,guest_digest,guest_key,guest_until) VALUES($1,$2,$3,$4)", id(), api.Hash([]byte(r.Token)), v.Public, r.Expires)
+	_, e := s.DB.Exec(q, "INSERT INTO support_threads(id,guest_digest,guest_key,guest_until,channel) VALUES($1,$2,$3,$4,'guest')", id(), api.Hash([]byte(r.Token)), v.Public, r.Expires)
 	return r, e
 }
 
@@ -75,21 +75,12 @@ func (s *Server) linkThread(q *request) (any, error) {
 		}
 		var member string
 		e := tx.QueryRow(q, "SELECT id FROM support_threads WHERE account_id=$1 FOR UPDATE", q.account).Scan(&member)
-		switch {
-		case errors.Is(e, pgx.ErrNoRows):
+		if errors.Is(e, pgx.ErrNoRows) {
 			member = guest
-			_, e = tx.Exec(q, "UPDATE support_threads SET account_id=$1,guest_key=NULL,guest_digest=NULL,guest_until=NULL,assigned=NULL,closed=false WHERE id=$2", q.account, guest)
-		case e == nil:
-			// Merging never lets the guest's old seat read the member's history.
-			if _, e = tx.Exec(q, "UPDATE support_messages SET thread_id=$1 WHERE thread_id=$2", member, guest); e != nil {
-				return e
-			}
-			if _, e = tx.Exec(q, "UPDATE support_threads SET latest=GREATEST(latest,(SELECT latest FROM support_threads WHERE id=$2)),closed=false WHERE id=$1", member, guest); e != nil {
-				return e
-			}
-			_, e = tx.Exec(q, "DELETE FROM support_threads WHERE id=$1", guest)
+		} else if e != nil {
+			return e
 		}
-		if e != nil {
+		if e = linkDeskThreads(q, tx, member, guest); e != nil {
 			return e
 		}
 		result, e = threadFor(q, tx, member)
@@ -101,15 +92,19 @@ func (s *Server) linkThread(q *request) (any, error) {
 const threadSQL = `SELECT t.id,t.account_id IS NOT NULL,coalesce(a.email,''),coalesce(t.assigned,''),coalesce(f.name,''),t.closed,t.latest,
  t.member_seen,t.staff_seen,
  (SELECT count(*) FROM support_messages m WHERE m.thread_id=t.id AND m.from_staff<>$1 AND m.seq>CASE WHEN $1 THEN t.staff_seen ELSE t.member_seen END),
- coalesce(d.expires,0),coalesce(x.expires,0),coalesce(x.request_id,''),coalesce(x.session_digest,'')
+ coalesce(d.expires,0),coalesce(x.expires,0),coalesce(x.request_id,''),coalesce(x.session_digest,''),t.round_no,t.channel,
+ CASE WHEN t.closed THEN 'closed' WHEN t.assigned IS NOT NULL THEN 'human' WHEN t.ai_active THEN 'ai' WHEN t.latest>0 THEN 'waiting' ELSE 'new' END,
+ coalesce((SELECT waiting_since FROM notification_waiting WHERE thread_id=t.id),0),
+ coalesce(r.rating,0),coalesce(` + deskRateable + `,false)
  FROM support_threads t LEFT JOIN accounts a ON t.account_id=a.id LEFT JOIN staff f ON f.id=t.assigned
+ LEFT JOIN support_rounds r ON NOT $1 AND t.closed AND r.thread_id=t.id AND r.round_no=t.round_no
  LEFT JOIN support_permissions d ON t.id=d.thread_id AND d.scope='diagnose' AND d.staff_id=t.assigned AND d.expires>$2
  LEFT JOIN support_permissions x ON t.id=x.thread_id AND x.scope='refresh' AND x.staff_id=t.assigned AND x.expires>$2 `
 
 func readThread(r pgx.Row, q *request) (api.Thread, error) {
 	var v api.Thread
 	var mail, owner, session string
-	e := r.Scan(&v.ID, &v.Member, &mail, &owner, &v.Owner, &v.Closed, &v.Latest, &v.Seen, &v.PeerSeen, &v.Unread, &v.DiagnoseUntil, &v.RefreshUntil, &v.RefreshID, &session)
+	e := r.Scan(&v.ID, &v.Member, &mail, &owner, &v.Owner, &v.Closed, &v.Latest, &v.Seen, &v.PeerSeen, &v.Unread, &v.DiagnoseUntil, &v.RefreshUntil, &v.RefreshID, &session, &v.Round, &v.Channel, &v.State, &v.WaitingSince, &v.Rating, &v.CanRate)
 	if e != nil {
 		return v, e
 	}
@@ -118,7 +113,7 @@ func readThread(r pgx.Row, q *request) (api.Thread, error) {
 	v.Label = "访客 · " + v.ID[:min(6, len(v.ID))]
 	if v.Member {
 		v.Label = "会员 · " + v.ID[:min(6, len(v.ID))]
-		if q.staff.ID != "" && owner == q.staff.ID {
+		if q.staff.ID != "" && owner == q.staff.ID && q.seatCan("profile") {
 			first, domain, _ := strings.Cut(mail, "@")
 			if len(first) > 0 {
 				v.Label = string([]rune(first)[0]) + "***@" + domain
@@ -131,7 +126,7 @@ func readThread(r pgx.Row, q *request) (api.Thread, error) {
 	} else if q.token != session {
 		v.RefreshID = ""
 	}
-	if !v.Mine && q.staff.ID != "" {
+	if q.staff.ID != "" && (!v.Mine || !q.seatCan("diagnose")) {
 		v.RefreshID = ""
 		v.RefreshUntil = 0
 		v.DiagnoseUntil = 0
@@ -155,7 +150,7 @@ func (s *Server) openThread(q *request) (any, error) {
 			if e := lockAccount(q, tx, q.account); e != nil {
 				return e
 			}
-			if _, e := tx.Exec(q, "INSERT INTO support_threads(id,account_id) VALUES($1,$2) ON CONFLICT(account_id) DO NOTHING", id(), q.account); e != nil {
+			if _, e := tx.Exec(q, "INSERT INTO support_threads(id,account_id,channel) VALUES($1,$2,$3) ON CONFLICT(account_id) DO NOTHING", id(), q.account, chatChannel(q)); e != nil {
 				return e
 			}
 			if e := tx.QueryRow(q, "SELECT id FROM support_threads WHERE account_id=$1", q.account).Scan(&thread); e != nil {
@@ -180,14 +175,15 @@ func (s *Server) queue(q *request) (any, error) {
 		return nil, err
 	}
 	rows, e := s.DB.Query(q, threadSQL+` WHERE t.latest>0 AND NOT t.closed AND (t.assigned IS NULL OR t.assigned=$3)
- AND (t.account_id IS NOT NULL OR t.guest_until>$2) ORDER BY t.assigned IS NULL DESC, CASE WHEN t.assigned IS NULL THEN t.latest END ASC,t.latest DESC,t.id LIMIT 150`, true, time.Now().Unix(), q.staff.ID)
+ AND (t.account_id IS NOT NULL OR t.guest_until>$2) ORDER BY t.assigned IS NULL DESC, CASE WHEN t.assigned IS NULL THEN COALESCE((SELECT waiting_since FROM notification_waiting WHERE thread_id=t.id),t.latest) END ASC,t.latest DESC,t.id LIMIT 150`, true, time.Now().Unix(), q.staff.ID)
 	if e != nil {
 		return nil, e
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (api.Thread, error) { return readThread(r, q) })
 }
 
-const messageFields = `seq,from_staff,sender,body,created,coalesce(file_id,'')`
+const messageFields = `CASE WHEN NOT from_staff THEN 'user' WHEN actor='desk/ai' THEN 'ai' WHEN actor='desk/system' THEN 'system' ELSE 'human' END,
+ CASE WHEN from_staff AND actor NOT IN ('desk/ai','desk/system') THEN actor ELSE '' END,round_no,seq,from_staff,sender,body,created,coalesce(file_id,'')`
 
 func (s *Server) messages(q *request) (any, error) {
 	var seek api.ChatCursor
@@ -205,13 +201,18 @@ func (s *Server) messages(q *request) (any, error) {
 		if seek.After > 0 {
 			sort = " ASC"
 		}
-		rows, e := tx.Query(q, "SELECT "+messageFields+" FROM support_messages WHERE thread_id=$1 AND seq>$2 AND ($3::bigint=0 OR seq<$3) ORDER BY seq"+sort+" LIMIT 61", seek.Thread, seek.After, seek.Before)
+		rows, e := tx.Query(q, "SELECT "+messageFields+" FROM support_messages WHERE thread_id=$1 AND seq>$2 AND ($3::bigint=0 OR seq<$3) AND ($4::boolean OR round_no=$5) ORDER BY seq"+sort+" LIMIT 61", seek.Thread, seek.After, seek.Before, q.staff.ID == "", v.Thread.Round)
 		if e != nil {
 			return e
 		}
 		v.Messages, e = pgx.CollectRows(rows, pgx.RowToStructByPos[api.ChatMessage])
 		if e != nil {
 			return e
+		}
+		if q.staff.ID == "" {
+			for i := range v.Messages {
+				v.Messages[i].Actor = ""
+			}
 		}
 		if len(v.Messages) > 60 {
 			v.Messages = v.Messages[:60]
@@ -263,15 +264,20 @@ func (s *Server) photo(q *request) (any, error) {
 		if e := tx.QueryRow(q, "SELECT thread_id FROM support_messages WHERE file_id=$1", file).Scan(&thread); e != nil {
 			return e
 		}
-		if _, e := threadFor(q, tx, thread); e != nil {
+		chat, e := threadFor(q, tx, thread)
+		if e != nil {
 			return e
 		}
-		return tx.QueryRow(q, "SELECT mime,bytes FROM support_images WHERE id=$1", file).Scan(&result.Type, &result.Image)
+		return tx.QueryRow(q, "SELECT i.mime,i.bytes FROM support_images i JOIN support_messages m ON m.file_id=i.id WHERE i.id=$1 AND ($2::boolean OR m.round_no=$3)", file, q.staff.ID == "", chat.Round).Scan(&result.Type, &result.Image)
 	})
 	return result, e
 }
 func (s *Server) sendMessage(q *request) (any, error) {
-	var in api.ChatPost
+	var in struct {
+		api.ChatPost
+		Reply         string `json:"reply,omitempty"`
+		ReplyRevision int64  `json:"reply_revision,omitempty"`
+	}
 	if q.decode(&in) != nil || !shortName.MatchString(in.Key) || len(in.Text) > 6000 || strings.ContainsRune(in.Text, 0) || (strings.TrimSpace(in.Text) == "" && len(in.Image) == 0) {
 		return nil, bad
 	}
@@ -294,9 +300,14 @@ func (s *Server) sendMessage(q *request) (any, error) {
 		if e != nil {
 			return e
 		}
+		// A reopened conversation can be assigned to the same seat again.
+		// Only legacy clients omit the draft's original round.
+		if staff && in.Round != 0 && in.Round != t.Round {
+			return conflict
+		}
 		fingerprint := digest(in)
 		var old string
-		e = tx.QueryRow(q, "SELECT "+messageFields+",fingerprint FROM support_messages WHERE thread_id=$1 AND actor=$2 AND op_key=$3", t.ID, sender, in.Key).Scan(&v.Seq, &v.Staff, &v.Name, &v.Text, &v.At, &v.File, &old)
+		e = tx.QueryRow(q, "SELECT "+messageFields+",fingerprint FROM support_messages WHERE thread_id=$1 AND actor=$2 AND op_key=$3", t.ID, sender, in.Key).Scan(&v.Source, &v.Actor, &v.Round, &v.Seq, &v.Staff, &v.Name, &v.Text, &v.At, &v.File, &old)
 		if e == nil {
 			if old != fingerprint {
 				return conflict
@@ -305,6 +316,14 @@ func (s *Server) sendMessage(q *request) (any, error) {
 		}
 		if !errors.Is(e, pgx.ErrNoRows) {
 			return e
+		}
+		// Handoff buttons bind to the visible round. Check after replay
+		// lookup so a lost acknowledgement can still be recovered.
+		if !staff && in.Round != 0 && (in.Round != t.Round || (in.Text == "转人工" && t.State != "ai" && t.State != "new")) {
+			return conflict
+		}
+		if err := trackReply(q, tx, in.Reply, in.ReplyRevision, in.Text); err != nil {
+			return err
 		}
 		now := time.Now().Unix()
 		var file any
@@ -322,8 +341,13 @@ func (s *Server) sendMessage(q *request) (any, error) {
 			}
 			file = id()
 		}
-		e = tx.QueryRow(q, `INSERT INTO support_messages(thread_id,actor,from_staff,sender,body,op_key,fingerprint,created,file_id)
-  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING `+messageFields, t.ID, sender, staff, name, strings.TrimSpace(in.Text), in.Key, fingerprint, now, file).Scan(&v.Seq, &v.Staff, &v.Name, &v.Text, &v.At, &v.File)
+		if !staff && (t.Closed || t.Latest == 0) {
+			if e = startRound(q, tx, &t, now); e != nil {
+				return e
+			}
+		}
+		e = tx.QueryRow(q, `INSERT INTO support_messages(thread_id,actor,from_staff,sender,body,op_key,fingerprint,created,file_id,round_no)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING `+messageFields, t.ID, sender, staff, name, strings.TrimSpace(in.Text), in.Key, fingerprint, now, file, t.Round).Scan(&v.Source, &v.Actor, &v.Round, &v.Seq, &v.Staff, &v.Name, &v.Text, &v.At, &v.File)
 		if e != nil {
 			return e
 		}
@@ -339,7 +363,10 @@ func (s *Server) sendMessage(q *request) (any, error) {
 		if e != nil {
 			return e
 		}
-		return enqueueConversation(q, tx, t.ID, v.Seq, staff, in.Text, now)
+		if e = enqueueConversation(q, tx, t.ID, v.Seq, staff, in.Text, now); e != nil {
+			return e
+		}
+		return recordReception(q, tx, t, now)
 	})
 	return v, e
 }

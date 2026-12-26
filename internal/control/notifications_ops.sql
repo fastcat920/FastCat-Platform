@@ -12,6 +12,10 @@ CREATE TABLE IF NOT EXISTS notification_incidents (
  recovering bigint NOT NULL DEFAULT 0, closed bigint NOT NULL DEFAULT 0,
  recovered boolean NOT NULL DEFAULT false, observed bigint NOT NULL
 );
+ALTER TABLE notification_incidents ADD COLUMN IF NOT EXISTS acknowledged bigint NOT NULL DEFAULT 0;
+ALTER TABLE notification_incidents ADD COLUMN IF NOT EXISTS staff_id text;
+CREATE INDEX IF NOT EXISTS incidents_link ON notification_incidents(kind,resource,opened) WHERE raised>0;
+CREATE INDEX IF NOT EXISTS event_by_reference ON notification_events(ref);
 CREATE UNIQUE INDEX IF NOT EXISTS notification_incident_active ON notification_incidents(source,kind,subject) WHERE closed=0;
 
 CREATE OR REPLACE FUNCTION notify_task_failure() RETURNS trigger LANGUAGE plpgsql AS $$

@@ -53,6 +53,7 @@ type Artifact struct {
 	SHA256 string `json:"sha256,omitempty"`
 }
 type Release struct {
+	Prompt        *PromptPolicy           `json:"prompt,omitempty"`
 	Desktop       *DesktopPolicy          `json:"desktop,omitempty"`
 	Proofs        map[string]DesktopProof `json:"proofs,omitempty"`
 	Platform      string                  `json:"platform"`
@@ -64,6 +65,7 @@ type Release struct {
 	Artifacts     []Artifact              `json:"artifacts"`
 }
 type Document struct {
+	APIs       []string  `json:"-"`
 	Format     string    `json:"format"`
 	Deployment string    `json:"deployment"`
 	Revision   int64     `json:"revision"`
@@ -159,7 +161,7 @@ func (d Document) Validate() error {
 	}
 	// Installer authorization is confined to the authenticated panel release path.
 	for _, v := range d.Releases {
-		if v.Desktop != nil || v.Proofs != nil {
+		if v.Prompt != nil || v.Desktop != nil || v.Proofs != nil {
 			return ErrInvalid
 		}
 	}
@@ -168,7 +170,7 @@ func (d Document) Validate() error {
 func validateReleases(releases []Release) error {
 	seen := map[string]bool{}
 	for _, v := range releases {
-		if !v.Desktop.valid(v) || seen[v.Platform] || !version.MatchString(v.Version) || v.Build < 1 || v.RequiredBelow < 0 || v.RequiredBelow > v.Build || v.Rollout < 0 || v.Rollout > 10000 || v.RequiredBelow > 0 && v.Rollout != 10000 || len(v.Notes) > 8192 || len(v.Artifacts) == 0 || len(v.Artifacts) > 4 {
+		if !v.Prompt.valid(v.Platform) || !v.Desktop.valid(v) || seen[v.Platform] || !version.MatchString(v.Version) || v.Build < 1 || v.RequiredBelow < 0 || v.RequiredBelow > v.Build || v.Rollout < 0 || v.Rollout > 10000 || v.RequiredBelow > 0 && v.Rollout != 10000 || len(v.Notes) > 8192 || len(v.Artifacts) == 0 || len(v.Artifacts) > 4 {
 			return ErrInvalid
 		}
 		seen[v.Platform] = true
@@ -185,8 +187,14 @@ func validateReleases(releases []Release) error {
 func (d Document) Fresh(now time.Time) bool {
 	return d.Issued <= now.Unix()+120 && d.Expires > now.Unix()
 }
-func (d Document) canonical() []byte { b, _ := json.Marshal(d); return append([]byte(scope), b...) }
-func (d Document) Digest() string    { v := sha256.Sum256(d.canonical()); return hex.EncodeToString(v[:]) }
+func (d Document) canonical() []byte {
+	if d.Format == DiscoveryFormat {
+		return d.discovery().canonical()
+	}
+	b, _ := json.Marshal(d)
+	return append([]byte(scope), b...)
+}
+func (d Document) Digest() string { v := sha256.Sum256(d.canonical()); return hex.EncodeToString(v[:]) }
 func Sign(d Document, key ed25519.PrivateKey) ([]byte, error) {
 	if e := d.Validate(); e != nil || len(key) != ed25519.PrivateKeySize {
 		return nil, ErrInvalid
@@ -199,7 +207,13 @@ func Sign(d Document, key ed25519.PrivateKey) ([]byte, error) {
 }
 func (b Bootstrap) authenticate(raw []byte) (Document, error) {
 	var env envelope
-	if b.Validate() != nil || Decode(raw, &env) != nil {
+	if b.Validate() != nil {
+		return Document{}, ErrInvalid
+	}
+	if Decode(raw, &env) != nil || env.Document.Format == DiscoveryFormat {
+		return b.discovery(raw)
+	}
+	if env.Document.Format != Format {
 		return Document{}, ErrInvalid
 	}
 	d := env.Document

@@ -1,12 +1,38 @@
-import { lazy, Suspense, useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react'
+import {
+  lazy,
+  Suspense,
+  useMemo,
+  type ReactNode,
+  useState,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useCallback,
+} from 'react'
+import { ChatRating } from './chat-rating'
+import { DeskContext } from './desk-context'
+import './desk.css'
 import { createPortal } from 'react-dom'
-import { Headset, Send, ImagePlus, CheckCheck, X, ArrowLeft, ShieldCheck, RefreshCw } from 'lucide-react'
+import {
+  Headset,
+  Search,
+  ChevronLeft,
+  ChevronRight,
+  Send,
+  ImagePlus,
+  CheckCheck,
+  X,
+  ArrowLeft,
+  ShieldCheck,
+  RefreshCw,
+} from 'lucide-react'
 import { describe, Fault, key } from './api'
-import { at, bytes, label, now, Card, Empty, Line, Modal, useApp, useTask } from './ui'
+import { bytes, label, now, Card, Empty, Line, Modal, useApp, useTask } from './ui'
 import type { Screen } from './ui'
-import { DutySettings } from './notification-desk'
+import { DutySettings, useDeskShift } from './notification-desk'
 import { useSpace } from './workspace'
 import { timestamp } from './operators'
+import { internalLink, MessageText, Snippets } from './content-links'
 import type {
   Article,
   Thread,
@@ -124,58 +150,112 @@ export function Help({ guest = false }: { guest?: boolean }) {
   if (!value) return <Empty>正在打开会话…</Empty>
   return <Conversation id={value.id} key={value.id} />
 }
-type DraftBook = Map<string, { text: string; serial: string }>
+type ReplyRef = Pick<Article, 'id' | 'revision'>
+type DraftBook = Map<string, { text: string; serial: string; source?: ReplyRef; media?: File }>
+const deskViews: Record<string, string> = {
+  open: '进行中',
+  waiting: '待接待',
+  mine: '我的会话',
+  ai: 'AI 接待中',
+  overdue: '超时未回复',
+  unread: '未读',
+  guest: '访客',
+  member: '会员',
+  closed: '已结束',
+  all: '全部会话',
+}
+const pageSize = 20
+type QueuePage = { items: Thread[]; total: number; counts: Record<string, number> }
+type Selection = Pick<Thread, 'id' | 'mine' | 'round'>
+function waiting(x: Thread) {
+  return !x.closed && !x.assigned && x.state === 'waiting'
+}
+function threadState(x: Thread) {
+  return x.closed
+    ? '已结束'
+    : x.mine
+      ? '我在接待'
+      : x.assigned
+        ? (x.owner || '其他坐席') + ' 接待中'
+        : x.state === 'ai'
+          ? 'AI 接待中'
+          : waiting(x)
+            ? '待接待'
+            : '新会话'
+}
+function draftID(t: Selection) {
+  return t.id + ':' + t.round
+}
 export function Desk() {
   const { api } = useApp()
+  const shift = useDeskShift()
+  const supervisor = !!shift.data?.supervisor
+  const canFindMember = !!shift.data?.capabilities?.includes('profile')
   const { target } = useSpace()
-  const [mode, filter] = useState(target.filter || '')
-  const [chat, show] = useState('')
+  const [mode, filter] = useState(
+    target.filter && Object.hasOwn(deskViews, target.filter) ? target.filter : 'open',
+  )
+  const view = mode === 'all' && !supervisor ? 'open' : mode
+  const [input, type] = useState('')
+  const [q, search] = useState('')
+  const [offset, page] = useState(0)
+  const [chat, show] = useState<Selection>()
   const drafts = useRef<DraftBook>(new Map())
+  const request = useMemo(() => ({ view, q, offset, limit: pageSize }), [view, q, offset])
   const { value, error, refetch } = useSync(
-    useCallback(() => api.request<Thread[]>('/v1/admin/support'), [api]),
+    useCallback(
+      async () => ({
+        request,
+        data: await api.request<QueuePage>('/v1/admin/support/queue', request),
+      }),
+      [api, request],
+    ),
     4000,
   )
+  const queue = value?.request === request ? value.data : undefined
   const { busy, run } = useTask()
-  const queue = value?.filter((x) =>
-    mode === 'waiting'
-      ? !x.assigned
-      : mode === 'mine'
-        ? x.mine
-        : mode === 'unread'
-          ? x.unread > 0
-          : mode === 'guest'
-            ? !x.member
-            : mode === 'member'
-              ? x.member
-              : true,
-  )
-  const first = value?.find((x) => !x.assigned)
-  const jumped = useRef('')
+  const first = queue?.items.find(waiting)
+  const locked = busy || shift.data?.seat_enabled === false
   useEffect(() => {
-    if (!target.id || !value || jumped.current === target.id) return
-    const match = value.find((x) => x.id === target.id)
-    if (match) {
-      jumped.current = target.id
-      if (match.mine) show(match.id)
-      else filter('waiting')
+    if (target.id) show({ id: target.id, mine: false, round: 0 })
+  }, [target.id])
+  useEffect(() => {
+    if (!queue) return
+    if (offset > 0 && queue.total <= offset)
+      page(Math.floor(Math.max(0, queue.total - 1) / pageSize) * pageSize)
+    // A paginated or filtered page says nothing about conversations outside this page.
+    for (const x of queue.items) {
+      if (!x.mine || x.closed) drafts.current.delete(draftID(x))
     }
-  }, [target.id, value])
-  function enter(x: Thread) {
+    show((current) => {
+      if (!current) return current
+      const row = queue.items.find((x) => x.id === current.id)
+      return row && (row.mine !== current.mine || row.round !== current.round) ? row : current
+    })
+  }, [queue, offset])
+  function claim(x: Thread) {
     run(async () => {
-      if (!x.mine) await api.request('/v1/admin/support/' + x.id + '/claim', {})
-      show(x.id)
-      refetch()
+      try {
+        await api.request('/v1/admin/support/' + x.id + '/claim', { round: x.round })
+        show((current) => (current === chat ? { id: x.id, mine: true, round: x.round } : current))
+      } finally {
+        refetch()
+      }
     })
   }
-  useEffect(() => {
-    if (!value) return
-    for (const id of drafts.current.keys()) {
-      if (!value.some((x) => x.id === id && x.mine) && chat !== id) drafts.current.delete(id)
-    }
-  }, [value])
+  function exit(ended?: boolean) {
+    if (ended && chat) drafts.current.delete(draftID(chat))
+    show((current) => (current === chat ? undefined : current))
+    refetch()
+  }
+  function find(text: string) {
+    page(0)
+    search(text.trim())
+    if (q === text.trim() && offset === 0) refetch()
+  }
   return (
-    <div className={'deskLayout' + (chat ? ' hasChat' : '')}>
-      <div className="deskList">
+    <div className={'deskWorkspace' + (chat ? ' hasSelection' : '') + (chat?.mine ? ' hasContext' : '')}>
+      <div className="deskQueue">
         <Card
           title="接待队列"
           extra={
@@ -184,117 +264,255 @@ export function Desk() {
             </button>
           }
         >
-          <div className="stack">
-            <DutySettings />
-            <button
-              className="primary"
-              disabled={busy || !first || !!error}
-              onClick={() => first && enter(first)}
-            >
-              接待下一位
+          <DutySettings {...shift} />
+          <button
+            className="primary"
+            disabled={locked || !first || !!error}
+            onClick={() => first && claim(first)}
+          >
+            接待下一位
+          </button>
+          <select
+            aria-label="会话分类"
+            value={view}
+            onChange={(e) => {
+              filter(e.target.value)
+              page(0)
+            }}
+          >
+            {Object.entries(deskViews)
+              .filter(([k]) => k !== 'all' || supervisor)
+              .map(([k, v]) => (
+                <option value={k} key={k}>
+                  {v}
+                  {queue ? ' · ' + (queue.counts[k] || 0) : ''}
+                </option>
+              ))}
+          </select>
+          <form
+            className="deskSearch"
+            onSubmit={(e) => {
+              e.preventDefault()
+              find(input)
+            }}
+          >
+            <input
+              aria-label="查找会话"
+              placeholder={canFindMember ? '会话 ID、会员号或邮箱' : '会话 ID 或前 6 位'}
+              maxLength={254}
+              value={input}
+              onChange={(e) => type(e.target.value)}
+            />
+            {(q || input) && (
+              <button
+                type="button"
+                aria-label="清除搜索"
+                onClick={() => {
+                  type('')
+                  find('')
+                }}
+              >
+                <X />
+              </button>
+            )}
+            <button aria-label="搜索会话">
+              <Search />
             </button>
-            <select aria-label="会话分类" value={mode} onChange={(e) => filter(e.target.value)}>
-              <option value="">全部会话</option>
-              <option value="waiting">待接待</option>
-              <option value="mine">我的会话</option>
-              <option value="unread">未读</option>
-              <option value="guest">访客</option>
-              <option value="member">会员</option>
-            </select>
+          </form>
+          <div className="deskRows" key={JSON.stringify(request)} aria-busy={!queue && !error}>
             {error ? (
               <Issue error={error} retry={refetch} />
-            ) : queue?.length === 0 ? (
-              <Empty>当前没有待处理的会话</Empty>
+            ) : !queue ? (
+              <Empty>正在同步会话…</Empty>
+            ) : !queue.items.length ? (
+              <Empty>{q ? '此分类下没有匹配的会话。' : '当前没有待处理的会话'}</Empty>
             ) : (
-              queue?.map((x) => (
-                <div key={x.id} className="deskItem" aria-current={x.id === chat}>
-                  <strong>{x.label}</strong>
-                  <small>
-                    {timestamp(x.latest)}
-                    {x.unread > 0 ? ' · ' + x.unread + ' 未读' : ''}
-                  </small>
-                  <button disabled={busy || chat === x.id} onClick={() => enter(x)}>
-                    {chat === x.id ? '接待中' : x.mine ? '继续接待' : '接单'}
-                  </button>
-                </div>
+              queue.items.map((x) => (
+                <button
+                  type="button"
+                  key={x.id}
+                  className="deskRow"
+                  aria-label={x.mine ? '继续接待' : '预览会话'}
+                  aria-describedby={'desk-thread-' + x.id}
+                  aria-current={chat?.id === x.id}
+                  disabled={busy}
+                  onClick={() => show(x)}
+                >
+                  <span>
+                    <strong id={'desk-thread-' + x.id}>{x.label}</strong>
+                    {x.unread > 0 && <b>{x.unread} 未读</b>}
+                  </span>
+                  <span>
+                    {threadState(x)}
+                    <small>
+                      {x.waiting_since
+                        ? '等待 ' + Math.max(0, Math.floor((now() - x.waiting_since) / 60)) + ' 分钟'
+                        : timestamp(x.latest)}
+                    </small>
+                  </span>
+                  <small>{x.mine ? '继续接待' : '预览会话'}</small>
+                </button>
               ))
             )}
           </div>
+          {queue && (
+            <footer className="deskPaging">
+              <button
+                aria-label="上一页"
+                disabled={!offset}
+                onClick={() => page(Math.max(0, offset - pageSize))}
+              >
+                <ChevronLeft />
+              </button>
+              <small>
+                第 {1 + offset / pageSize} 页 · 共 {queue.total} 条
+              </small>
+              <button
+                aria-label="下一页"
+                disabled={offset + pageSize >= queue.total}
+                onClick={() => page(offset + pageSize)}
+              >
+                <ChevronRight />
+              </button>
+            </footer>
+          )}
         </Card>
       </div>
-      {chat ? (
+      {!chat ? (
+        <div className="deskPrompt">
+          <Empty>选择会话预览消息，接单后即可回复。</Empty>
+        </div>
+      ) : chat.mine ? (
         <Conversation
-          key={chat}
-          id={chat}
+          key={draftID(chat)}
+          id={chat.id}
+          round={chat.round}
           drafts={drafts.current}
-          exit={(ended) => {
-            if (ended) drafts.current.delete(chat)
-            show('')
-            refetch()
-          }}
+          capabilities={shift.data?.capabilities}
+          exit={exit}
         />
       ) : (
-        <div className="deskHint">
-          <Empty>选择左侧会话，或按等待时间接待下一位</Empty>
-        </div>
+        <ThreadPreview
+          key={chat.id}
+          id={chat.id}
+          exit={exit}
+          claim={claim}
+          locked={locked}
+          canTransfer={supervisor && !!shift.data?.capabilities?.includes('transfer')}
+          owned={(thread) => show((current) => (current === chat ? thread : current))}
+        />
       )}
     </div>
   )
 }
 
-function ReplyPicker({ onDraft, close }: { onDraft: (text: string) => void; close: () => void }) {
+function ThreadPreview({
+  id,
+  exit,
+  claim,
+  locked,
+  canTransfer,
+  owned,
+}: {
+  id: string
+  exit: (ended?: boolean) => void
+  claim: (thread: Thread) => void
+  locked: boolean
+  canTransfer: boolean
+  owned: (thread: Thread) => void
+}) {
   const { api } = useApp()
-  const [q, find] = useState('')
+  const [transfer, setTransfer] = useState<Thread>()
   const { value, error, refetch } = useSync(
-    useCallback(async () => {
-      const [replies, guides] = await Promise.all([
-        api.request<Article[]>('/v1/admin/support/replies'),
-        api.request<Article[]>('/v1/public/articles/web'),
-      ])
-      return [...replies, ...guides.filter((x) => x.kind === 'guide')].filter(
-        (x) => x.published && (!x.starts || x.starts <= now()),
-      )
-    }, [api]),
-    0,
+    useCallback(
+      () => api.request<ChatPage>('/v1/admin/support/' + encodeURIComponent(id) + '/preview', {}),
+      [api, id],
+    ),
+    6000,
   )
-  const rows = value?.filter((x) =>
-    [x.title, x.category, x.body].join(' ').toLowerCase().includes(q.trim().toLowerCase()),
-  )
+  const thread = value?.thread
+  useEffect(() => {
+    if (!error && thread?.mine && !thread.closed) owned(thread)
+    if (
+      error ||
+      transfer?.owner_id !== thread?.owner_id ||
+      transfer?.round !== thread?.round ||
+      thread?.closed ||
+      !canTransfer
+    )
+      setTransfer(undefined)
+  }, [thread, error, canTransfer])
+  const canMove = canTransfer && thread?.assigned && !thread.mine && !thread.closed && thread.owner_id
   return (
-    <Modal title="插入回复" close={close}>
-      <div className="stack">
-        <input
-          type="search"
-          placeholder="搜索话术或已发布的指南"
-          aria-label="搜索回复"
-          value={q}
-          onChange={(e) => find(e.target.value)}
-        />
-        {error ? (
-          <Issue error={error} retry={refetch} />
-        ) : rows?.length === 0 ? (
-          <Empty>没有匹配的回复</Empty>
-        ) : (
-          rows?.map((x) => (
-            <div key={x.id}>
-              <small>
-                {x.kind === 'guide' ? '使用指南' : x.personal ? '个人回复' : '共享回复'} {x.category}
-              </small>
-              <Line
-                label={x.title}
-                onClick={() => {
-                  onDraft(x.body)
-                  close()
-                }}
-              >
-                填入草稿
-              </Line>
-            </div>
-          ))
-        )}
-      </div>
-    </Modal>
+    <section className="talk deskPreview" aria-label="会话预览">
+      <header>
+        <button type="button" className="ghost" aria-label="返回接待队列" onClick={() => exit()}>
+          <ArrowLeft />
+          {thread?.label || '会话预览'}
+        </button>
+        {thread && <strong>{threadState(thread)}</strong>}
+      </header>
+      {error ? (
+        <Issue error={error} retry={refetch} />
+      ) : !value || !thread ? (
+        <Empty>正在加载会话…</Empty>
+      ) : (
+        <>
+          <small>只读预览 · 本轮最近 8 条消息，预览不会标为已读。</small>
+          <div className="feed" role="log" aria-label="预览消息">
+            {!value.messages.length && <Empty>本轮暂无消息</Empty>}
+            {value.messages.map((m) => (
+              <article key={m.seq} data-source={m.source}>
+                <small>
+                  {m.source === 'system'
+                    ? '系统'
+                    : m.source === 'ai'
+                      ? 'AI 助手'
+                      : m.source === 'human'
+                        ? m.name || '客服'
+                        : '用户'}{' '}
+                  · {timestamp(m.at)}
+                </small>
+                <div className="bubble">{m.text || '图片消息'}</div>
+              </article>
+            ))}
+          </div>
+          {!thread.closed && !thread.assigned && (waiting(thread) || thread.state === 'ai') && (
+            <button className="primary" type="button" disabled={locked} onClick={() => claim(thread)}>
+              {thread.state === 'ai' ? '人工接管' : '接单'}
+            </button>
+          )}
+          {canMove && (
+            <button type="button" onClick={() => setTransfer(thread)}>
+              转交会话
+            </button>
+          )}
+          {canMove && transfer && (
+            <TransferChat
+              thread={transfer}
+              close={() => setTransfer(undefined)}
+              done={() => exit(true)}
+            />
+          )}
+        </>
+      )}
+    </section>
   )
+}
+
+function useDeskPane() {
+  const [query] = useState(() => window.matchMedia('(min-width: 1240px)'))
+  const [wide, resize] = useState(query.matches)
+  const [open, show] = useState(false)
+  useEffect(() => {
+    const change = () => {
+      resize(query.matches)
+      show(false)
+    }
+    query.addEventListener('change', change)
+    return () => query.removeEventListener('change', change)
+  }, [query])
+  return { wide, open, show }
 }
 
 function Picture({ file, base }: { file: string; base: string }) {
@@ -331,7 +549,301 @@ function encode(file: File): Promise<string> {
 const AssistantDraft = lazy(() =>
   import('./assistant-draft').then((m) => ({ default: m.AssistantDraft })),
 )
+function Diagnosis({
+  report: r,
+  orders,
+  current,
+  onDraft,
+  close,
+}: {
+  report: ServiceReport
+  orders: boolean
+  current: string
+  onDraft: (next: string) => void
+  close: () => void
+}) {
+  const next = current.trim() ? current + '\n' + r.reply : r.reply
+  const tooLong = next.length > 2000 || new TextEncoder().encode(next).length > 6000
+  return (
+    <Modal drawer title="VPN 排查" close={close}>
+      <div className="stack">
+        <div className="summaryInfo stack">
+          <strong>{r.finding}</strong>
+          <span>套餐 · {r.issue === 'no_plan' ? '未开通' : r.plan}</span>
+          <span>{r.advice}</span>
+          <small>仅供坐席参考 · 检查于 {timestamp(r.checked_at)}</small>
+        </div>
+        <section>
+          {r.issue !== 'no_plan' && (
+            <>
+              <Line label="有效期至">{timestamp(r.expires)}</Line>
+              <Line label="剩余流量 / 总量">
+                {bytes(r.remaining)} / {bytes(r.quota)}
+              </Line>
+              {r.reset_at > 0 && <Line label="下次重置">{timestamp(r.reset_at)}</Line>}
+              <Line label="设备数 / 上限">
+                {r.devices} / {r.limit || '不限'}
+              </Line>
+              <Line label="可用 / 启用 / 授权节点">
+                {r.available} / {r.enabled} / {r.lines}
+              </Line>
+            </>
+          )}
+          {orders && r.last_order && (
+            <Line label="最近订单">{r.last_order === 'none' ? '无' : label(r.last_order)}</Line>
+          )}
+        </section>
+        <small>只读授权至 {timestamp(r.authorized_until)}。退款、补单及资产调整请转管理员核实。</small>
+        <strong>建议回复</strong>
+        <p>{r.reply}</p>
+        {tooLong && <small role="alert">草稿过长，请先精简内容。</small>}
+        <button
+          type="button"
+          className="primary full"
+          disabled={tooLong || !r.reply}
+          onClick={() => {
+            if (r.authorized_until > now()) onDraft(next)
+            close()
+          }}
+        >
+          {current.trim() ? '追加到草稿' : '填入回复草稿'}
+        </button>
+      </div>
+    </Modal>
+  )
+}
+type TransferTarget = {
+  id: string
+  name: string
+  active: number
+  capacity: number
+  foreground: boolean
+}
+function TransferChat({ thread, close, done }: { thread: Thread; close: () => void; done: () => void }) {
+  const { api, notify } = useApp()
+  const { busy, submit } = useTask()
+  const [selected, pick] = useState('')
+  const [failure, fail] = useState('')
+  const { value, error, refetch } = useSync(
+    useCallback(() => api.request<TransferTarget[]>('/v1/admin/support/targets'), [api]),
+    15000,
+  )
+  const targets = value?.filter((x) => x.id !== thread.owner_id)
+  const target = targets?.find((x) => x.id === selected)
+  return (
+    <Modal drawer title="转交会话" close={close} locked={busy}>
+      <form
+        className="stack"
+        onSubmit={submit(async () => {
+          if (!thread.owner_id || !target || error) return
+          fail('')
+          try {
+            await api.request('/v1/admin/support/' + thread.id + '/transfer', {
+              target: target.id,
+              owner: thread.owner_id,
+              round: thread.round,
+            })
+            done()
+            notify('会话已转交给' + target.name)
+          } catch (e) {
+            fail(
+              e instanceof Fault && e.code === 'conflict'
+                ? '会话归属或坐席状态已变化，请重新选择。'
+                : describe(e),
+            )
+            pick('')
+            refetch()
+          }
+        })}
+      >
+        <Line label="当前会话">{thread.label}</Line>
+        <p className="caption">
+          转交后保留会话记录，清除未发送的草稿。新坐席需要重新获得用户的诊断和刷新授权。
+        </p>
+        {error ? (
+          <Issue error={error} retry={refetch} />
+        ) : !targets ? (
+          <p role="status">正在获取在班坐席…</p>
+        ) : !targets.length ? (
+          <div className="stack">
+            <p role="status">暂无其他在班且未满员的坐席。</p>
+            <button type="button" onClick={refetch}>
+              刷新坐席
+            </button>
+          </div>
+        ) : (
+          <label>
+            接收坐席
+            <select
+              value={target?.id || ''}
+              onChange={(e) => {
+                pick(e.target.value)
+                fail('')
+              }}
+              required
+              disabled={busy}
+            >
+              <option value="">请选择接收坐席</option>
+              {targets.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name}　{x.foreground ? '前台在线' : '后台值班'}　{x.active} / {x.capacity}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {failure && (
+          <p className="stale" role="alert">
+            {failure}
+          </p>
+        )}
+        <div className="actions">
+          <button type="button" disabled={busy} onClick={close}>
+            取消
+          </button>
+          <button className="primary" disabled={busy || !!error || !target}>
+            确认转交
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+function SessionAI({ thread, done }: { thread: Thread; done: () => void }) {
+  const { api, notify } = useApp()
+  const { run, busy } = useTask()
+  const [summary, remember] = useState('')
+  const [text, edit] = useState<string>()
+  const [handback, ask] = useState(false)
+  const [failure, fail] = useState('')
+  function open() {
+    if (summary) return edit(summary)
+    run(async () => {
+      const result = await api.request<{ text: string }>(
+        '/v1/admin/support/' + thread.id + '/summary',
+        {},
+      )
+      edit(result.text)
+    })
+  }
+  return (
+    <>
+      <button type="button" disabled={busy} onClick={open}>
+        会话摘要
+      </button>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => {
+          fail('')
+          ask(true)
+        }}
+      >
+        交回 AI
+      </button>
+      {text !== undefined && (
+        <Modal
+          title="会话摘要"
+          drawer
+          editForm
+          close={() => edit(undefined)}
+          actions={
+            <button
+              type="button"
+              className="primary"
+              onClick={() => {
+                remember(text.trim())
+                edit(undefined)
+              }}
+            >
+              暂存摘要
+            </button>
+          }
+        >
+          <p className="caption">摘要只在当前接待页暂存，不发送给用户。离开会话或转交后清除。</p>
+          <label>
+            摘要内容
+            <textarea rows={10} value={text} onChange={(e) => edit(e.target.value)} />
+          </label>
+        </Modal>
+      )}
+      {handback && (
+        <Modal drawer title="交回 AI" locked={busy} close={() => ask(false)}>
+          <p>交回后结束本次人工接待，清除未发送的草稿和本页摘要。AI 从用户下一条消息开始回复。</p>
+          {!!thread.waiting_since ? (
+            <p role="alert">请先回复用户的待处理消息。</p>
+          ) : (
+            failure && (
+              <p className="stale" role="alert">
+                {failure}
+              </p>
+            )
+          )}
+          <div className="actions">
+            <button type="button" disabled={busy} onClick={() => ask(false)}>
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={busy || !!thread.waiting_since}
+              className="primary"
+              onClick={() =>
+                run(async () => {
+                  fail('')
+                  try {
+                    await api.request('/v1/admin/support/' + thread.id + '/handback', {
+                      round: thread.round,
+                    })
+                    done()
+                    notify('已交回 AI，将从用户下一条消息开始回复')
+                  } catch (e) {
+                    if (e instanceof Fault && e.code === 'ai_disabled')
+                      fail('当前接待策略仅允许人工，或关联的智能体不可用。请联系管理员检查接待设置。')
+                    else if (e instanceof Fault && e.code === 'conflict')
+                      fail('会话已变化，请确认当前归属并先回复待处理的消息。')
+                    else fail(describe(e))
+                  }
+                })
+              }
+            >
+              确认交回
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+function RequestHuman({ id, round, changed }: { id: string; round: number; changed: () => void }) {
+  const { api } = useApp()
+  const { run, busy } = useTask()
+  const [humanKey] = useState(key)
+  const [humanRequested, requested] = useState(false)
+  return (
+    <button
+      type="button"
+      disabled={busy || humanRequested}
+      onClick={() =>
+        run(async () => {
+          try {
+            await api.request('/v1/support/send', { thread: id, text: '转人工', key: humanKey, round })
+            requested(true)
+          } catch (error) {
+            if (!(error instanceof Fault && error.code === 'conflict')) throw error
+          } finally {
+            changed()
+          }
+        })
+      }
+    >
+      {humanRequested ? '已申请人工接待' : '转人工'}
+    </button>
+  )
+}
 function Assist({
+  tools,
+  capabilities,
   current,
   t,
   base,
@@ -339,6 +851,8 @@ function Assist({
   exit,
   onDraft,
 }: {
+  tools?: ReactNode
+  capabilities: string[]
   current: string
   t: Thread
   base: string
@@ -352,11 +866,35 @@ function Assist({
   const [suggestions, pick] = useState<Suggestion[]>()
   const [confirm, ask] = useState(false)
   const { busy, run } = useTask()
+  const [transferring, transfer] = useState(false)
+  const canTransfer = !!(exit && t.mine && t.owner_id && capabilities.includes('transfer'))
+  useEffect(() => {
+    if (!canTransfer) transfer(false)
+  }, [canTransfer])
+  const ai = capabilities.includes('ai')
+  const diagnose = capabilities.includes('diagnose')
+  const orders = capabilities.includes('orders')
+  useEffect(() => {
+    if (!ai) openDraft(false)
+  }, [ai])
   const canRead = t.diagnose_until > now(),
     canRefresh = t.refresh_until > now()
+  const grant = useRef(0)
   useEffect(() => {
-    display(undefined)
-  }, [t.diagnose_until, t.owner_id])
+    function clearReport() {
+      grant.current++
+      display(undefined)
+    }
+    clearReport()
+    if (!t.mine || !diagnose || t.diagnose_until <= now()) return
+    const timer = window.setTimeout(clearReport, Math.max(0, t.diagnose_until * 1000 - Date.now()))
+    document.addEventListener('visibilitychange', clearReport)
+    return () => {
+      grant.current++
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', clearReport)
+    }
+  }, [t.diagnose_until, t.owner_id, t.mine, t.id, t.round, diagnose, orders])
   function consent(scope: string, seconds: number) {
     run(async () => {
       await api.request('/v1/support/consent', { thread: t.id, owner: t.owner_id, scope, seconds })
@@ -371,12 +909,18 @@ function Assist({
         <small>
           {t.closed
             ? '会话已结束，发送新消息可重新咨询'
-            : t.assigned
-              ? '正在接待 · ' + t.owner
-              : t.latest
-                ? '等待客服接待'
-                : '发送消息后，客服会在这里回复。'}
+            : t.state === 'ai'
+              ? 'AI 接待中'
+              : t.assigned
+                ? '正在接待 · ' + t.owner
+                : t.latest
+                  ? '等待客服接待'
+                  : '发送消息后，客服会在这里回复。'}
         </small>
+        {t.closed && <ChatRating key={t.round} thread={t} changed={changed} />}
+        {(t.state === 'ai' || t.state === 'new') && (
+          <RequestHuman key={t.round} id={t.id} round={t.round} changed={changed} />
+        )}
         {!t.member && <small>本页登录后将关联访客记录。请勿发送密码或验证码。</small>}
         {t.assigned && t.member && (
           <div className="actions">
@@ -398,8 +942,9 @@ function Assist({
         {confirm && (
           <Modal title="授权客服诊断" locked={busy} close={() => ask(false)}>
             <p>
-              允许 {t.owner} 查看套餐、用量、设备数、可用线路数及最近订单状态。有效期 5
-              分钟，随时可撤销。
+              允许 {t.owner}{' '}
+              查看套餐、流量及重置时间、设备数和节点可用情况。有订单权限的坐席还可查看最近订单状态。
+              只读授权有效期 5 分钟，随时可撤销。
             </p>
             <button
               type="button"
@@ -415,9 +960,17 @@ function Assist({
     )
   function operation(op: string) {
     run(async () => {
-      const v = await api.request<ServiceReport>(base + t.id + '/' + op, {})
-      if (op === 'diagnose') display(v)
-      else if (op === 'refresh') {
+      const activeGrant = grant.current
+      const payload = op === 'close' || op === 'release' ? { round: t.round } : {}
+      const v = await api.request<ServiceReport>(base + t.id + '/' + op, payload)
+      if (op === 'diagnose') {
+        if (activeGrant !== grant.current || document.hidden) return
+        if (v.authorized_until > now() && v.authorized_until === t.diagnose_until) display(v)
+        else {
+          notify('诊断授权已变化，请重新确认')
+          changed()
+        }
+      } else if (op === 'refresh') {
         notify('刷新请求已交给授权设备')
         changed()
       } else exit?.(true)
@@ -431,6 +984,14 @@ function Assist({
           {t.label}
         </button>
         <div className="actions">
+          {canTransfer && (
+            <button type="button" disabled={busy} onClick={() => transfer(true)}>
+              转交会话
+            </button>
+          )}
+          {canTransfer && transferring && (
+            <TransferChat thread={t} close={() => transfer(false)} done={() => exit(true)} />
+          )}
           <button type="button" disabled={busy} onClick={() => operation('release')}>
             退回队列
           </button>
@@ -440,6 +1001,7 @@ function Assist({
         </div>
       </header>
       <div className="actions">
+        {tools}
         <button
           type="button"
           disabled={busy}
@@ -449,10 +1011,13 @@ function Assist({
         >
           推荐回复
         </button>
-        <button type="button" disabled={busy} onClick={() => openDraft(true)}>
-          AI 草稿
-        </button>
-        {draftOpen && (
+        {ai && (
+          <button type="button" disabled={busy} onClick={() => openDraft(true)}>
+            AI 草稿
+          </button>
+        )}
+        {ai && t.mine && !t.closed && <SessionAI key={t.round} thread={t} done={() => exit(true)} />}
+        {ai && draftOpen && (
           <Suspense fallback={<small>正在加载…</small>}>
             <AssistantDraft
               thread={t.id}
@@ -462,7 +1027,7 @@ function Assist({
             />
           </Suspense>
         )}
-        {t.member && (
+        {diagnose && t.member && (
           <>
             <button type="button" disabled={!canRead || busy} onClick={() => operation('diagnose')}>
               查看诊断
@@ -477,12 +1042,14 @@ function Assist({
           </>
         )}
       </div>
-      {canRead && report && (
-        <p className="summaryInfo">
-          {report.plan} · {at(report.expires)} · 已用 {bytes(report.used)} / {bytes(report.quota)} · 设备{' '}
-          {report.devices} / {report.limit} · 可用线路 {report.available} / {report.lines} · 最近订单{' '}
-          {report.last_order === 'none' ? '无' : label(report.last_order)}
-        </p>
+      {diagnose && canRead && t.mine && report && report.authorized_until === t.diagnose_until && (
+        <Diagnosis
+          report={report}
+          orders={orders}
+          current={current}
+          onDraft={onDraft}
+          close={() => display(undefined)}
+        />
       )}
       {suggestions && (
         <Modal title="推荐回复" locked={busy} close={() => pick(undefined)}>
@@ -500,7 +1067,7 @@ function Assist({
                 >
                   填入草稿
                 </Line>
-                {x.can_draft && (
+                {ai && x.can_draft && (
                   <button
                     type="button"
                     disabled={busy}
@@ -530,22 +1097,29 @@ function Assist({
 }
 function Conversation({
   id,
+  round = 0,
   exit,
   drafts,
+  capabilities = [],
 }: {
   id: string
+  round?: number
+  capabilities?: string[]
   drafts?: DraftBook
   exit?: (ended?: boolean) => void
 }) {
-  const { api } = useApp()
+  const { api, notify } = useApp()
+  const draftKey = draftID({ id, round, mine: true })
+  const pane = useDeskPane()
   const base = exit ? '/v1/admin/support/' : '/v1/support/'
   const log = useRef<HTMLDivElement>(null)
   const seen = useRef(0)
   const saved = useRef<ChatMessage[]>([])
-  const [draft, type] = useState(() => drafts?.get(id)?.text || '')
+  const [draft, type] = useState(() => drafts?.get(draftKey)?.text || '')
   const [picker, pick] = useState(false)
-  const [media, choose] = useState<File>()
-  const [serial, next] = useState(() => drafts?.get(id)?.serial || key())
+  const [source, attribute] = useState<ReplyRef | undefined>(() => drafts?.get(draftKey)?.source)
+  const [media, choose] = useState<File | undefined>(() => drafts?.get(draftKey)?.media)
+  const [serial, next] = useState(() => drafts?.get(draftKey)?.serial || key())
   const [more, older] = useState(false)
   const [scroll, follow] = useState(true)
   const [past, history] = useState<ChatMessage[]>([])
@@ -564,11 +1138,20 @@ function Conversation({
     2600,
   )
   const length = value?.messages.length
-  const ready = !!value && !error
+  const changed = !!(
+    exit &&
+    value &&
+    (!value.thread.mine || value.thread.closed || value.thread.round !== round)
+  )
+  const ready = !!value && !error && !changed
+  useEffect(() => {
+    if (changed) exit?.(true)
+  }, [changed, exit])
   useEffect(() => {
     if (!ready) return
     let alive = true
     const send = (visible: boolean) => {
+      if (base === '/v1/admin/support/' && !api.staff) return
       void api.request(base + 'presence', { thread: id, visible }).catch(() => {})
     }
     const sync = () => {
@@ -593,28 +1176,31 @@ function Conversation({
     if (e && scroll) e.scrollTop = e.scrollHeight
   }, [length, scroll])
   useEffect(() => {
-    if (error || !value || !scroll || document.hidden || !document.hasFocus()) return
+    if (!ready || !value || !scroll || document.hidden || !document.hasFocus()) return
     const last = value.messages.at(-1)?.seq || 0
     if (!value.thread.unread || last <= seen.current) return
     seen.current = last
     api.request(base + 'read', { thread: id, seq: last }).catch(() => {
       seen.current = 0
     })
-  }, [error, value, scroll, id, base, api])
-  function write(x: string) {
+  }, [ready, value, scroll, id, base, api])
+  function write(x: string, reply?: ReplyRef) {
+    const source = reply && { id: reply.id, revision: reply.revision }
+    attribute(source)
     const serial = key()
-    if (x) drafts?.set(id, { text: x, serial })
-    else drafts?.delete(id)
+    if (x || media) drafts?.set(draftKey, { text: x, serial, source, media })
+    else drafts?.delete(draftKey)
     type(x)
     next(serial)
   }
   function attach(x?: File) {
     choose(x)
     const serial = key()
-    if (draft) drafts?.set(id, { text: draft, serial })
+    if (draft || x) drafts?.set(draftKey, { text: draft, serial, source, media: x })
+    else drafts?.delete(draftKey)
     next(serial)
   }
-  if (!value || (exit && error))
+  if (!value || changed || (exit && error))
     return error ? (
       <div className="stack">
         {exit && (
@@ -627,145 +1213,217 @@ function Conversation({
     ) : (
       <Empty>正在同步消息…</Empty>
     )
+  const panel = exit && (
+    <aside className="deskContextPane">
+      <DeskContext
+        key={id}
+        thread={id}
+        canViewHistory={capabilities.includes('profile')}
+        draft={draft}
+        onDraft={write}
+      />
+    </aside>
+  )
   return (
-    <div className="talk">
-      {error && <Issue error={error} retry={refetch} />}
-      <section className="deskAssist">
-        <Assist
-          current={draft}
-          t={value.thread}
-          base={base}
-          changed={refetch}
-          onDraft={write}
-          exit={exit}
-        />
-        {exit && value.thread.member && value.thread.diagnose_until <= now() && (
-          <>
-            <small>会员同意后可查看诊断摘要。</small>
-            <button
-              onClick={() =>
-                write('为排查问题，请在会话中点击「授权客服诊断」。授权 5 分钟，可随时撤销。')
-              }
-            >
-              填入授权请求
-            </button>
-          </>
-        )}
-      </section>
-      <div className="deskChat">
-        {exit && (
-          <header>
-            <strong>{value.thread.label}</strong>
-            <button onClick={() => pick(true)}>插入回复</button>
-          </header>
-        )}
-        {picker && <ReplyPicker onDraft={write} close={() => pick(false)} />}
-        <div
-          ref={log}
-          className="feed"
-          role="log"
-          aria-label="聊天消息"
-          onScroll={(e) => {
-            const v = e.currentTarget
-            follow(v.scrollHeight - v.clientHeight - v.scrollTop < 30)
-          }}
-        >
-          {more && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                run(async () => {
-                  const before = (past[0] || value.messages[0])?.seq
-                  const result = await api.request<ChatPage>(base + 'messages', {
-                    thread: id,
-                    before,
+    <>
+      <div className="talk">
+        {error && <Issue error={error} retry={refetch} />}
+        <section className="deskAssist">
+          <Assist
+            tools={
+              exit && (
+                <>
+                  <button type="button" onClick={() => pick(true)}>
+                    插入回复
+                  </button>
+                  {!pane.wide && (
+                    <button type="button" onClick={() => pane.show(true)}>
+                      客户资料
+                    </button>
+                  )}
+                </>
+              )
+            }
+            capabilities={capabilities}
+            current={draft}
+            t={value.thread}
+            base={base}
+            changed={refetch}
+            onDraft={write}
+            exit={exit}
+          />
+          {exit &&
+            capabilities.includes('diagnose') &&
+            value.thread.member &&
+            value.thread.diagnose_until <= now() && (
+              <>
+                <small>会员同意后可查看诊断摘要。</small>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const request = '为排查问题，请在会话中授权客服诊断。授权 5 分钟，可随时撤销。'
+                    const next = draft.trim() ? draft + '\n' + request : request
+                    if (next.length > 2000 || new TextEncoder().encode(next).length > 6000)
+                      notify('草稿过长，请先精简内容')
+                    else write(next)
+                  }}
+                >
+                  填入授权请求
+                </button>
+              </>
+            )}
+        </section>
+        <div className="deskChat">
+          {picker && <Snippets insert={write} close={() => pick(false)} />}
+          <div
+            ref={log}
+            className="feed"
+            role="log"
+            aria-label="聊天消息"
+            onScroll={(e) => {
+              const v = e.currentTarget
+              follow(v.scrollHeight - v.clientHeight - v.scrollTop < 30)
+            }}
+          >
+            {more && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    const before = (past[0] || value.messages[0])?.seq
+                    const result = await api.request<ChatPage>(base + 'messages', {
+                      thread: id,
+                      before,
+                    })
+                    const old = log.current?.scrollHeight || 0
+                    history((current) => result.messages.concat(current))
+                    older(result.more)
+                    requestAnimationFrame(() => {
+                      const e = log.current
+                      if (e) e.scrollTop += e.scrollHeight - old
+                    })
                   })
-                  const old = log.current?.scrollHeight || 0
-                  history((current) => result.messages.concat(current))
-                  older(result.more)
-                  requestAnimationFrame(() => {
-                    const e = log.current
-                    if (e) e.scrollTop += e.scrollHeight - old
-                  })
-                })
-              }
-            >
-              加载更早消息
+                }
+              >
+                加载更早消息
+              </button>
+            )}
+            {past.length === 0 && length === 0 && <Empty>请描述遇到的问题</Empty>}
+            {[...past, ...value.messages].map((m) => {
+              const source = m.source || (m.staff ? 'human' : 'user')
+              const own = exit
+                ? source === 'human' && !!m.actor && m.actor === api.staff?.id
+                : source === 'user'
+              const sender = own
+                ? '我'
+                : source === 'system'
+                  ? '系统'
+                  : source === 'ai'
+                    ? 'AI 助手'
+                    : source === 'human' && exit
+                      ? '同事 · ' + m.name
+                      : m.name
+              return (
+                <article key={m.seq} className={own ? 'sent' : ''} data-source={source}>
+                  <small>
+                    {sender} · {timestamp(m.at)}
+                    {own && m.seq <= value.thread.peer_seen && <CheckCheck aria-label="已读" />}
+                  </small>
+                  <div className="bubble">
+                    {source === 'human' ? <MessageText text={m.text} /> : m.text}
+                    {m.file && <Picture file={m.file} base={base} />}
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+          {!scroll && (
+            <button type="button" onClick={() => follow(true)}>
+              查看最新消息
             </button>
           )}
-          {past.length === 0 && length === 0 && <Empty>请描述遇到的问题</Empty>}
-          {[...past, ...value.messages].map((m) => {
-            const own = m.staff === !!exit
-            return (
-              <article key={m.seq} className={own ? 'sent' : ''}>
-                <small>
-                  {own ? '我' : m.name} · {timestamp(m.at)}
-                  {own && m.seq <= value.thread.peer_seen && <CheckCheck aria-label="已读" />}
-                </small>
-                <div className="bubble">
-                  {m.text}
-                  {m.file && <Picture file={m.file} base={base} />}
-                </div>
-              </article>
-            )
-          })}
-        </div>
-        {!scroll && (
-          <button type="button" onClick={() => follow(true)}>
-            查看最新消息
-          </button>
-        )}
-        <form
-          className="compose"
-          onSubmit={submit(async () => {
-            const image = media ? await encode(media) : undefined
-            await api.request(base + 'send', { thread: id, text: draft.trim(), key: serial, image })
-            if (!drafts || drafts.get(id)?.serial === serial) write('')
-            choose(undefined)
-            follow(true)
-            refetch()
-          })}
-        >
-          <textarea
-            aria-label="消息"
-            rows={2}
-            placeholder="输入消息…"
-            value={draft}
-            maxLength={2000}
-            disabled={busy}
-            required={!media}
-            onChange={(e) => write(e.target.value)}
-          />
-          <footer>
-            {media ? (
-              <button type="button" className="ghost" onClick={() => attach()}>
-                <X />
-                移除图片
+          <form
+            className="compose"
+            onSubmit={submit(async () => {
+              const image = media ? await encode(media) : undefined
+              if (exit && internalLink(draft)) {
+                const warnings = await api.request<string[]>('/v1/admin/support/check-links', {
+                  body: draft,
+                })
+                if (warnings.length) {
+                  notify(warnings.join('；'), true)
+                  return
+                }
+              }
+              await api.request(base + 'send', {
+                thread: id,
+                text: draft.trim(),
+                key: serial,
+                round: exit ? round : undefined,
+                image,
+                reply: source?.id,
+                reply_revision: source?.revision,
+              })
+              if (!drafts || drafts.get(draftKey)?.serial === serial) {
+                drafts?.delete(draftKey)
+                type('')
+                attribute(undefined)
+                choose(undefined)
+                next(key())
+              }
+              follow(true)
+              refetch()
+            })}
+          >
+            <textarea
+              aria-label="消息"
+              rows={2}
+              placeholder="输入消息…"
+              value={draft}
+              maxLength={2000}
+              disabled={busy}
+              required={!media}
+              onChange={(e) => write(e.target.value)}
+            />
+            <footer>
+              {media ? (
+                <button type="button" className="ghost" onClick={() => attach()}>
+                  <X />
+                  移除图片
+                </button>
+              ) : (
+                <label className="uploader">
+                  <ImagePlus />
+                  添加图片
+                  <input
+                    aria-label="添加图片"
+                    type="file"
+                    accept="image/jpeg,image/png"
+                    disabled={busy}
+                    onChange={(e) => attach(e.target.files?.[0])}
+                  />
+                </label>
+              )}
+              <button className="primary" disabled={busy || (!draft.trim() && !media)}>
+                <Send />
+                发送
               </button>
-            ) : (
-              <label className="uploader">
-                <ImagePlus />
-                添加图片
-                <input
-                  aria-label="添加图片"
-                  type="file"
-                  accept="image/jpeg,image/png"
-                  disabled={busy}
-                  onChange={(e) => attach(e.target.files?.[0])}
-                />
-              </label>
-            )}
-            <button className="primary" disabled={busy || (!draft.trim() && !media)}>
-              <Send />
-              发送
-            </button>
-          </footer>
-          <small>
-            {media && media.size > 524288 ? '图片太大，请重新选择。' : 'PNG 或 JPEG，最大 512 KB'}
-          </small>
-        </form>
+            </footer>
+            <small>
+              {media && media.size > 524288 ? '图片太大，请重新选择。' : 'PNG 或 JPEG，最大 512 KB'}
+            </small>
+          </form>
+        </div>
       </div>
-    </div>
+      {exit &&
+        (pane.wide
+          ? panel
+          : pane.open && (
+              <Modal drawer title="客户资料" close={() => pane.show(false)}>
+                {panel}
+              </Modal>
+            ))}
+    </>
   )
 }

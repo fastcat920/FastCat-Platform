@@ -154,7 +154,14 @@ func (s *Server) planSwitch(q *request) (any, error) {
 			}
 		}
 		_, e = tx.Exec(q, "UPDATE products SET config=jsonb_set(config,ARRAY[$2::text],to_jsonb($3::boolean)), updated_at=now() WHERE plan_id=$1", v.Plan, v.Field, *v.Enabled)
-		return e
+		if e != nil {
+			return e
+		}
+		key, before := "销售状态", product.Visible
+		if v.Field == "renewable" {
+			key, before = "允许续费", product.Renewable
+		}
+		return auditChanges(q, tx, v.Plan, key, switchChange(key, before, *v.Enabled))
 	})
 	return api.Result{OK: err == nil}, err
 }

@@ -1,5 +1,10 @@
+import { Discovery } from './discovery'
+import { ClientFeatures } from './client-features'
 import { VersionDesk, platforms as platformNames } from './version-desk'
-import { useState } from 'react'
+import { useHistorySearch } from './history-search'
+import { useSpace } from './workspace'
+import { useState, lazy, Suspense } from 'react'
+const CloudTargets = lazy(() => import('./cloud/CloudPage'))
 import { CloudUpload, ShieldCheck, Check } from 'lucide-react'
 import { describe, Fault } from './api'
 import type { Publication, Registry } from './contracts'
@@ -8,7 +13,14 @@ import './infra.css'
 
 export const topics: Record<string, string> = {
   agent: '主机状态异常',
-  line: '线路不可用',
+  line: '节点不可用',
+  exit: '共享落地故障',
+  entry: '部分入口异常',
+  resource: '资源使用异常',
+  cloud: '云资源异常',
+  gtm: '云端 GTM 异常',
+  route_gtm: '节点 GTM 探测失败',
+  certificate: '证书异常',
   expiry: '资源到期',
   budget: '超出月预算',
   configuration: '客户端配置即将到期或已过期',
@@ -137,15 +149,128 @@ function Issue({ registry, close }: { registry: Registry; close: () => void }) {
   )
 }
 export function Releases({ config = false }: { config?: boolean }) {
-  return config ? <RemoteConfig /> : <VersionDesk />
+  const { target, visit } = useSpace()
+  const { api } = useApp()
+  const tabs = { basic: '基础设置', api: 'API 地址', targets: 'OSS 发布目标', history: '发布历史' }
+  const tab = Object.keys(tabs).find((k) => k === target.filter) || 'basic'
+  if (config && api.staff?.role !== 'manager') return <p>仅管理员可发布客户端配置。</p>
+  return config ? (
+    <div className="stack">
+      <div className="networkTabs" role="group" aria-label="客户端配置分区">
+        {Object.entries(tabs).map(([k, label]) => (
+          <button key={k} aria-pressed={tab === k} onClick={() => visit('config', { filter: k })}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === 'basic' && <ClientFeatures />}
+      {tab === 'targets' && (
+        <Suspense fallback={<p>正在加载发布目标…</p>}>
+          <CloudTargets page="cloudConfig" systemTargets />
+        </Suspense>
+      )}
+      {tab !== 'basic' && (
+        <Discovery
+          key={tab}
+          section={tab}
+          legacy={
+            tab === 'history' ? (
+              <details>
+                <summary>旧版配置（V1）</summary>
+                <RemoteConfig />
+              </details>
+            ) : null
+          }
+        />
+      )}
+    </div>
+  ) : (
+    <VersionDesk />
+  )
+}
+function CompareConfig({ latest }: { latest: Publication }) {
+  const { api } = useApp()
+  const { busy, submit } = useTask()
+  const [v, show] = useState<Publication>()
+  return (
+    <details className="entry">
+      <summary>对比镜像文件</summary>
+      <form
+        className="stack"
+        onChange={() => show(undefined)}
+        onSubmit={submit(async (f) => {
+          show(undefined)
+          const file = f.get('mirror')
+          if (!(file instanceof File) || !file.size || file.size > 262144)
+            throw new Fault('invalid_input')
+          const document = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+          show(await api.request<Publication>('/v1/admin/releases/compare', { document }))
+        })}
+      >
+        <p>可选。选择从镜像取得的公开 fastcat.json，校验签名和有效期，仅作比对。</p>
+        <label>
+          镜像文件
+          <input required disabled={busy} name="mirror" type="file" accept=".json,application/json" />
+        </label>
+        <button disabled={busy}>验证并对比</button>
+        {v && (
+          <div className="stack" role="status">
+            <strong>
+              {v.digest === latest.digest ? '镜像内容与面板一致' : '镜像内容与面板不同'} · 签名有效
+            </strong>
+            <span>
+              面板修订 {latest.revision} · 镜像修订 {v.revision}
+            </span>
+            <Line label="镜像 API">{v.api}</Line>
+            <Line label="有效至">{date(v.expires)}</Line>
+            <code>{v.digest}</code>
+          </div>
+        )}
+      </form>
+    </details>
+  )
+}
+function ConfigHistory() {
+  const h = useHistorySearch<{ revision: number; digest: string; summary: Publication }>(
+    '/v1/admin/releases/config-history',
+    {
+      revision: ['修订', 'number'],
+      api: ['面板源', 'text'],
+      published: ['发布时间', 'date'],
+      expires: ['失效时间', 'date'],
+      digest: ['摘要', 'text'],
+    },
+  )
+  return (
+    <Card title="发布记录" extra={<span className="caption">共 {h.total ?? '—'} 条</span>}>
+      {h.filter}
+      {h.message ??
+        (h.data?.length ? (
+          h.data.map(({ summary: p, revision, digest }) => (
+            <details key={revision} className="entry">
+              <summary>
+                修订 {revision} · {date(p.published)} · {p.releases.length} 个更新平台
+              </summary>
+              <Review data={{ ...p, revision, digest }} />
+            </details>
+          ))
+        ) : (
+          <Empty>{h.filtered ? '暂无符合条件的修订' : '暂无发布记录'}</Empty>
+        ))}
+      {h.pages}
+    </Card>
+  )
 }
 function RemoteConfig() {
+  const { visit, can } = useSpace()
+  const link = can('versions') ? <button onClick={() => visit('versions')}>前往版本发布</button> : null
   const { data: r, message } = useLoad<Registry>('/v1/admin/releases')
   const [open, show] = useState(false)
   if (!r || message) return message
   if (!r.enabled)
     return (
-      <Card title="尚未配置发布公钥">
+      <Card title="尚未配置发布公钥" extra={link}>
+        <p>客户端更新和官网下载可直接通过「版本发布」管理。</p>
         <p>服务端需要设置 FCP_OSS_BOOTSTRAP，使用与六端一致的公开引导文件。</p>
       </Card>
     )
@@ -154,12 +279,15 @@ function RemoteConfig() {
   return (
     <div className="stack">
       <Card
-        title="远程配置"
+        title="旧版签名配置（V1）"
         extra={
-          <button className="primary" onClick={() => show(true)}>
-            <CloudUpload />
-            发布配置
-          </button>
+          <div className="actions">
+            {link}
+            <button className="primary" onClick={() => show(true)}>
+              <CloudUpload />
+              发布配置
+            </button>
+          </div>
         }
       >
         <div className="infraRow">
@@ -180,19 +308,18 @@ function RemoteConfig() {
             )}
           </span>
         </div>
-        {latest && <Review data={latest} />}
+        <Line label="面板配置源">
+          <code>/oss/fastcat.json</code>
+        </Line>
+        {latest && (
+          <>
+            <Line label="签名及有效期">{active ? '校验通过' : '未通过，请检查签名和有效期'}</Line>
+            <Review data={latest} />
+            <CompareConfig key={latest.digest} latest={latest} />
+          </>
+        )}
       </Card>
-      <Card title="发布记录" extra={<span className="caption">最近 30 次</span>}>
-        {!latest && <Empty>暂无发布记录</Empty>}
-        {r.entries.map((p) => (
-          <details key={p.revision} className="entry">
-            <summary>
-              修订 {p.revision} · {date(p.published)} · {p.releases.length} 个更新平台
-            </summary>
-            <Review data={p} />
-          </details>
-        ))}
-      </Card>
+      <ConfigHistory />
       {open && <Issue registry={r} close={() => show(false)} />}
     </div>
   )
