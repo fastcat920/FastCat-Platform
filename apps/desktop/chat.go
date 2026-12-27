@@ -9,6 +9,24 @@ import (
 	"fastcat.local/platform/api"
 )
 
+type chatQuery struct{ id, label string }
+
+func chatQueries() [3]chatQuery {
+	return [3]chatQuery{{"query-plan", tr("当前套餐")}, {"query-data", tr("剩余流量")}, {"query-orders", tr("订单记录")}}
+}
+
+// Handle locally, preserving the native composer even during background refresh.
+func queryDraft(id string, fields map[string]string) (string, bool) {
+	for _, q := range chatQueries() {
+		if id == q.id {
+			if fields["text"] != "" || fields["file"] != "" {
+				return "", true
+			}
+			return q.label, true
+		}
+	}
+	return "", false
+}
 func chatStatus(t api.Thread) string {
 	switch {
 	case t.Closed || t.State == "closed":
@@ -100,7 +118,9 @@ func (a *app) renderChat(batch api.ChatPage, before int64) page {
 	a.unread = t.Unread
 	p.heading(chatStatus(t))
 	if before == 0 && (t.State == "ai" || t.State == "new") {
-		p.note(tr("当前套餐") + "  ·  " + tr("剩余流量") + "  ·  " + tr("订单记录"))
+		for _, q := range chatQueries() {
+			p.button(q.label, q.id)
+		}
 	}
 	if before == 0 && canRequestHuman(t) {
 		p.button(tr("转人工"), "chat-human")

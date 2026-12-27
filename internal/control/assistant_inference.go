@@ -160,6 +160,7 @@ func (s *Server) aiGenerate(q *request) (any, error) {
 	var in struct {
 		Agent, Question, Thread string
 		Simulation              bool
+		Previous                []string
 		Revision                int64
 	}
 	draft := q.r.Pattern == "POST /v1/admin/support/ai/draft"
@@ -181,18 +182,58 @@ func (s *Server) aiGenerate(q *request) (any, error) {
 				}
 			}
 			return tx.QueryRow(q, aiAgentSelect+" WHERE a.id=$1 AND a.revision=$2 AND a.enabled", in.Agent, in.Revision).Scan(
-				&a.ID, &a.Revision, &a.Name, &a.Profession, &a.Description, &a.Instructions, &a.Model, &a.Fallback, &a.Scope, &a.Collections, &a.Detail, &a.Markdown, &a.Datetime, &a.Enabled, &a.Autonomous, &a.Business)
+				&a.ID, &a.Revision, &a.Name, &a.Profession, &a.Description, &a.Instructions, &a.Model, &a.Fallback, &a.Scope, &a.Collections, &a.Detail, &a.Markdown, &a.Datetime, &a.Enabled, &a.Autonomous, &a.Business, &a.Dialogue)
 		})
 	}
 	if err := check(); err != nil {
 		return nil, err
+	}
+	if len(in.Previous) > 30 || (len(in.Previous) > 0 && (!in.Simulation || draft)) {
+		return nil, bad
+	}
+	var history []string
+	merged := 1
+	if in.Simulation && !draft {
+		if a.Dialogue.WaitMS > 0 {
+			parts := strings.Split(in.Question, "\n")
+			clean := []string{}
+			for _, part := range parts {
+				part = strings.TrimSpace(part)
+				if part != "" && (!a.Dialogue.Compact || len(clean) == 0 || part != clean[len(clean)-1]) {
+					clean = append(clean, part)
+				}
+			}
+			if len(clean) == 0 {
+				return nil, bad
+			}
+			merged = len(clean)
+			in.Question = strings.Join(clean, "\n")
+			if deskIntent(strings.Join(clean, "")) != "" {
+				in.Question = strings.Join(clean, "")
+			}
+		}
+		size := len(in.Question)
+		for i := len(in.Previous) - 1; i >= 0 && len(history)+1 < a.Dialogue.Turns; i-- {
+			txt := strings.TrimSpace(in.Previous[i])
+			if txt == "" {
+				continue
+			}
+			if a.Dialogue.Follow && i == len(in.Previous)-1 && deskIntent(txt) != "" && deskFollow(in.Question) != "" {
+				in.Question = map[string]string{"plan": "我的套餐", "order": "订单状态", "devices": "我的设备", "nodes": "可用节点"}[deskFollow(in.Question)]
+			}
+			if deskIntent(txt) != "" || deskRisk(txt) != "" || size+len(txt) > 6000 {
+				break
+			}
+			size += len(txt)
+			history = append(history, txt)
+		}
 	}
 	if in.Simulation && !draft && deskIntent(in.Question) != "" {
 		if !a.Business {
 			return nil, api.Error{Code: "ai_business_disabled"}
 		}
 		text, err := s.businessReply(q, "", deskIntent(in.Question))
-		return api.AIAnswer{Text: text, Model: "面板只读查询 · 访客模拟", Sources: []api.KnowledgeMatch{}}, err
+		return api.AIAnswer{Merged: merged, Context: []string{in.Question}, Text: text, Model: "面板只读查询 · 访客模拟", Sources: []api.KnowledgeMatch{}}, err
 	}
 	if in.Simulation {
 		if draft {
@@ -207,7 +248,22 @@ func (s *Server) aiGenerate(q *request) (any, error) {
 		}
 		ctx, cancel := context.WithTimeout(q, time.Duration(policy.AITimeoutSeconds)*time.Second)
 		defer cancel()
-		result := api.AIAnswer{Sources: []api.KnowledgeMatch{}}
+		result := api.AIAnswer{Merged: merged, Sources: []api.KnowledgeMatch{}}
+		for i := len(history) - 1; i >= 0; i-- {
+			result.Context = append(result.Context, history[i])
+		}
+		result.Context = append(result.Context, in.Question)
+		if a.Dialogue.Compact && len(result.Context) > 1 {
+			items := make([]dialogueItem, 0, len(result.Context))
+			for i := len(result.Context) - 1; i >= 0; i-- {
+				items = append(items, dialogueItem{"user", result.Context[i]})
+			}
+			items = compactDialogue(items)
+			result.Context = nil
+			for i := len(items) - 1; i >= 0; i-- {
+				result.Context = append(result.Context, items[i].Text)
+			}
+		}
 		result.Text, e = s.deskAnswer(ctx, a.ID, in.Question, &result, nil)
 		if e != nil {
 			return nil, api.Error{Code: "ai_" + deskFailure(e)}

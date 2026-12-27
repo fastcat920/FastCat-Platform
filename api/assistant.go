@@ -27,9 +27,19 @@ type AIModel struct {
 	Default   bool   `json:"default"`
 	MaxTokens int    `json:"max_tokens"`
 }
+type DialogueSettings struct {
+	Turns     int  `json:"turns"`
+	Minutes   int  `json:"minutes"`
+	WaitMS    int  `json:"wait_ms"`
+	MaxWaitMS int  `json:"max_wait_ms"`
+	Follow    bool `json:"follow"`
+	Compact   bool `json:"compact"`
+	Resume    bool `json:"resume"`
+}
 type AIAgent struct {
-	Business   bool `json:"business"`
-	Autonomous bool `json:"autonomous"`
+	Dialogue   DialogueSettings `json:"dialogue"`
+	Business   bool             `json:"business"`
+	Autonomous bool             `json:"autonomous"`
 	AIRecord
 	Name         string   `json:"name"`
 	Profession   string   `json:"profession"`
@@ -74,6 +84,8 @@ type KnowledgeMatch struct {
 	Score      float64 `json:"score"`
 }
 type AIAnswer struct {
+	Context  []string         `json:"context,omitempty"`
+	Merged   int              `json:"merged,omitempty"`
 	Text     string           `json:"text"`
 	Model    string           `json:"model"`
 	Fallback bool             `json:"fallback"`

@@ -207,7 +207,10 @@ final class Member: ObservableObject {
   @Published var signedIn = false
   @Published var local = false
   @Published var busy = false
-  @Published var connected = false
+  private(set) var connectedAt: Date?
+  @Published var connected = false {
+    didSet { if oldValue != connected { connectedAt = connected ? Date() : nil } }
+  }
   @Published var connecting = false
   @Published var switchingTo = ""
   @Published var actualID = ""

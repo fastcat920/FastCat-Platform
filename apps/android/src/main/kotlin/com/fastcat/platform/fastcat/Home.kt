@@ -85,17 +85,14 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
     host.row {
         pad(20, 10)
         slot(label(if (tab == 0) "FastCat" else tabs[tab], 25, ink, true), 0, AUTO, 1f)
-        if (tab == 1 || tab == 0 && snapshot.list("coupons").any { it.optString("state") == "available" }) {
-            slot(action(tr("优惠券")) { coupons() }, AUTO)
-            slot(Space(context), dp(8), 1)
+        when {
+            tab == 0 -> slot(action(tr(FCBrand.inbox) + if (inboxUnread > 0) " · $inboxUnread" else "") { accountMessages() }, AUTO)
+            tab == 1 -> {
+                val count = snapshot.list("coupons").count { it.optString("state") == "available" && !it.optBoolean("blocked") }
+                slot(action(tr("优惠券") + if (count > 0) " · $count" else "") { coupons() }, AUTO)
+            }
+            tab == 3 && features.optBoolean("support") -> slot(action(tr(FCBrand.support) + if (unread > 0) " · $unread" else "") { chat() }, AUTO)
         }
-        if (tab == 1) {
-            slot(action(tr("订单记录")) { records("orders") }, AUTO)
-            slot(Space(context), dp(8), 1)
-        }
-        if (tab == 3 && features.optBoolean("support")) {
-            slot(action(tr("在线客服") + if (unread > 0) " · $unread" else "") { chat() }, AUTO)
-        } else slot(action(tr("刷新")) { refresh() }, AUTO)
     }
     showPage {
         if (!snapshot.has("account")) {
@@ -118,7 +115,7 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
                                     scaleType = ImageView.ScaleType.CENTER
                                     setOnClickListener { toggle() }
                                     contentDescription = if (connected) tr("断开连接") else tr("点击连接")
-                                    pad(0)
+                                    setPadding(0, 0, 0, context.dp(24))
                                     imageTintList =
                                         ColorStateList.valueOf(if (dark) surface else Color.WHITE)
                                     background =
@@ -132,6 +129,22 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
                                 power,
                                 FrameLayout.LayoutParams(dp(122), dp(122), Gravity.CENTER),
                             )
+                            if (display == ConnectionDisplay.Connected || display == ConnectionDisplay.Offline) {
+                                val caption = Chronometer(context).apply {
+                                    gravity = Gravity.CENTER
+                                    textSize = 14f
+                                    setTextColor(if (dark) surface else Color.WHITE)
+                                    if (display == ConnectionDisplay.Connected) {
+                                        base = connectionBase
+                                        setOnChronometerTickListener {
+                                            val seconds = (android.os.SystemClock.elapsedRealtime() - it.base) / 1000
+                                            it.text = "%02d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+                                        }
+                                        start()
+                                    } else text = tr("点击连接")
+                                }
+                                addView(caption, FrameLayout.LayoutParams(dp(106),dp(26),Gravity.CENTER).apply { topMargin = dp(28) })
+                            }
                         }
                     slot(ring, dp(154), dp(154), top = 20).apply {
                         (layoutParams as LinearLayout.LayoutParams).gravity =
@@ -141,7 +154,7 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
                         when (display) {
                             ConnectionDisplay.Switching -> tr("正在切换线路…")
                             ConnectionDisplay.Recovering -> tr("正在恢复连接")
-                            ConnectionDisplay.Connected -> tr("已连接 · ") + state.optString("name")
+                            ConnectionDisplay.Connected -> tr(FCBrand.connected)
                             ConnectionDisplay.Offline -> tr(FCBrand.offline)
                         },
                         21,
@@ -192,17 +205,17 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
                         }
                         menu(tr("钱包余额"), money(wallet.optLong("balance"))) { walletView() }
                         menu(tr("订单记录")) { records("orders") }
-                        menu(tr("优惠券")) { coupons() }
                         menu(tr("兑换礼品卡")) { form("redeem") }
                     }
-                    txt(tr("帮助与设置"), 14, hint, 20)
                     panel {
-                        val count = inboxUnread
-                        menu(tr("消息中心"), if (count > 0) "● " + count else "") { accountMessages() }
-                        menu(tr("公告与指南")) { records("content") }
-                        menu(tr("刷新账户")) { refresh() }
+                        menu(tr("工具设置")) {
+                            sheet(tr("工具设置")) {
+                                menu(tr("公告与指南")) { modal?.dismiss(); records("content") }
+                                menu(tr("刷新账户")) { modal?.dismiss(); refresh() }
+                                links(this)
+                            }
+                        }
                     }
-                    links(this)
                 }
             }
     }
@@ -212,8 +225,8 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
         tabs.forEachIndexed { i, title ->
             if (hidden(i)) return@forEachIndexed
             val marker =
-                if (i == 3 && unread + inboxUnread > 0)
-                    " · " + (unread + inboxUnread)
+                if (i == 0 && inboxUnread > 0) " · $inboxUnread"
+                else if (i == 3 && unread > 0) " · $unread"
                 else if (i == 3 && remote.optJSONObject("update") != null) " •" else ""
             slot(
                 action(title + marker) {

@@ -121,6 +121,7 @@ export const errors: Record<string, string> = {
   gift_redeemed: '你已兑换过此卡，可在礼品卡记录中查看',
   coupon_ineligible: '此优惠券不适用于当前订单',
   payments_disabled: '尚未开通在线支付',
+  desk_review_required: '当前坐席仍待审核，审核通过后才能查看客户资料。请联系管理员复核员工权限。',
   forbidden: '当前账户没有此权限',
   retry_later: '操作过于频繁，请稍后重试',
   plan_requires_line: '套餐必须保留一条启用的授权线路，请先配置替代线路',

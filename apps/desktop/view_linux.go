@@ -17,6 +17,8 @@ import (
 // Resolve only process-lifetime functions in the system GTK 4 library.
 // All widget and main loop operations stay on the original OS thread.
 type gtkUI struct {
+	clockButton                                        uintptr
+	clockRow                                           item
 	notify                                             gtkNotice
 	newProgress                                        func() uintptr
 	fraction                                           func(uintptr, float64)
@@ -131,6 +133,14 @@ func (g *gtkUI) bind() error {
 		for k, f := range g.fields {
 			values[k] = g.get(f)
 		}
+		if text, ok := queryDraft(id, values); ok {
+			if w := g.fields["text"]; w != 0 && text != "" {
+				g.set(w, text)
+				g.grabFocus(w)
+				g.selectText(w, -1, -1)
+			}
+			return
+		}
 		g.w.send(id, values)
 	})
 	g.close = purego.NewCallback(func(widget, data uintptr) int32 {
@@ -158,6 +168,10 @@ func (g *gtkUI) label(parent uintptr, text, style string) uintptr {
 }
 func (g *gtkUI) button(parent uintptr, r item, selected bool) {
 	w := g.newButton(r.text)
+	if !r.started.IsZero() {
+		g.clockButton = w
+		g.clockRow = r
+	}
 	if r.id == "latency" {
 		g.retry = w
 	} else if r.hasDelay() {
@@ -249,7 +263,13 @@ func (g *gtkUI) display(p page) {
 	body := g.newBox(1, 10)
 	g.content = body
 	g.style(body, "workspace")
-	g.label(body, p.title, "hero")
+	g.clockButton = 0
+	header := g.newBox(0, 12)
+	g.horizontal(g.label(header, p.title, "hero"), 1)
+	if p.shortcut.id != "" {
+		g.button(header, p.shortcut, false)
+	}
+	g.append(body, header)
 	for i, r := range p.rows {
 		if r.id == "recover" && i > 0 && p.rows[i-1].id == "register" {
 			continue
@@ -380,6 +400,13 @@ func runWindow(a *app) error {
 		}
 	}()
 	for g.w.tick() {
+		if g.clockButton != 0 {
+			label := g.clockRow.clockLabel()
+			if label != g.clockRow.text {
+				g.clockRow.text = label
+				g.buttonText(g.clockButton, label)
+			}
+		}
 		g.w.focus(g.isActive(g.win) != 0)
 		for n := 0; n < 64 && g.iteration(0, 0) != 0; n++ {
 		}

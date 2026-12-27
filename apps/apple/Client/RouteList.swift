@@ -25,7 +25,7 @@ struct RouteList: View {
     let measurements = RouteMeasurements(samples: samples, measuring: measuring,
       icon: model.remote["features"]["latency"].string == "icon")
     RouteColumns {
-      if model.connected { Text(model.connectionTitle).foregroundStyle(.secondary) }
+      if model.connected { Text(model.connectionTitle == tr(FCBrand.connected) && !model.actualName.isEmpty ? tr("已连接 · ") + model.actualName : model.connectionTitle).foregroundStyle(.secondary) }
       if !model.selectionProblem.isEmpty {
         Text(model.selectionMessage).foregroundStyle(.secondary)
       }

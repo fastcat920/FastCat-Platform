@@ -253,6 +253,9 @@ func (v *winUI) display(p page) {
 	}
 	add := func(r item) { v.rows = append(v.rows, v.make(r, 1000+len(v.rows))) }
 	add(item{kind: "title", text: p.title})
+	if p.shortcut.id != "" {
+		add(p.shortcut)
+	}
 	var focus uintptr
 	for _, r := range p.rows {
 		if r.kind == "entry" || r.kind == "password" {
@@ -360,7 +363,12 @@ func (v *winUI) layout() {
 				}
 			}
 		}
-		y += c.h + v.dp(11)
+		if i == 1 && width >= v.dp(350) && c.r.topAction() {
+			c.y = v.rows[0].y
+			y = max(y, c.y+c.h+v.dp(11))
+		} else {
+			y += c.h + v.dp(11)
+		}
 	}
 	releaseDC.Call(v.body, dc)
 	y = max(y, firstHeight)
@@ -373,7 +381,11 @@ func (v *winUI) layout() {
 		if i == split {
 			x += width + gap
 		}
-		if c.badge != 0 {
+		if i == 1 && width >= v.dp(350) && c.r.topAction() {
+			move(c.hwnd, x+width-v.dp(170), c.y-v.pos, v.dp(170), c.h)
+		} else if i == 0 && width >= v.dp(350) && len(v.rows) > 1 && v.rows[1].r.topAction() {
+			move(c.hwnd, x, c.y-v.pos, width-v.dp(178), c.h)
+		} else if c.badge != 0 {
 			move(c.hwnd, x, c.y-v.pos, max(1, width-v.dp(122)), c.h)
 			move(c.badge, x+width-v.dp(114), c.y-v.pos, v.dp(114), c.h)
 		} else {
@@ -406,6 +418,17 @@ func (v *winUI) command(handle uintptr) {
 		}
 	}
 	if id != "" && v.w != nil {
+		if text, ok := queryDraft(id, fields); ok {
+			for _, c := range v.rows {
+				if c.r.id == "text" && c.r.kind == "entry" && text != "" {
+					winText(c.hwnd, text)
+					user.NewProc("SetFocus").Call(c.hwnd)
+					send.Call(c.hwnd, 0xb1, ^uintptr(0), ^uintptr(0))
+					break
+				}
+			}
+			return
+		}
 		v.w.send(id, fields)
 	}
 }
@@ -526,6 +549,16 @@ func (v *winUI) proc(hwnd uintptr, message uint32, w, l uintptr) uintptr {
 		v.layout()
 		return 0
 	case 0x113: // WM_TIMER
+		for i := range v.rows {
+			c := &v.rows[i]
+			if !c.r.started.IsZero() {
+				label := c.r.clockLabel()
+				if label != c.r.text {
+					c.r.text = label
+					winText(c.hwnd, label)
+				}
+			}
+		}
 		if v.w != nil && !v.w.tick() {
 			v.dropNotice()
 			user.NewProc("KillTimer").Call(hwnd, 1)

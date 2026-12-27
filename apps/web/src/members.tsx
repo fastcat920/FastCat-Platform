@@ -930,6 +930,13 @@ function Rights({ user, done }: { user: MemberInfo; done: () => Promise<void> })
       })}
     >
       <h3>后台权限</h3>
+      {user.pending_review && (
+        <small role="status">
+          {own || api.staff?.pending_review
+            ? '该账号待复核，请由其他已审核管理员确认权限。'
+            : '该账号待复核。请核对当前权限，确认后该用户需重新登录后台。'}
+        </small>
+      )}
       <label className="check">
         <input
           type="checkbox"
@@ -957,9 +964,16 @@ function Rights({ user, done }: { user: MemberInfo; done: () => Promise<void> })
             ? '员工可接待客服、管理普通用户、查看套餐和维护公告。'
             : '普通用户不能登录后台。'}
       </small>
-      {(admin !== user.is_admin || employee !== user.is_staff) && (
-        <button disabled={busy} className="primary">
-          保存权限并结束该用户的后台会话
+      {(admin !== user.is_admin || employee !== user.is_staff || user.pending_review) && (
+        <button
+          disabled={
+            busy || !!(user.pending_review && (admin || employee) && (own || api.staff?.pending_review))
+          }
+          className="primary"
+        >
+          {user.pending_review && admin === user.is_admin && employee === user.is_staff
+            ? '确认现有权限并结束该用户的后台会话'
+            : '保存权限并结束该用户的后台会话'}
         </button>
       )}
     </form>

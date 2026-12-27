@@ -111,7 +111,11 @@ func (a *app) noticesButton(p *page) {
 	if !a.alerts.unified {
 		n += a.overview.Marketing.Unread
 	}
-	p.button(tr("消息中心")+" · "+strconv.Itoa(n), "inbox")
+	label := tr(fcInbox)
+	if n > 0 {
+		label += " · " + strconv.Itoa(n)
+	}
+	p.shortcut = item{kind: "button", text: label, id: "inbox"}
 }
 func (a *app) deskMessages(before, id int64, read bool) ([]deskMessage, error) {
 	var feed struct {

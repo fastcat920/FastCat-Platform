@@ -51,7 +51,7 @@ func (s *Server) assistantRoutes(m *http.ServeMux) {
 
 const aiAgentSelect = `SELECT a.id,a.revision,a.name,a.profession,a.description,a.instructions,a.model,coalesce(a.fallback,'') AS fallback,a.scope,
  ARRAY(SELECT b.collection FROM support_ai_bindings b WHERE b.agent=a.id ORDER BY b.collection) AS collections,
- a.detail,a.markdown,a.datetime,a.enabled,a.autonomous,a.business FROM support_ai_agents a`
+ a.detail,a.markdown,a.datetime,a.enabled,a.autonomous,a.business,a.dialogue FROM support_ai_agents a`
 
 func (s *Server) aiCatalog(q *request) (any, error) {
 	// Use an explicit projection even for managers: the provider secret must never leave the server.
@@ -277,6 +277,12 @@ func (s *Server) aiAgent(q *request) (any, error) {
 	}
 	a.Name = strings.TrimSpace(a.Name)
 	a.Instructions = strings.TrimSpace(a.Instructions)
+	d := a.Dialogue
+	if d.Minutes == 0 && d == (api.DialogueSettings{}) {
+		a.Dialogue = api.DialogueSettings{Turns: 10, Minutes: 30, WaitMS: 1500, MaxWaitMS: 10000, Follow: true, Compact: true}
+	} else if d.Minutes < 1 || d.Minutes > 1440 || d.Turns < 0 || d.Turns > 30 || d.WaitMS < 0 || d.WaitMS > 10000 || d.MaxWaitMS < d.WaitMS || d.MaxWaitMS > 30000 {
+		return nil, bad
+	}
 	if !aiText(a.Name, 1, 80) || !aiText(a.Profession, 0, 120) || !aiText(a.Description, 0, 500) || !aiText(a.Instructions, 1, 10000) ||
 		!shortName.MatchString(a.Model) || a.Fallback == a.Model || !slices.Contains([]string{"all", "selected", "none"}, a.Scope) ||
 		!slices.Contains([]string{"auto", "concise", "standard", "detailed"}, a.Detail) ||
@@ -296,10 +302,10 @@ func (s *Server) aiAgent(q *request) (any, error) {
 				return api.Error{Code: "ai_disabled"}
 			}
 		}
-		_, e := tx.Exec(q, `INSERT INTO support_ai_agents(id,name,profession,description,instructions,model,fallback,scope,detail,markdown,datetime,enabled,autonomous,business)
-   VALUES($1,$2,$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,$12,$13,$14)
-   ON CONFLICT(id) DO UPDATE SET name=$2,profession=$3,description=$4,instructions=$5,model=$6,fallback=nullif($7,''),scope=$8,detail=$9,markdown=$10,datetime=$11,enabled=$12,autonomous=$13,business=$14,revision=support_ai_agents.revision+1`,
-			key, a.Name, a.Profession, a.Description, a.Instructions, a.Model, a.Fallback, a.Scope, a.Detail, a.Markdown, a.Datetime, a.Enabled, a.Autonomous, a.Business)
+		_, e := tx.Exec(q, `INSERT INTO support_ai_agents(id,name,profession,description,instructions,model,fallback,scope,detail,markdown,datetime,enabled,autonomous,business,dialogue)
+   VALUES($1,$2,$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,$12,$13,$14,$15)
+   ON CONFLICT(id) DO UPDATE SET name=$2,profession=$3,description=$4,instructions=$5,model=$6,fallback=nullif($7,''),scope=$8,detail=$9,markdown=$10,datetime=$11,enabled=$12,autonomous=$13,business=$14,dialogue=$15,revision=support_ai_agents.revision+1`,
+			key, a.Name, a.Profession, a.Description, a.Instructions, a.Model, a.Fallback, a.Scope, a.Detail, a.Markdown, a.Datetime, a.Enabled, a.Autonomous, a.Business, a.Dialogue)
 		if e != nil {
 			return e
 		}

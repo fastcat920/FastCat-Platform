@@ -31,7 +31,7 @@ func TestDeskReadOnlySelfService(t *testing.T) {
 	must(t, e)
 	var m api.Thread
 	must(t, member.Do(ctx, "POST", "/v1/support/open", nil, &m))
-	for i, text := range []string{"套餐信息", "我的套餐", "我的设备", "订单状态", "可用节点", "客户端版本"} {
+	for i, text := range []string{"套餐信息", "我的套餐", "还有多久到期", "那设备呢", "我的设备", "订单状态", "可用节点", "客户端版本"} {
 		must(t, member.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: m.ID, Text: text, Key: "key" + strconv.Itoa(i)}, nil))
 		ok, e := f.svc.ProcessDeskAI(ctx)
 		must(t, e)
@@ -39,6 +39,12 @@ func TestDeskReadOnlySelfService(t *testing.T) {
 		noticeCount(t, f, "SELECT count(*) FROM support_messages WHERE thread_id=$1 AND op_key LIKE 'business-%' AND actor='desk/ai' AND body NOT LIKE '请登录%'", i+1, m.ID)
 	}
 
+	for _, part := range []string{"我的套", "餐还有多久到期"} {
+		must(t, member.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: m.ID, Text: part, Key: "split" + strconv.Itoa(len(part))}, nil))
+	}
+	_, e = f.svc.ProcessDeskAI(ctx)
+	must(t, e)
+	noticeCount(t, f, "SELECT count(*) FROM support_messages WHERE thread_id=$1 AND op_key LIKE 'business-%' AND actor='desk/ai'", 9, m.ID)
 	noticeExec(t, f, "UPDATE support_ai_agents SET autonomous=true,scope='none' WHERE id=$1", a)
 	f.svc.AssistantTransport = aiHTTP(func(r *http.Request) (*http.Response, error) {
 		b, e := io.ReadAll(r.Body)

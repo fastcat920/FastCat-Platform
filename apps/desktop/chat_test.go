@@ -177,3 +177,19 @@ func TestChatNotificationRoute(t *testing.T) {
 		t.Fatal("system name spoofing")
 	}
 }
+
+func TestChatQueryDraft(t *testing.T) {
+	for _, q := range chatQueries() {
+		for _, fields := range []map[string]string{{"text": "未发送"}, {"file": "draft.png"}} {
+			if text, ok := queryDraft(q.id, fields); !ok || text != "" {
+				t.Fatal("overwrote draft")
+			}
+		}
+		if text, ok := queryDraft(q.id, nil); !ok || text == "" || text != q.label {
+			t.Fatal("query not filled")
+		}
+	}
+	if _, ok := queryDraft("send", nil); ok {
+		t.Fatal("intercepted send")
+	}
+}

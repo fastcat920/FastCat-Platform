@@ -342,10 +342,11 @@ func (s *Server) sendMessage(q *request) (any, error) {
 			file = id()
 		}
 		// Roll over only settled AI conversations. Never abandon the human queue.
-		if !staff && t.State == "ai" && t.Latest > 0 && t.Latest <= now-1800 && in.Text != "转人工" {
+		if !staff && t.State == "ai" && t.Latest > 0 && t.Latest <= now-60 && in.Text != "转人工" {
 			tag, closeErr := tx.Exec(q, `UPDATE support_threads t SET closed=true WHERE id=$1 AND ai_active AND NOT human_only AND assigned IS NULL
+ AND t.latest<=$2-60*coalesce((SELECT (a.dialogue->>'minutes')::int FROM desk_policy p JOIN support_ai_agents a ON a.id=p.config->>'agentId' WHERE p.singleton),30)
  AND NOT EXISTS(SELECT FROM desk_ai_jobs WHERE thread_id=t.id)
- AND (SELECT actor FROM support_messages WHERE thread_id=t.id ORDER BY seq DESC LIMIT 1)='desk/ai'`, t.ID)
+ AND (SELECT actor FROM support_messages WHERE thread_id=t.id ORDER BY seq DESC LIMIT 1)='desk/ai'`, t.ID, now)
 			if closeErr != nil {
 				return closeErr
 			}

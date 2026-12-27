@@ -47,6 +47,8 @@ type vault interface {
 	Save(secrets) error
 }
 type app struct {
+	toolsOpen          bool
+	connectedAt        time.Time
 	installEpoch       atomic.Uint64
 	accepted           *acceptedInstall
 	restoreAt          time.Time

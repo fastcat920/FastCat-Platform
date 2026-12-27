@@ -453,7 +453,7 @@ func sendError(w http.ResponseWriter, e error) {
 			code = 401
 		case "not_found":
 			code = 404
-		case "forbidden", "no_access":
+		case "forbidden", "no_access", "desk_review_required":
 			code = 403
 		case "conflict", "device_limit":
 			code = 409

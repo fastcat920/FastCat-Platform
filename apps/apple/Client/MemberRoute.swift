@@ -50,7 +50,7 @@ extension Member {
     if connecting { return tr("请稍候…") }
     if recovering { return tr("正在恢复连接") }
     if !connected { return tr("未连接") }
-    return actualName.isEmpty ? tr("已连接") : tr("已连接 · ") + actualName
+    return tr(FCBrand.connected)
   }
 
   func applyLink(_ response: Value) {

@@ -2,13 +2,27 @@ import SwiftUI
 
 struct MainTabs: View {
   @EnvironmentObject private var model: Member
-  private var hasCoupon: Bool {
-    model.snapshot["coupons"].items.contains { $0["state"].string == "available" }
+  @ViewBuilder private func shortcut(_ index: Int) -> some View {
+    if index == 0 {
+      let count = model.offerUnread + model.noticeUnread
+      Button { model.sheet = .notices } label: {
+        HStack(spacing: 4) {
+          Image(systemName: "bell")
+          if count > 0 { Text(count > 99 ? "99+" : String(count)).font(.caption.bold()) }
+        }
+      }.accessibilityLabel(tr(FCBrand.inbox))
+        .accessibilityValue(count > 0 ? tr("{0} 条未读", count) : "")
+    } else if index == 1 {
+      let count = model.snapshot["coupons"].items.filter { $0["state"].string == "available" && !$0["blocked"].flag }.count
+      Button { model.sheet = .coupons } label: {
+        HStack(spacing: 4) {
+          Image(systemName: "ticket")
+          if count > 0 { Text(String(count)).font(.caption.bold()) }
+        }
+      }.accessibilityLabel(tr("优惠券")).accessibilityValue(String(count))
+    } else if index == 3 && model.supportEnabled { SupportShortcut() }
   }
   private func tabName(_ index: Int) -> String {
-    #if os(tvOS)
-      if index == 3 && model.totalUnread > 0 { return tr("我的 ({0})", model.totalUnread) }
-    #endif
     return [tr(FCBrand.home), tr(FCBrand.store), tr(FCBrand.invite), tr(FCBrand.account)][index]
   }
   private func tabContent(_ index: Int, padding: CGFloat) -> some View {
@@ -34,20 +48,7 @@ struct MainTabs: View {
     private var detail: some View {
       ScrollView { tabContent(model.tab, padding: 24) }
         .navigationTitle(tabName(model.tab)).toolbar {
-          if model.tab == 3 && model.supportEnabled { SupportShortcut() }
-          if model.tab == 1 { OrderShortcut() }
-          if model.tab <= 1 && (hasCoupon || model.tab == 1) {
-            Button {
-              model.sheet = .coupons
-            } label: {
-              Label(tr("优惠券"), systemImage: "ticket.fill")
-            }.tint(.orange)
-          }
-          Button {
-            Task { await model.reload() }
-          } label: {
-            Label(tr("刷新"), systemImage: "arrow.clockwise")
-          }
+          ToolbarItem(placement: .primaryAction) { shortcut(model.tab) }
         }
     }
   #else
@@ -96,20 +97,7 @@ struct MainTabs: View {
               .navigationTitle(["FastCat", tr(FCBrand.store), tr(FCBrand.invite), tr(FCBrand.account)][i])
               .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
-                  if i == 3 && model.supportEnabled { SupportShortcut() }
-                  if i == 1 { OrderShortcut() }
-                  if i <= 1 && (hasCoupon || i == 1) {
-                    Button {
-                      model.sheet = .coupons
-                    } label: {
-                      Label(tr("优惠券"), systemImage: "ticket.fill")
-                    }.tint(.orange)
-                  }
-                  Button {
-                    Task { await model.reload() }
-                  } label: {
-                    Label(tr("刷新"), systemImage: "arrow.clockwise")
-                  }
+                  shortcut(i)
                 }
               }
           }
@@ -117,9 +105,6 @@ struct MainTabs: View {
             Label(
               tabName(i), systemImage: ["house", "bag", "person.2", "person"][i])
           }
-          #if os(iOS)
-            .badge(i == 3 ? model.totalUnread : 0)
-          #endif
           .tag(i)
         }
       }.onValueChange(model.tab) { _, _ in Task { await model.reload() } }
@@ -143,15 +128,6 @@ private struct SupportShortcut: View {
     .accessibilityValue(model.unread > 0 ? tr("{0} 条未读", model.unread) : "")
   }
 }
-private struct OrderShortcut: View {
-  @EnvironmentObject private var model: Member
-  var body: some View {
-    Button { model.sheet = .orders } label: {
-      Label(tr("订单记录"), systemImage: "list.bullet.rectangle")
-    }
-  }
-}
-
 struct Landing: View {
   @Environment(\.colorScheme) private var colorScheme
   @EnvironmentObject private var model: Member
@@ -170,7 +146,18 @@ struct Landing: View {
           if model.connecting {
             ProgressView().tint(.white)
           } else {
-            Image(systemName: "power").resizable().scaledToFit().padding(57)
+            VStack(spacing: 7) {
+              Image(systemName: "power").resizable().scaledToFit().frame(width: 48, height: 48)
+              if model.connected, let start = model.connectedAt, !model.recovering, model.switchingTo.isEmpty {
+                TimelineView(.periodic(from: start, by: 1)) { tick in
+                  let n = max(0, Int(tick.date.timeIntervalSince(start)))
+                  Text(verbatim: String(format: "%02d:%02d:%02d", n / 3600, n / 60 % 60, n % 60))
+                    .monospacedDigit()
+                }
+              } else if !model.connected && !model.recovering && model.switchingTo.isEmpty {
+                Text(tr("点击连接"))
+              }
+            }.font(.system(size: 15, weight: .semibold))
               .foregroundStyle(model.connected && colorScheme == .dark ? Color.black : .white)
           }
         }
@@ -197,7 +184,7 @@ struct Landing: View {
       if model.local { Text(tr("本地演练 · 仅访问测试服务")).font(.footnote).foregroundStyle(.secondary) }
     }.frame(maxWidth: .infinity)
     Block {
-      Action(title: tr(FCBrand.routes), icon: "globe", value: model.chosen) { model.sheet = .lines }
+      Action(title: tr(FCBrand.routes), icon: "globe") { model.sheet = .lines }
         .disabled(model.connecting)
       if !model.selectionProblem.isEmpty {
         Text(model.selectionMessage)
@@ -404,6 +391,7 @@ extension Value {
   }
 }
 struct Profile: View {
+  @State private var toolsOpen = false
   @EnvironmentObject private var model: Member
   var body: some View {
     Block {
@@ -436,22 +424,17 @@ struct Profile: View {
         model.sheet = .wallet
       }
       Action(title: tr("订单记录"), icon: "doc.text") { model.sheet = .orders }
-      Action(title: tr("优惠券"), icon: "ticket") { model.sheet = .coupons }
       Action(title: tr("兑换礼品卡"), icon: "gift") { model.sheet = .redeem }
     }
-    Text(tr("帮助与设置")).font(.subheadline).foregroundStyle(.secondary)
     Block {
-      #if os(tvOS)
-        if model.supportEnabled {
-          Action(title: tr("在线客服"), icon: "message",
-            value: model.unread > 0 ? tr("{0} 条未读", model.unread) : "") { model.sheet = .support }
-        }
-      #endif
-      Action(title: tr("消息中心"), icon: "bell",
-             value: model.offerUnread + model.noticeUnread > 0 ? tr("{0} 条未读", model.offerUnread + model.noticeUnread) : "") { model.sheet = .notices }
-      Action(title: tr("公告与指南"), icon: "book") { model.sheet = .help }
+      Action(title: tr("工具设置"), icon: "gearshape") { toolsOpen.toggle() }
+      if toolsOpen {
+        Divider()
+        Action(title: tr("公告与指南"), icon: "book") { model.sheet = .help }
+        Action(title: tr("刷新账户"), icon: "arrow.clockwise") { Task { await model.reload() } }
+        PublicConfig()
+      }
     }
-    Block { PublicConfig() }
   }
 }
 

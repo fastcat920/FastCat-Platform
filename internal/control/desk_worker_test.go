@@ -191,6 +191,9 @@ func TestDeskDirectSimulationAndLive(t *testing.T) {
 	var a api.AIAnswer
 	must(t, f.admin.Do(ctx, "POST", aiBase+"debug", map[string]any{"agent": agent, "revision": 1, "question": "你好", "simulation": true}, &a))
 	expect(t, a.Text == deskWorkerAnswer, "simulation mismatch")
+	var simulated api.AIAnswer
+	must(t, f.admin.Do(ctx, "POST", aiBase+"debug", map[string]any{"agent": agent, "revision": 1, "question": "你好\n继续", "simulation": true, "previous": []string{"不应读取", "验证码", "安卓客户端"}}, &simulated))
+	expect(t, simulated.Merged == 2 && len(simulated.Context) == 2 && simulated.Context[0] == "安卓客户端", "wrong filtered simulation %+v", simulated)
 	noticeCount(t, f, "SELECT count(*) FROM support_messages", 0)
 	g := f.guestClient(t)
 	var th api.Thread
@@ -232,9 +235,105 @@ func TestDeskConversationBoundary(t *testing.T) {
 	send("还有呢")
 	run()
 	expect(t, strings.Contains(raw, deskWorkerAnswer) && strings.Contains(raw, "还有呢"), "missing context")
-	noticeExec(t, f, "UPDATE support_threads SET latest=latest-1900 WHERE id=$1", th.ID)
+	noticeExec(t, f, `UPDATE support_ai_agents SET dialogue=dialogue||'{"turns":0,"minutes":2,"wait_ms":3000,"max_wait_ms":5000}' WHERE id=$1`, agent)
+	send("单轮问题")
+	run()
+	expect(t, !strings.Contains(raw, "还有呢") && strings.Contains(raw, "单轮问题"), "context disabled")
+	send("第一次")
+	noticeExec(t, f, `UPDATE desk_ai_jobs SET burst_start=statement_timestamp()-interval '6 seconds' WHERE thread_id=$1`, th.ID)
+	send("第二次")
+	noticeCount(t, f, `SELECT count(*) FROM desk_ai_jobs WHERE thread_id=$1 AND ready_at<=statement_timestamp()`, 1, th.ID)
+	run()
+	expect(t, strings.Contains(raw, "第一次") && strings.Contains(raw, "第二次"), "merge with memory disabled")
+	noticeExec(t, f, "UPDATE support_threads SET latest=latest-130 WHERE id=$1", th.ID)
 	send("新会话")
 	run()
 	expect(t, !strings.Contains(raw, "还有呢") && strings.Contains(raw, "新会话"), "cross-round disclosure")
 	noticeCount(t, f, "SELECT count(*) FROM support_rounds WHERE thread_id=$1 AND ended>0", 1, th.ID)
+}
+
+func TestDeskHandbackDialogue(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	ctx := t.Context()
+	agent := enableWorkerModel(t, f)
+	noticeExec(t, f, "UPDATE support_ai_agents SET scope='none',autonomous=true WHERE id=$1", agent)
+	seat, _ := f.staffAccount(t, "return-safe", "support")
+	var raw string
+	f.svc.AssistantTransport = aiHTTP(func(r *http.Request) (*http.Response, error) {
+		b, e := io.ReadAll(r.Body)
+		if e != nil {
+			return nil, e
+		}
+		raw = string(b)
+		return workerReply()
+	})
+	for _, resume := range []bool{false, true} {
+		noticeExec(t, f, `UPDATE support_ai_agents SET dialogue=jsonb_set(dialogue,'{resume}',to_jsonb($2::boolean)) WHERE id=$1`, agent, resume)
+		guest := f.guestClient(t)
+		var th api.Thread
+		must(t, guest.Do(ctx, "POST", "/v1/support/open", nil, &th))
+		path := "/v1/admin/support/" + th.ID + "/"
+		must(t, guest.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: th.ID, Key: "first", Text: "安卓客户端"}, nil))
+		must(t, seat.Do(ctx, "POST", path+"claim", nil, nil))
+		must(t, seat.Do(ctx, "POST", "/v1/admin/support/send", api.ChatPost{Thread: th.ID, Round: 1, Key: "answer", Text: "坐席专用测试文字"}, nil))
+		must(t, seat.Do(ctx, "POST", path+"handback", nil, nil))
+		must(t, guest.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: th.ID, Key: "second", Text: "怎么切换"}, nil))
+		raw = ""
+		_, err := f.svc.ProcessDeskAI(ctx)
+		must(t, err)
+		expect(t, strings.Contains(raw, "怎么切换") && !strings.Contains(raw, "坐席专用测试文字") && strings.Contains(raw, "安卓客户端") == resume, "unexpected handback context resume=%t", resume)
+	}
+}
+
+func TestDeskBurstWhileGenerating(t *testing.T) {
+	ctx := t.Context()
+	f := newFixture(t, time.Minute)
+	agent := enableWorkerModel(t, f)
+	noticeExec(t, f, "UPDATE support_ai_agents SET scope='none',autonomous=true WHERE id=$1", agent)
+	guest := f.guestClient(t)
+	var th api.Thread
+	must(t, guest.Do(ctx, "POST", "/v1/support/open", nil, &th))
+	send := func(k, v string) {
+		must(t, guest.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: th.ID, Key: k, Text: v}, nil))
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	f.svc.AssistantTransport = aiHTTP(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		if calls.Add(1) == 1 {
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		} else if !strings.Contains(string(body), "第二批") || !strings.Contains(string(body), "补充说明") {
+			t.Error("lost follow-up")
+		}
+		return workerReply()
+	})
+	send("first", "第一批")
+	noticeExec(t, f, "UPDATE desk_ai_jobs SET burst_start=statement_timestamp()-interval '12 seconds' WHERE thread_id=$1", th.ID)
+	done := make(chan error, 1)
+	go func() { _, e := f.svc.ProcessDeskAI(ctx); done <- e }()
+	select {
+	case <-started:
+	case e := <-done:
+		t.Fatalf("first job ended %v", e)
+	case <-time.After(10 * time.Second):
+		t.Fatal("job not started")
+	}
+	send("second", "第二批")
+	send("third", "补充说明")
+	close(release)
+	must(t, <-done)
+	noticeCount(t, f, "SELECT count(*) FROM support_messages WHERE thread_id=$1 AND actor='desk/ai'", 1, th.ID)
+	_, e := f.svc.ProcessDeskAI(ctx)
+	must(t, e)
+	noticeCount(t, f, "SELECT count(*) FROM support_messages WHERE thread_id=$1 AND actor='desk/ai'", 2, th.ID)
+	noticeCount(t, f, "SELECT count(*) FROM desk_ai_jobs WHERE thread_id=$1", 0, th.ID)
+	expect(t, calls.Load() == 2, "duplicate model call")
 }

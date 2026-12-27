@@ -31,7 +31,7 @@ private fun MainActivity.groupProblem(): String =
 
 fun MainActivity.routeCard(body: LinearLayout) {
     body.panel {
-        menu(tr(FCBrand.routes), choiceName()) { chooseLine() }
+        menu(tr(FCBrand.routes)) { chooseLine() }
         val unavailable = network.optString("unavailable")
         when {
             unavailable.isNotEmpty() -> {

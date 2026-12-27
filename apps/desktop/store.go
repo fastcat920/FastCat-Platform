@@ -26,7 +26,7 @@ func statusLabel(s string) string {
 }
 func (a *app) store() page {
 	p := a.frame(tr(fcStore))
-	p.button(tr("我的优惠券"), "coupons")
+	p.shortcut = item{kind: "button", text: tr("优惠券"), id: "coupons"}
 	p.button(tr(fcOrders), "orders")
 	seen := false
 	for _, v := range a.overview.Store {

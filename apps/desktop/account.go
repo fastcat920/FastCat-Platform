@@ -129,15 +129,16 @@ func (a *app) profile() page {
 	p.button(fmt.Sprintf(tr("设备管理     %d / %d"), len(o.Devices), o.Account.Devices), "devices")
 	p.button(tr("钱包余额    ")+money(o.Wallet.Balance), "wallet")
 	p.button(tr(fcOrders), "orders")
-	p.button(tr("优惠券"), "coupons")
+
 	p.button(tr("兑换礼品卡"), "redeem")
-	p.heading(tr("帮助与设置"))
-	a.noticesButton(&p)
+	p.button(tr("工具设置"), "tools")
 	if a.status.Remote.Features.Support {
-		p.button(yn(a.unread > 0, fmt.Sprintf(tr("客服 · %d"), a.unread), tr(fcSupport)), "support")
+		p.shortcut = item{kind: "button", text: yn(a.unread > 0, fmt.Sprintf(tr("客服 · %d"), a.unread), tr(fcSupport)), id: "support"}
 	}
-	p.button(tr("公告与指南"), "content")
-	a.config(&p)
+	if a.toolsOpen {
+		p.button(tr("公告与指南"), "content")
+		a.config(&p)
+	}
 	return p
 }
 func (a *app) identity() page {

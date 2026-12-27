@@ -60,3 +60,5 @@ ALTER TABLE support_ai_models ADD COLUMN IF NOT EXISTS output_rate double precis
 ALTER TABLE support_ai_models ADD COLUMN IF NOT EXISTS daily_budget double precision NOT NULL DEFAULT 0;
 ALTER TABLE support_ai_usage ADD COLUMN IF NOT EXISTS reason text NOT NULL DEFAULT '';
 ALTER TABLE support_ai_usage ADD COLUMN IF NOT EXISTS cost double precision NOT NULL DEFAULT 0;
+
+ALTER TABLE support_ai_agents ADD COLUMN IF NOT EXISTS dialogue jsonb NOT NULL DEFAULT '{"turns":10,"minutes":30,"wait_ms":1500,"max_wait_ms":10000,"follow":true,"compact":true,"resume":false}';

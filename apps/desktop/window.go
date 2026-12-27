@@ -49,10 +49,12 @@ type event struct {
 	fields map[string]string
 }
 type item struct {
+	started                time.Time
 	kind, text, id, detail string
 	image                  []byte
 }
 type page struct {
+	shortcut               item
 	restoreAt              time.Time
 	installing             bool
 	chat                   api.ChatRead
@@ -523,7 +525,7 @@ func (p page) tab() string {
 func (a *app) frame(title string) page {
 	p := page{title: title, section: a.page}
 	if a.status.Logged {
-		for _, r := range [][2]string{{"home", tr(fcHome)}, {"store", tr(fcStore)}, {"invite", tr(fcInvite)}, {"profile", yn(a.unread > 0 || a.alerts.unread > 0, tr(fcAccount)+" •", tr(fcAccount))}} {
+		for _, r := range [][2]string{{"home", tr(fcHome)}, {"store", tr(fcStore)}, {"invite", tr(fcInvite)}, {"profile", yn(a.unread > 0, tr(fcAccount)+" •", tr(fcAccount))}} {
 			if r[0] == "store" && a.status.Remote.HideStore || r[0] == "invite" && a.status.Remote.HideInvite {
 				continue
 			}
@@ -596,18 +598,25 @@ func (a *app) home() (page, error) {
 		p.heading(tr("正在恢复连接"))
 		p.button(tr("取消恢复"), "cancel-restore")
 	} else if s.Connected {
-		p.heading(yn(s.Recovering, tr("正在恢复连接"), tr("已连接 · ")+s.Name))
+		p.heading(yn(s.Recovering, tr("正在恢复连接"), tr(fcConnected)))
 		if a.adapter {
 			p.note(tr("虚拟网卡 · 指定网段"))
 		} else {
 			p.note(tr("本地 HTTP 代理    ") + s.Proxy)
 		}
 		p.primary(tr("断开连接"), "disconnect")
+		if a.connectedAt.IsZero() {
+			a.connectedAt = time.Now()
+		}
+		if !s.Recovering {
+			p.rows[len(p.rows)-1].started = a.connectedAt
+		}
 	} else {
+		a.connectedAt = time.Time{}
 		p.heading(tr(fcOffline))
-		p.primary(tr("连接"), "connect")
+		p.primary(tr("点击连接"), "connect")
 	}
-	p.button(tr(fcRoutes)+"    "+a.choiceName(), "lines")
+	p.button(tr(fcRoutes), "lines")
 	if !s.Connected && !a.lab {
 		p.button(tr("虚拟网卡 · 指定网段")+"    "+yn(a.adapter, tr("已开启"), tr("已关闭")), "adapter")
 		if a.adapter {
@@ -633,4 +642,10 @@ func (a *app) home() (page, error) {
 	a.noticesButton(&p)
 	p.button(tr("刷新账户"), "home")
 	return p, nil
+}
+
+func (r item) topAction() bool { return r.id == "support" || r.id == "coupons" || r.id == "inbox" }
+func (r item) clockLabel() string {
+	n := max(0, int(time.Since(r.started).Seconds()))
+	return fmt.Sprintf("%s    %02d:%02d:%02d", tr("断开连接"), n/3600, n/60%60, n%60)
 }

@@ -1,6 +1,7 @@
 package control
 
 import (
+	"fastcat.local/platform/api"
 	"net/http"
 	"slices"
 	"time"
@@ -46,6 +47,9 @@ type deskOrder struct {
 // cannot select an account by ID, email, or an old visitor's identity.
 func deskOwner(q *request, tx pgx.Tx, thread string) (deskCustomer, error) {
 	var c deskCustomer
+	if q.staff.PendingReview {
+		return c, api.Error{Code: "desk_review_required"}
+	}
 	err := tx.QueryRow(q, `SELECT t.account_id IS NOT NULL,t.channel,t.round_no,coalesce((select handoff from support_rounds r where r.thread_id=t.id and r.round_no=t.round_no),'') FROM support_threads t
  JOIN staff s ON s.id=t.assigned LEFT JOIN notification_duty d ON d.staff_id=s.id
  WHERE t.id=$2 AND t.assigned=$3 AND s.enabled AND NOT s.pending_review AND coalesce(d.seat_enabled,true)

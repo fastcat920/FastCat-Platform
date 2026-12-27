@@ -104,7 +104,7 @@ func deskFallback(ctx context.Context, tx pgx.Tx, thread string, seq int64, reas
 	return nil
 }
 
-func deskAnswer(ctx context.Context, tx pgx.Tx, thread string, seq int64, text string, now int64, local bool) error {
+func deskAnswer(ctx context.Context, tx pgx.Tx, thread string, seq, latest int64, text string, now int64, local bool) error {
 	prefix := "answer-"
 	if local {
 		prefix = "business-"
@@ -116,7 +116,7 @@ func deskAnswer(ctx context.Context, tx pgx.Tx, thread string, seq int64, text s
 	err := tx.QueryRow(ctx, `INSERT INTO support_messages(thread_id,round_no,actor,from_staff,sender,body,op_key,fingerprint,created)
  SELECT id,round_no,'desk/ai',true,'AI 助手',$3,$4,'',$5 FROM support_threads t WHERE t.id=$1 AND t.ai_active AND NOT t.closed AND t.assigned IS NULL AND NOT t.human_only
  AND (SELECT max(seq) FROM support_messages WHERE thread_id=t.id AND NOT from_staff)=$2
- ON CONFLICT DO NOTHING RETURNING seq,round_no`, thread, seq, text, prefix+strconv.FormatInt(seq, 10), now).Scan(&reply, &round)
+ ON CONFLICT DO NOTHING RETURNING seq,round_no`, thread, latest, text, prefix+strconv.FormatInt(seq, 10), now).Scan(&reply, &round)
 	if err == pgx.ErrNoRows {
 		return nil
 	}
@@ -169,7 +169,7 @@ func (s *Server) deskHandback(q *request) (any, error) {
 		if tag.RowsAffected() != 1 {
 			return conflict
 		}
-		_, err = tx.Exec(q, "UPDATE support_threads SET ai_active=true,human_only=false WHERE id=$1", t.ID)
+		_, err = tx.Exec(q, "UPDATE support_threads SET ai_active=true,human_only=false,ai_handback_seq=coalesce((SELECT max(seq) FROM support_messages WHERE thread_id=$1),0) WHERE id=$1", t.ID)
 		return err
 	})
 	return api.Result{OK: true}, err

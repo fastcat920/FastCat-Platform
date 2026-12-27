@@ -18,6 +18,7 @@ export function AssistantDraft({ selected, thread, onDraft, current, close }: Pr
   const [failed, manual] = useState(false)
   const [answer, show] = useState<AIAnswer>()
   const [matches, found] = useState<KnowledgeMatch[]>()
+  const [simulate, setSimulate] = useState(true)
   const [question, ask] = useState('')
   const choice = selected || data?.find((a) => a.id === agent) || data?.[0]
   function insert(text: string) {
@@ -46,6 +47,13 @@ export function AssistantDraft({ selected, thread, onDraft, current, close }: Pr
             const result = await api
               .request<AIAnswer>(aiBase + (thread ? 'draft' : 'debug'), {
                 simulation: !thread && f.get('simulation') === 'yes',
+                previous:
+                  !thread && selected && simulate
+                    ? String(f.get('previous') || '')
+                        .trim()
+                        .split('\n')
+                        .filter(Boolean)
+                    : [],
                 agent: choice.id,
                 revision: choice.revision,
                 thread,
@@ -85,12 +93,37 @@ export function AssistantDraft({ selected, thread, onDraft, current, close }: Pr
           {selected && (
             <label>
               调试模式
-              <select name="simulation" defaultValue="yes" onChange={() => show(undefined)}>
+              <select
+                name="simulation"
+                defaultValue="yes"
+                onChange={(e) => {
+                  setSimulate(e.target.value === 'yes')
+                  show(undefined)
+                }}
+              >
                 <option value="yes">模拟自动接待（不发送消息）</option>
                 <option value="no">智能体直接调试</option>
               </select>
               <small>模拟当前智能体的回复及安全检查，不执行人工分配。请使用虚构测试内容。</small>
             </label>
+          )}
+          {selected && simulate && (
+            <>
+              <label>
+                此前的用户问题（选填）
+                <textarea
+                  name="previous"
+                  rows={2}
+                  maxLength={3000}
+                  disabled={busy}
+                  placeholder="每行一轮，仅使用虚构问题"
+                  onChange={() => show(undefined)}
+                />
+              </label>
+              <small>
+                测试问题中每行模拟一条连续消息。模拟会立即处理，不等待计时器，不读取真实会话。
+              </small>
+            </>
           )}
           {choice?.description && <small>{choice.description}</small>}
           <label>
@@ -170,8 +203,26 @@ export function AssistantDraft({ selected, thread, onDraft, current, close }: Pr
               </small>
             </div>
             <div className="aiResult aiPlain">{answer.text}</div>
+            {answer.context?.length ? (
+              <details>
+                <summary>
+                  模拟上下文 · {answer.context.length} 轮 · 本次 {answer.merged} 条消息
+                </summary>
+                <ol>
+                  {answer.context.map((text, i) => (
+                    <li key={i} style={{ whiteSpace: 'pre-wrap' }}>
+                      {text}
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            ) : null}
             <small>
-              {!answer.sources.length ? '未匹配到知识，请先核对事实。' : '请核对引用内容。'}
+              {answer.model.startsWith('面板只读查询')
+                ? '查询由面板直接处理，未调用模型。'
+                : !answer.sources.length
+                  ? '未匹配到知识，请先核对事实。'
+                  : '请核对引用内容。'}
               涉及退款、账号安全或权益变更时交由人工处理。
             </small>
             {onDraft && (

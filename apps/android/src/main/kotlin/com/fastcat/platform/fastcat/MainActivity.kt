@@ -21,7 +21,13 @@ class MainActivity : Activity() {
     private lateinit var busyBar: ProgressBar
     var remote = obj()
     var snapshot = obj()
+    var connectionBase = 0L
     var state = obj()
+        set(value) {
+            if (value.optBoolean("connected") && !field.optBoolean("connected"))
+                connectionBase = android.os.SystemClock.elapsedRealtime()
+            field = value
+        }
     var tab = 0
     var switching = false
     var selected = ""

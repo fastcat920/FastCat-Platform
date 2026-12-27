@@ -133,6 +133,7 @@ function AgentEditor({ data, agent: a, close }: Closing & { data: Catalog; agent
   const [fallback, backup] = useState(a.fallback || '')
   const [scope, scopeTo] = useState(a.scope || 'none')
   const [ids, select] = useState(a.collections || [])
+  const [delay, setDelay] = useState((a.dialogue?.wait_ms ?? 3000) / 1000)
   const choices = models.map((m) => (
     <option key={m.id} value={m.id} disabled={!usable(data, m)}>
       {m.name} · {data.providers.find((p) => p.id === m.provider)?.name}
@@ -158,6 +159,15 @@ function AgentEditor({ data, agent: a, close }: Closing & { data: Catalog; agent
             scope,
             autonomous: f.has('autonomous'),
             business: f.has('business'),
+            dialogue: {
+              turns: Number(f.get('turns')),
+              minutes: Number(f.get('minutes')),
+              wait_ms: Math.round(Number(f.get('wait')) * 1000),
+              max_wait_ms: Math.round(Number(f.get('maxWait')) * 1000),
+              follow: f.has('follow'),
+              compact: f.has('compact'),
+              resume: f.has('resume'),
+            },
             collections: scope === 'selected' ? ids : [],
             detail: field(f, 'detail'),
             enabled: f.has('enabled'),
@@ -279,8 +289,7 @@ function AgentEditor({ data, agent: a, close }: Closing & { data: Catalog; agent
         允许 AI 自主回答
       </label>
       <small>
-        开启后，无知识库或资料未命中时，将通过安全检查的问题、当前轮最近对话（最多 10
-        轮）和角色指令发送至所选模型。关闭时仅引用已批准的资料和公开指南，未命中转人工。
+        开启后，无知识库或资料未命中时，将通过安全检查的问题、当前轮允许使用的近期对话和角色指令发送至所选模型。关闭时仅引用已批准的资料和公开指南，未命中转人工。
       </small>
       <label className="check">
         <input type="checkbox" name="business" defaultChecked={a.business} />
@@ -288,6 +297,73 @@ function AgentEditor({ data, agent: a, close }: Closing & { data: Catalog; agent
       </label>
       <small>
         访客可查在售套餐、客户端版本。登录后还可查本人套餐、流量、设备数量、最近订单状态和可用节点数量。查询结果直接回复，不发给模型。
+      </small>
+      <h3>对话管理</h3>
+      <div className="aiSplit">
+        <label>
+          上下文轮数（0 关闭）
+          <input
+            type="number"
+            required
+            name="turns"
+            min={0}
+            max={30}
+            defaultValue={a.dialogue?.turns ?? 10}
+          />
+        </label>
+        <label>
+          有效时间（分钟）
+          <input
+            type="number"
+            required
+            name="minutes"
+            min={1}
+            max={1440}
+            defaultValue={a.dialogue?.minutes ?? 30}
+          />
+        </label>
+        <label>
+          合并等待（秒，0 关闭）
+          <input
+            type="number"
+            required
+            name="wait"
+            min={0}
+            max={10}
+            step={0.1}
+            defaultValue={delay}
+            onChange={(e) => setDelay(Number(e.target.value))}
+          />
+        </label>
+        <label>
+          最长等待（秒）
+          <input
+            type="number"
+            required
+            name="maxWait"
+            min={delay}
+            max={30}
+            step={0.1}
+            defaultValue={(a.dialogue?.max_wait_ms ?? 10000) / 1000}
+          />
+        </label>
+      </div>
+      <small>连续消息从首条开始计时。最长等待不能小于合并等待。人工接管后自动暂停 AI。</small>
+      <label className="check">
+        <input type="checkbox" name="follow" defaultChecked={a.dialogue?.follow ?? true} />
+        允许业务查询追问
+      </label>
+      <label className="check">
+        <input type="checkbox" name="compact" defaultChecked={a.dialogue?.compact ?? true} />
+        长对话摘要与重复内容压缩
+      </label>
+      <label className="check">
+        <input type="checkbox" name="resume" defaultChecked={a.dialogue?.resume ?? false} />
+        交回 AI 后沿用安全的用户问题
+      </label>
+      <small>
+        开启压缩时，本地提取较早问题的关键句，保留近期原文。不向模型发送人工回复、业务查询结果和附件。上下文最多保留
+        6000 字节。
       </small>
       <h3>回复设置</h3>
       <label>

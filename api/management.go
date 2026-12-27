@@ -92,22 +92,23 @@ type MemberFilter struct {
 	After    string `json:"after"`
 }
 type MemberInfo struct {
-	Number    int64  `json:"member_no"`
-	Admin     bool   `json:"is_admin"`
-	Employee  bool   `json:"is_staff"`
-	Access    string `json:"access,omitempty"`
-	Usage     int64  `json:"usage"`
-	Quota     int64  `json:"quota"`
-	Limit     int    `json:"limit"`
-	PlanName  string `json:"plan_name"`
-	ID        string `json:"id"`
-	Email     string `json:"email"`
-	Plan      string `json:"plan"`
-	Expires   int64  `json:"expires"`
-	Suspended bool   `json:"suspended"`
-	Closed    bool   `json:"closed"`
-	Revision  int64  `json:"revision"`
-	Devices   int    `json:"devices"`
+	PendingReview bool   `json:"pending_review"`
+	Number        int64  `json:"member_no"`
+	Admin         bool   `json:"is_admin"`
+	Employee      bool   `json:"is_staff"`
+	Access        string `json:"access,omitempty"`
+	Usage         int64  `json:"usage"`
+	Quota         int64  `json:"quota"`
+	Limit         int    `json:"limit"`
+	PlanName      string `json:"plan_name"`
+	ID            string `json:"id"`
+	Email         string `json:"email"`
+	Plan          string `json:"plan"`
+	Expires       int64  `json:"expires"`
+	Suspended     bool   `json:"suspended"`
+	Closed        bool   `json:"closed"`
+	Revision      int64  `json:"revision"`
+	Devices       int    `json:"devices"`
 }
 type MemberPage struct {
 	Members []MemberInfo `json:"members"`

@@ -9,3 +9,12 @@ CREATE TABLE IF NOT EXISTS desk_ai_jobs (
 );
 ALTER TABLE desk_ai_jobs ADD COLUMN IF NOT EXISTS ready_at timestamptz NOT NULL DEFAULT '-infinity';
 CREATE INDEX IF NOT EXISTS desk_ai_due ON desk_ai_jobs(lease_until,queued_at);
+
+ALTER TABLE desk_ai_jobs ADD COLUMN IF NOT EXISTS burst_start timestamptz NOT NULL DEFAULT now();
+ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS ai_handback_seq bigint NOT NULL DEFAULT 0;
+
+-- Follow-ups queued while an overdue batch is already running.
+ALTER TABLE desk_ai_jobs ADD COLUMN IF NOT EXISTS pending_seq bigint NOT NULL DEFAULT 0;
+ALTER TABLE desk_ai_jobs ADD COLUMN IF NOT EXISTS pending_at timestamptz;
+ALTER TABLE desk_ai_jobs ADD COLUMN IF NOT EXISTS prior_reply bigint NOT NULL DEFAULT 0;
+ALTER TABLE desk_ai_jobs ADD COLUMN IF NOT EXISTS prior_question bigint NOT NULL DEFAULT 0;

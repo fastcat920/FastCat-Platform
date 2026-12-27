@@ -348,6 +348,12 @@ func (a *app) handle(ev event) (page, error) {
 		return a.noticeAction(op, arg, f)
 	}
 	switch op {
+	case "tools":
+		if !a.status.Logged || a.page != "profile" {
+			return hold, bad
+		}
+		a.toolsOpen = !a.toolsOpen
+		return a.profile(), nil
 	case "language":
 		if a.page != "login" && a.page != "profile" {
 			return hold, bad

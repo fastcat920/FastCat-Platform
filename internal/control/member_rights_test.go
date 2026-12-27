@@ -101,3 +101,27 @@ func TestBatchMailProtectedRecipients(t *testing.T) {
 	must(t, f.svc.DB.QueryRow(ctx, "SELECT count(*) FROM member_messages WHERE account_id=$1", u.ID).Scan(&n))
 	expect(t, n == 2, "queued %d notifications", n)
 }
+
+func TestPendingMemberReview(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	ctx := t.Context()
+	mgr, _ := f.staffAccount(t, "reviewer", "manager")
+	var page api.MemberPage
+	lookup := func() api.MemberInfo {
+		must(t, mgr.Do(ctx, "POST", "/v1/admin/members/search", api.MemberFilter{Query: mail}, &page))
+		return page.Members[0]
+	}
+	u := lookup()
+	path := "/v1/admin/members/" + u.ID + "/rights"
+	grant := func() error {
+		return mgr.Do(ctx, "POST", path, map[string]any{"revision": u.Revision, "is_staff": true}, nil)
+	}
+	must(t, grant())
+	noticeExec(t, f, "UPDATE staff SET pending_review=true WHERE account_id=$1", u.ID)
+	u = lookup()
+	expect(t, u.PendingReview, "review flag absent")
+	must(t, grant())
+	expect(t, grant() != nil, "accepted stale review")
+	u = lookup()
+	expect(t, !u.PendingReview && u.Employee && !u.Admin, "review changed rights")
+}

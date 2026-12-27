@@ -27,6 +27,7 @@ export interface AIModel {
   max_tokens: number
 }
 export interface AIAgent {
+  dialogue: DialogueSettings
   business: boolean
   autonomous: boolean
   id: string
@@ -44,6 +45,15 @@ export interface AIAgent {
   datetime: boolean
   enabled: boolean
 }
+export interface DialogueSettings {
+  turns: number
+  minutes: number
+  wait_ms: number
+  max_wait_ms: number
+  follow: boolean
+  compact: boolean
+  resume: boolean
+}
 export interface AIUsage {
   reason: string
   cost: number
@@ -57,6 +67,8 @@ export interface AIUsage {
   at: number
 }
 export interface AIAnswer {
+  context?: string[]
+  merged?: number
   text: string
   model: string
   fallback: boolean
@@ -972,6 +984,7 @@ export interface ReleasePreview {
   digest: string
 }
 export interface MemberInfo {
+  pending_review: boolean
   member_no: number
   is_admin: boolean
   is_staff: boolean

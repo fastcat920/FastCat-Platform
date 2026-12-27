@@ -40,10 +40,13 @@ func (s *Server) memberRights(q *request) (any, error) {
 			return conflict
 		}
 		var sid, oldRole string
-		var enabled, oldEmployee bool
-		e := tx.QueryRow(q, "SELECT id,role,enabled,employee FROM staff WHERE account_id=$1 FOR UPDATE", uid).Scan(&sid, &oldRole, &enabled, &oldEmployee)
+		var enabled, oldEmployee, pending bool
+		e := tx.QueryRow(q, "SELECT id,role,enabled,employee,pending_review FROM staff WHERE account_id=$1 FOR UPDATE", uid).Scan(&sid, &oldRole, &enabled, &oldEmployee, &pending)
 		if e != nil && e != pgx.ErrNoRows {
 			return e
+		}
+		if pending && (v.Admin || v.Employee) && (sid == q.staff.ID || q.staff.PendingReview) {
+			return forbidden
 		}
 		if sid == q.staff.ID && !v.Admin {
 			return forbidden
@@ -68,6 +71,9 @@ func (s *Server) memberRights(q *request) (any, error) {
 			}
 			sid = id()
 			_, e = tx.Exec(q, "INSERT INTO staff(id,email,name,secret,account_id,role,employee) VALUES($1,$2,$3,$4,$5,$6,$7)", sid, addr, "成员 "+uid[:min(8, len(uid))], secret, uid, role, v.Employee)
+		} else if pending && active && enabled && (oldRole == "manager") == v.Admin && oldEmployee == v.Employee {
+			// Confirm an existing assignment without rewriting roles or seat capabilities.
+			_, e = tx.Exec(q, "UPDATE staff SET pending_review=false,revision=revision+1 WHERE id=$1", sid)
 		} else {
 			_, e = tx.Exec(q, "UPDATE staff SET role=$2,employee=$3,enabled=$4,extra_roles='{}',pending_review=false,revision=revision+1 WHERE id=$1", sid, role, v.Employee, active)
 		}
@@ -94,7 +100,7 @@ func (s *Server) memberRights(q *request) (any, error) {
 			return e
 		}
 		reason := "is_admin=" + strconv.FormatBool(v.Admin) + ", is_staff=" + strconv.FormatBool(v.Employee)
-		return auditChanges(q, tx, uid, reason, switchChange("管理员", enabled && oldRole == "manager", v.Admin), switchChange("员工", enabled && oldEmployee, v.Employee))
+		return auditChanges(q, tx, uid, reason, switchChange("待复核", pending, false), switchChange("管理员", enabled && oldRole == "manager", v.Admin), switchChange("员工", enabled && oldEmployee, v.Employee))
 	})
 	return api.Result{OK: true}, err
 }

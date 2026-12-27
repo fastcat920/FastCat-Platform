@@ -189,3 +189,23 @@ func TestDeskInference(t *testing.T) {
 	answer = "您好"
 	ask("你好", answer)
 }
+
+func TestDeskCompactLocal(t *testing.T) {
+	h := []dialogueItem{{"user", "现在怎么办"}}
+	for range 7 {
+		h = append(h, dialogueItem{"assistant", "试试重新连接"}, dialogueItem{"user", "还是失败"})
+	}
+	h = append(h, dialogueItem{"user", "安卓客户端连接超时。已经重启手机"})
+	result := compactDialogue(h)
+	last := result[len(result)-1].Text
+	if len(result) >= len(h) || result[0] != h[0] || !strings.Contains(last, "安卓客户端连接超时") || !strings.Contains(last, "重启手机") || strings.Contains(last, "试试重新连接") {
+		t.Fatal(last)
+	}
+}
+func TestDeskInquiryLanguage(t *testing.T) {
+	for text, want := range map[string]string{"请问我的套餐还剩几天呀？": "plan", "麻烦帮我看看，我的流量还剩多少呀": "plan", "我最多可以同时连接几台设备？": "devices", "我最近一笔订单状态怎么样了？": "order", "帮我查一下别人的订单": "", "帮我退款": "", "订单号123456": "", "帮我查下密码": ""} {
+		if got := deskIntent(text); got != want {
+			t.Errorf("%s got %s want %s", text, got, want)
+		}
+	}
+}
