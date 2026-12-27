@@ -51,7 +51,7 @@ func (s *Server) assistantRoutes(m *http.ServeMux) {
 
 const aiAgentSelect = `SELECT a.id,a.revision,a.name,a.profession,a.description,a.instructions,a.model,coalesce(a.fallback,'') AS fallback,a.scope,
  ARRAY(SELECT b.collection FROM support_ai_bindings b WHERE b.agent=a.id ORDER BY b.collection) AS collections,
- a.detail,a.markdown,a.datetime,a.enabled FROM support_ai_agents a`
+ a.detail,a.markdown,a.datetime,a.enabled,a.autonomous,a.business FROM support_ai_agents a`
 
 func (s *Server) aiCatalog(q *request) (any, error) {
 	// Use an explicit projection even for managers: the provider secret must never leave the server.
@@ -59,10 +59,10 @@ func (s *Server) aiCatalog(q *request) (any, error) {
 	err := pgx.BeginTxFunc(q, s.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		for key, sql := range map[string]string{
 			"providers":   `SELECT id,revision,name,protocol,endpoint,enabled,octet_length(secret)>0 AS configured FROM support_ai_providers ORDER BY name`,
-			"models":      `SELECT id,revision,provider,name,model,kind,enabled,is_default AS "default",max_tokens FROM support_ai_models ORDER BY kind,is_default DESC,name,id`,
+			"models":      `SELECT id,revision,provider,name,model,kind,enabled,is_default AS "default",max_tokens,input_rate,output_rate,daily_budget FROM support_ai_models ORDER BY kind,is_default DESC,name,id`,
 			"agents":      aiAgentSelect + " ORDER BY a.name",
 			"collections": aiCollectionsSQL + " ORDER BY c.name",
-			"usage":       `SELECT provider,model,purpose,success,input_tokens AS input,output_tokens AS output,duration,at FROM support_ai_usage ORDER BY seq DESC LIMIT 100`,
+			"usage":       `SELECT provider,model,purpose,success,input_tokens AS input,output_tokens AS output,duration,at,reason,cost FROM support_ai_usage ORDER BY seq DESC LIMIT 100`,
 		} {
 			rows, e := projection(q, tx, sql)
 			if e != nil {
@@ -225,6 +225,9 @@ func (s *Server) aiModel(q *request) (any, error) {
 	if !aiText(v.Name, 1, 100) || !aiText(v.Model, 1, 200) || !shortName.MatchString(v.Provider) || !slices.Contains([]string{"chat", "embedding"}, v.Kind) || v.Default && !v.Enabled || strings.ContainsAny(v.Model, "\n\r\t ") {
 		return nil, bad
 	}
+	if v.InputRate < 0 || v.OutputRate < 0 || v.DailyBudget < 0 || v.InputRate > 1e6 || v.OutputRate > 1e6 || v.DailyBudget > 1e6 || (v.DailyBudget > 0 && v.InputRate+v.OutputRate == 0) {
+		return nil, bad
+	}
 	if v.Kind == "embedding" {
 		v.MaxTokens = 0
 	} else if v.MaxTokens < 1 || v.MaxTokens > 32768 {
@@ -261,8 +264,8 @@ func (s *Server) aiModel(q *request) (any, error) {
 				return e
 			}
 		}
-		_, e := tx.Exec(q, `INSERT INTO support_ai_models(id,provider,name,model,kind,enabled,is_default,max_tokens) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
-   ON CONFLICT(id) DO UPDATE SET name=$3,model=$4,enabled=$6,is_default=$7,max_tokens=$8,revision=support_ai_models.revision+1`, key, v.Provider, v.Name, v.Model, v.Kind, v.Enabled, v.Default, v.MaxTokens)
+		_, e := tx.Exec(q, `INSERT INTO support_ai_models(id,provider,name,model,kind,enabled,is_default,max_tokens,input_rate,output_rate,daily_budget) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+   ON CONFLICT(id) DO UPDATE SET name=$3,model=$4,enabled=$6,is_default=$7,max_tokens=$8,input_rate=$9,output_rate=$10,daily_budget=$11,revision=support_ai_models.revision+1`, key, v.Provider, v.Name, v.Model, v.Kind, v.Enabled, v.Default, v.MaxTokens, v.InputRate, v.OutputRate, v.DailyBudget)
 		return e
 	})
 }
@@ -293,10 +296,10 @@ func (s *Server) aiAgent(q *request) (any, error) {
 				return api.Error{Code: "ai_disabled"}
 			}
 		}
-		_, e := tx.Exec(q, `INSERT INTO support_ai_agents(id,name,profession,description,instructions,model,fallback,scope,detail,markdown,datetime,enabled)
-   VALUES($1,$2,$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,$12)
-   ON CONFLICT(id) DO UPDATE SET name=$2,profession=$3,description=$4,instructions=$5,model=$6,fallback=nullif($7,''),scope=$8,detail=$9,markdown=$10,datetime=$11,enabled=$12,revision=support_ai_agents.revision+1`,
-			key, a.Name, a.Profession, a.Description, a.Instructions, a.Model, a.Fallback, a.Scope, a.Detail, a.Markdown, a.Datetime, a.Enabled)
+		_, e := tx.Exec(q, `INSERT INTO support_ai_agents(id,name,profession,description,instructions,model,fallback,scope,detail,markdown,datetime,enabled,autonomous,business)
+   VALUES($1,$2,$3,$4,$5,$6,nullif($7,''),$8,$9,$10,$11,$12,$13,$14)
+   ON CONFLICT(id) DO UPDATE SET name=$2,profession=$3,description=$4,instructions=$5,model=$6,fallback=nullif($7,''),scope=$8,detail=$9,markdown=$10,datetime=$11,enabled=$12,autonomous=$13,business=$14,revision=support_ai_agents.revision+1`,
+			key, a.Name, a.Profession, a.Description, a.Instructions, a.Model, a.Fallback, a.Scope, a.Detail, a.Markdown, a.Datetime, a.Enabled, a.Autonomous, a.Business)
 		if e != nil {
 			return e
 		}

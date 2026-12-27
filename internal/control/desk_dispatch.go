@@ -111,7 +111,9 @@ func dispatchDeskThread(ctx context.Context, tx pgx.Tx, thread, owner, reason st
  SELECT FROM notification_waiting older JOIN support_threads t ON t.id=older.thread_id
  WHERE t.assigned IS NULL AND (older.waiting_since,older.first_seq)<(w.waiting_since,w.first_seq)
  AND `+liveDeskThread+` AND (t.last_seat<>d.staff_id OR t.moved_at<=$1::bigint-60)))
- ORDER BY c.n,d.last_assigned,d.staff_id LIMIT 1 FOR UPDATE OF d SKIP LOCKED`, now, thread, owner).Scan(&seat)
+ ORDER BY CASE WHEN $3='' AND d.staff_id=(SELECT r.seat FROM support_rounds r
+ WHERE r.thread_id=t.id AND r.round_no<t.round_no AND r.seat<>'' ORDER BY r.round_no DESC LIMIT 1) THEN 0 ELSE 1 END,
+ c.n,d.last_assigned,d.staff_id LIMIT 1 FOR UPDATE OF d SKIP LOCKED`, now, thread, owner).Scan(&seat)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

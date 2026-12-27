@@ -78,7 +78,7 @@ func (p deskPolicy) valid() bool {
 	return p.Revision >= 0 && validDeskMode(p.Mode) && p.Start >= 0 && p.Start < 1440 && p.End >= 0 && p.End < 1440 && p.Start != p.End &&
 		p.OfflineSeconds >= 5 && p.OfflineSeconds <= 3600 && p.FirstResponseSeconds >= 10 && p.OfflineSeconds <= p.FirstResponseSeconds &&
 		p.FirstResponseSeconds < p.EscalationSeconds && p.EscalationSeconds >= 30 && p.EscalationSeconds <= 86400 &&
-		p.AITimeoutSeconds >= 5 && p.AITimeoutSeconds <= 60 && p.MaxRounds >= 1 && p.MaxRounds <= 10 &&
+		p.AITimeoutSeconds >= 5 && p.AITimeoutSeconds <= 60 && p.MaxRounds >= 1 && p.MaxRounds <= 100 &&
 		(p.AgentID == "" || shortName.MatchString(p.AgentID)) && aiText(p.Welcome, 0, 500) && aiText(p.Queue, 0, 500)
 }
 

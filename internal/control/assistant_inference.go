@@ -41,23 +41,33 @@ func (s *Server) aiSource(q *request) (any, error) {
 
 type aiConnection struct {
 	supportai.Connection
-	id, kind, modelID          string
-	revision, providerRevision int64
+	inputRate, outputRate, budget float64
+	id, kind, modelID             string
+	revision, providerRevision    int64
 }
 
 func (s *Server) aiConnect(q context.Context, model, provider string) (aiConnection, error) {
 	c := aiConnection{modelID: model}
 	var sealed []byte
 	e := s.DB.QueryRow(q, `SELECT p.id,p.name,p.protocol,p.endpoint,p.secret,p.revision,
- coalesce(m.kind,''),coalesce(m.model,''),coalesce(m.max_tokens,0),coalesce(m.revision,0)
+ coalesce(m.kind,''),coalesce(m.model,''),coalesce(m.max_tokens,0),coalesce(m.revision,0),coalesce(m.input_rate,0),coalesce(m.output_rate,0),coalesce(m.daily_budget,0)
  FROM support_ai_providers p LEFT JOIN support_ai_models m ON m.provider=p.id AND m.id=$1 AND m.enabled
  WHERE p.enabled AND (($1<>'' AND m.id=$1) OR ($1='' AND p.id=$2))`, model, provider).Scan(
-		&c.id, &c.Provider, &c.Protocol, &c.Endpoint, &sealed, &c.providerRevision, &c.kind, &c.Model, &c.MaxTokens, &c.revision)
+		&c.id, &c.Provider, &c.Protocol, &c.Endpoint, &sealed, &c.providerRevision, &c.kind, &c.Model, &c.MaxTokens, &c.revision, &c.inputRate, &c.outputRate, &c.budget)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return c, aiDisabled
 	}
 	if e != nil {
 		return c, e
+	}
+	if c.budget > 0 {
+		var spent float64
+		if err := s.DB.QueryRow(q, `SELECT coalesce(sum(cost),0) FROM support_ai_usage WHERE model_id=$1 AND at>=$2`, model, (time.Now().Unix()+28800)/86400*86400-28800).Scan(&spent); err != nil {
+			return c, err
+		}
+		if spent >= c.budget {
+			return c, api.Error{Code: "ai_budget"}
+		}
 	}
 	key, e := s.aiCipher().Open(nil, nil, sealed, aiBinding(c.id, c.Protocol, c.Endpoint))
 	if e != nil {
@@ -75,7 +85,21 @@ func (s *Server) aiLog(q *request, c aiConnection, purpose string, started time.
 }
 
 func (s *Server) recordAIUsage(ctx context.Context, c aiConnection, purpose string, started time.Time, used supportai.Usage, err error) {
-	_, _ = s.DB.Exec(ctx, `INSERT INTO support_ai_usage(provider,model,purpose,success,input_tokens,output_tokens,duration,at,provider_id,model_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, c.Provider, c.Model, purpose, err == nil, used.Input, used.Output, time.Since(started).Milliseconds(), started.Unix(), c.id, c.modelID)
+	reason := ""
+	var failure supportai.Failure
+	switch {
+	case err == nil:
+	case errors.As(err, &failure):
+		reason = string(failure)
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "timeout"
+	case errors.Is(err, errUnverified):
+		reason = "unsafe_answer"
+	default:
+		reason = "invalid"
+	}
+	cost := (float64(used.Input)*c.inputRate + float64(used.Output)*c.outputRate) / 1e6
+	_, _ = s.DB.Exec(ctx, `INSERT INTO support_ai_usage(provider,model,purpose,success,input_tokens,output_tokens,duration,at,provider_id,model_id,reason,cost) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, c.Provider, c.Model, purpose, err == nil, used.Input, used.Output, time.Since(started).Milliseconds(), started.Unix(), c.id, c.modelID, reason, cost)
 }
 
 func (s *Server) aiDiscover(q *request) (any, error) {
@@ -135,6 +159,7 @@ func (s *Server) aiTest(q *request) (any, error) {
 func (s *Server) aiGenerate(q *request) (any, error) {
 	var in struct {
 		Agent, Question, Thread string
+		Simulation              bool
 		Revision                int64
 	}
 	draft := q.r.Pattern == "POST /v1/admin/support/ai/draft"
@@ -156,11 +181,41 @@ func (s *Server) aiGenerate(q *request) (any, error) {
 				}
 			}
 			return tx.QueryRow(q, aiAgentSelect+" WHERE a.id=$1 AND a.revision=$2 AND a.enabled", in.Agent, in.Revision).Scan(
-				&a.ID, &a.Revision, &a.Name, &a.Profession, &a.Description, &a.Instructions, &a.Model, &a.Fallback, &a.Scope, &a.Collections, &a.Detail, &a.Markdown, &a.Datetime, &a.Enabled)
+				&a.ID, &a.Revision, &a.Name, &a.Profession, &a.Description, &a.Instructions, &a.Model, &a.Fallback, &a.Scope, &a.Collections, &a.Detail, &a.Markdown, &a.Datetime, &a.Enabled, &a.Autonomous, &a.Business)
 		})
 	}
 	if err := check(); err != nil {
 		return nil, err
+	}
+	if in.Simulation && !draft && deskIntent(in.Question) != "" {
+		if !a.Business {
+			return nil, api.Error{Code: "ai_business_disabled"}
+		}
+		text, err := s.businessReply(q, "", deskIntent(in.Question))
+		return api.AIAnswer{Text: text, Model: "面板只读查询 · 访客模拟", Sources: []api.KnowledgeMatch{}}, err
+	}
+	if in.Simulation {
+		if draft {
+			return nil, bad
+		}
+		if deskRisk(in.Question) != "" {
+			return nil, api.Error{Code: "ai_sensitive"}
+		}
+		policy, e := readDeskPolicy(q, s.DB)
+		if e != nil {
+			return nil, e
+		}
+		ctx, cancel := context.WithTimeout(q, time.Duration(policy.AITimeoutSeconds)*time.Second)
+		defer cancel()
+		result := api.AIAnswer{Sources: []api.KnowledgeMatch{}}
+		result.Text, e = s.deskAnswer(ctx, a.ID, in.Question, &result, nil)
+		if e != nil {
+			return nil, api.Error{Code: "ai_" + deskFailure(e)}
+		}
+		if e = check(); e != nil {
+			return nil, e
+		}
+		return result, nil
 	}
 	selected := a.Collections
 	switch a.Scope {

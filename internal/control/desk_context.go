@@ -14,6 +14,7 @@ func (s *Server) deskContextRoutes(m *http.ServeMux) {
 }
 
 type deskCustomer struct {
+	Handoff string       `json:"handoff,omitempty"`
 	Member  bool         `json:"member"`
 	Channel string       `json:"channel"`
 	Round   int64        `json:"round"`
@@ -45,10 +46,10 @@ type deskOrder struct {
 // cannot select an account by ID, email, or an old visitor's identity.
 func deskOwner(q *request, tx pgx.Tx, thread string) (deskCustomer, error) {
 	var c deskCustomer
-	err := tx.QueryRow(q, `SELECT t.account_id IS NOT NULL,t.channel,t.round_no FROM support_threads t
+	err := tx.QueryRow(q, `SELECT t.account_id IS NOT NULL,t.channel,t.round_no,coalesce((select handoff from support_rounds r where r.thread_id=t.id and r.round_no=t.round_no),'') FROM support_threads t
  JOIN staff s ON s.id=t.assigned LEFT JOIN notification_duty d ON d.staff_id=s.id
  WHERE t.id=$2 AND t.assigned=$3 AND s.enabled AND NOT s.pending_review AND coalesce(d.seat_enabled,true)
- AND `+liveDeskThread+` FOR SHARE OF t`, time.Now().Unix(), thread, q.staff.ID).Scan(&c.Member, &c.Channel, &c.Round)
+ AND `+liveDeskThread+` FOR SHARE OF t`, time.Now().Unix(), thread, q.staff.ID).Scan(&c.Member, &c.Channel, &c.Round, &c.Handoff)
 	if err == pgx.ErrNoRows {
 		return c, forbidden
 	}

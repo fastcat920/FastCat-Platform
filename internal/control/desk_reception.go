@@ -42,7 +42,7 @@ func routeDeskAI(ctx context.Context, tx pgx.Tx, thread string, seq int64, text 
 		_, err = tx.Exec(ctx, "UPDATE support_threads SET human_only=true WHERE id=$1", thread)
 		return false, err
 	}
-	reason := deskRisk(text)
+	reason := deskInputRisk(text)
 	switch {
 	case file:
 		reason = "attachment"
@@ -104,15 +104,19 @@ func deskFallback(ctx context.Context, tx pgx.Tx, thread string, seq int64, reas
 	return nil
 }
 
-func deskAnswer(ctx context.Context, tx pgx.Tx, thread string, seq int64, text string, now int64) error {
-	if strings.TrimSpace(text) == "" || len(text) > 6000 || deskRisk(text) != "" {
+func deskAnswer(ctx context.Context, tx pgx.Tx, thread string, seq int64, text string, now int64, local bool) error {
+	prefix := "answer-"
+	if local {
+		prefix = "business-"
+	}
+	if strings.TrimSpace(text) == "" || len(text) > 6000 || (!local && deskRisk(text) != "") {
 		return deskFallback(ctx, tx, thread, seq, "risk", now)
 	}
 	var reply, round int64
 	err := tx.QueryRow(ctx, `INSERT INTO support_messages(thread_id,round_no,actor,from_staff,sender,body,op_key,fingerprint,created)
  SELECT id,round_no,'desk/ai',true,'AI 助手',$3,$4,'',$5 FROM support_threads t WHERE t.id=$1 AND t.ai_active AND NOT t.closed AND t.assigned IS NULL AND NOT t.human_only
  AND (SELECT max(seq) FROM support_messages WHERE thread_id=t.id AND NOT from_staff)=$2
- ON CONFLICT DO NOTHING RETURNING seq,round_no`, thread, seq, text, "answer-"+strconv.FormatInt(seq, 10), now).Scan(&reply, &round)
+ ON CONFLICT DO NOTHING RETURNING seq,round_no`, thread, seq, text, prefix+strconv.FormatInt(seq, 10), now).Scan(&reply, &round)
 	if err == pgx.ErrNoRows {
 		return nil
 	}

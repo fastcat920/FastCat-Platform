@@ -495,7 +495,9 @@ function DocumentForm({
   const [imported, recordImport] = useState(false)
   const prior = d?.body || ''
   const changed = !!d && (prior !== body || d.source !== source)
-  const [method, pick] = useState<'text' | 'file' | 'web' | 'github'>('text')
+  const [method, pick] = useState<'text' | 'file' | 'web' | 'github'>(
+    d?.source?.startsWith('https://github.com/') ? 'github' : 'text',
+  )
   const [error, fail] = useState('')
   return (
     <FormPanel
@@ -578,6 +580,12 @@ function DocumentForm({
             <textarea rows={4} disabled={busy} value={paths} onChange={(e) => files(e.target.value)} />
           </label>
           <small>
+            {d?.source?.includes('/tree/') && (
+              <>
+                已记录版本 {d.source.split('/tree/')[1]?.slice(0, 10)}
+                。留空分支将重新读取默认分支，保存前请核对差异。
+              </>
+            )}
             每行一个文件，最多 12 个。支持 Markdown、纯文本和常用源代码。请审核内容后再启用检索。
           </small>
           <button

@@ -13,6 +13,9 @@ export interface AIProvider {
   configured: boolean
 }
 export interface AIModel {
+  input_rate: number
+  output_rate: number
+  daily_budget: number
   id: string
   revision: number
   provider: string
@@ -24,6 +27,8 @@ export interface AIModel {
   max_tokens: number
 }
 export interface AIAgent {
+  business: boolean
+  autonomous: boolean
   id: string
   revision: number
   name: string
@@ -40,6 +45,8 @@ export interface AIAgent {
   enabled: boolean
 }
 export interface AIUsage {
+  reason: string
+  cost: number
   provider: string
   model: string
   purpose: string

@@ -251,6 +251,19 @@ const purposes: Record<string, string> = {
   index: '知识索引',
   retrieve: '知识检索',
 }
+const causes: Record<string, string> = {
+  auth: '鉴权失败',
+  billing: '计费受限',
+  not_found: '接口或模型不存在',
+  network: '连接失败',
+  timeout: '超时',
+  rate_limit: '请求限流',
+  truncated: '输出达到上限',
+  empty: '空回复',
+  upstream: '服务端异常',
+  invalid: '响应异常',
+  unsafe_answer: '校验未通过',
+}
 function Usage() {
   const h = useHistorySearch<AIUsage & { seq: number }>('/v1/admin/support/ai/usage', {
     model: ['模型标识', 'text'],
@@ -288,10 +301,11 @@ function Usage() {
                 '结果',
                 (x) => (
                   <span className={'pill ' + (x.success ? 'green' : 'red')}>
-                    {x.success ? '成功' : '失败'}
+                    {x.success ? '成功' : causes[x.reason] || '失败'}
                   </span>
                 ),
               ],
+              ['估算费用', (x) => (x.cost > 0 ? '¥' + x.cost.toFixed(6) : '—')],
               ['输入', (x) => x.input],
               ['输出', (x) => x.output],
               ['耗时', (x) => x.duration + ' ms'],
@@ -613,6 +627,9 @@ function ModelForm({
             name: name.trim() || code,
             enabled,
             confirm_impact: field(f, 'confirm_impact'),
+            input_rate: Number(field(f, 'input_rate')),
+            output_rate: Number(field(f, 'output_rate')),
+            daily_budget: Number(field(f, 'daily_budget')),
             max_tokens: kind === 'chat' ? Number(field(f, 'max_tokens')) : 0,
             default: f.has('default'),
           },
@@ -719,6 +736,45 @@ function ModelForm({
           placeholder="默认使用模型标识"
         />
       </label>
+      <div className="aiSplit">
+        <label>
+          输入单价（元 / 百万 Token）
+          <input
+            type="number"
+            min="0"
+            max="1000000"
+            step="any"
+            name="input_rate"
+            defaultValue={m?.input_rate ?? 0}
+          />
+        </label>
+        <label>
+          输出单价（元 / 百万 Token）
+          <input
+            type="number"
+            min="0"
+            max="1000000"
+            step="any"
+            name="output_rate"
+            defaultValue={m?.output_rate ?? 0}
+          />
+        </label>
+        <label>
+          每日预算（元）
+          <input
+            type="number"
+            min="0"
+            max="1000000"
+            step="any"
+            name="daily_budget"
+            defaultValue={m?.daily_budget ?? 0}
+          />
+        </label>
+      </div>
+      <small>
+        预算为 0
+        时不限。按北京时间和服务返回的用量估算，达到预算后暂停新调用。并发请求和用量缺失可能导致实际费用超出预算。
+      </small>
       {kind === 'chat' && (
         <label>
           最大输出 Token

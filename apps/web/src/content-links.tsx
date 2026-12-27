@@ -1,4 +1,6 @@
 import { useState, useEffect } from 'react'
+import type { ContextData } from './desk-context'
+import { bytes } from './ui'
 import type { Article } from './contracts'
 import { Empty, Modal, useApp, useLoad, useQuery, useTask, Line } from './ui'
 import type { Condition } from './field-filter'
@@ -38,10 +40,14 @@ export function LinkCheck({ body }: { body: string }) {
 }
 
 export function Snippets({
+  thread,
+  round,
   insert,
   close,
   guides = false,
 }: {
+  thread?: string
+  round?: number
   insert: (text: string, source?: Article) => void
   close: () => void
   guides?: boolean
@@ -81,7 +87,29 @@ export function Snippets({
           return
         }
       }
-      insert(x.body, x.kind === 'reply' ? x : undefined)
+      const pattern = /\{(套餐名称|到期时间|剩余流量|设备数量|设备上限)\}/g
+      if (thread && x.kind === 'reply' && x.body.match(pattern)) {
+        const info = await api.request<ContextData>('/v1/admin/support/' + thread + '/context', {})
+        const p = info.profile
+        if (!p || info.round !== round) {
+          notify('当前会话没有可用的会员资料，请手动核对。', true)
+          return
+        }
+        const fields: Record<string, string> = {
+          套餐名称: p.plan,
+          到期时间: p.expires > 0 ? new Date(p.expires * 1000).toLocaleString() : '尚未开通',
+          剩余流量: bytes(p.remaining),
+          设备数量: String(p.devices),
+          设备上限: p.limit ? String(p.limit) : '不限',
+        }
+        const text = x.body.replace(pattern, (_, key: string) => fields[key])
+        if (text.length > 2000 || new TextEncoder().encode(text).length > 6000) {
+          notify('填入后超出消息长度，请精简回复。', true)
+          return
+        }
+        insert(text)
+        notify('已按当前会员资料填入，请核对后发送')
+      } else insert(x.body, x.kind === 'reply' ? x : undefined)
       close()
     })
   }

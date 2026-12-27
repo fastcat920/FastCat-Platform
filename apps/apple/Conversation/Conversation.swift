@@ -158,6 +158,15 @@ struct Conversation: View {
         ? tr("已排队，等待人工客服接待") : tr("请描述遇到的问题")
     }
     @ViewBuilder private var memberTools: some View {
+      if pending.text.isEmpty && !busy && ["ai", "new"].contains(chat["state"].string) {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack {
+            ForEach([tr("当前套餐"), tr("剩余流量"), tr("订单记录")], id: \.self) { query in
+              Button(query) { field.wrappedValue = query }
+            }
+          }
+        }
+      }
       HStack {
         Label(memberStatus, systemImage: chat["state"].string == "ai" ? "sparkles" : "headphones")
           .foregroundStyle(.secondary)

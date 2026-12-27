@@ -6,7 +6,7 @@ import (
 )
 
 func (s *Server) aiUsageHistory(q *request) (any, error) {
-	return s.searchHistory(q, `SELECT seq,provider,model,purpose,success,input_tokens AS input,output_tokens AS output,duration,at,provider_id,model_id FROM support_ai_usage`, "seq DESC", map[string]filterColumn{
+	return s.searchHistory(q, `SELECT seq,provider,model,purpose,success,input_tokens AS input,output_tokens AS output,duration,at,reason,cost,provider_id,model_id FROM support_ai_usage`, "seq DESC", map[string]filterColumn{
 		"provider": {"provider", "text"}, "model": {"model", "text"}, "purpose": {"purpose", "choice"}, "success": {"success", "bool"}, "at": {"at", "date"},
 		"input": {"input", "number"}, "output": {"output", "number"}, "duration": {"duration", "number"}, "model_id": {"model_id", "text"}, "provider_id": {"provider_id", "text"},
 	})

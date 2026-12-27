@@ -7,5 +7,5 @@ CREATE TABLE IF NOT EXISTS desk_policy (
 INSERT INTO desk_policy(config) VALUES ('{
  "mode":"manual","channels":{},"start":540,"end":1080,
  "autoAssign":true,"offlineSeconds":30,"firstResponseSeconds":180,"escalationSeconds":600,
- "welcome":"","queue":"","agentId":"","aiTimeoutSeconds":15,"maxRounds":2
+ "welcome":"","queue":"","agentId":"","aiTimeoutSeconds":20,"maxRounds":20
 }') ON CONFLICT DO NOTHING;

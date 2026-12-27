@@ -45,6 +45,7 @@ export function AssistantDraft({ selected, thread, onDraft, current, close }: Pr
             const start = performance.now()
             const result = await api
               .request<AIAnswer>(aiBase + (thread ? 'draft' : 'debug'), {
+                simulation: !thread && f.get('simulation') === 'yes',
                 agent: choice.id,
                 revision: choice.revision,
                 thread,
@@ -81,6 +82,16 @@ export function AssistantDraft({ selected, thread, onDraft, current, close }: Pr
           ) : data ? (
             <p className="caption">暂无已启用的智能体，可先检索共享知识。</p>
           ) : null}
+          {selected && (
+            <label>
+              调试模式
+              <select name="simulation" defaultValue="yes" onChange={() => show(undefined)}>
+                <option value="yes">模拟自动接待（不发送消息）</option>
+                <option value="no">智能体直接调试</option>
+              </select>
+              <small>模拟当前智能体的回复及安全检查，不执行人工分配。请使用虚构测试内容。</small>
+            </label>
+          )}
           {choice?.description && <small>{choice.description}</small>}
           <label>
             {thread ? '问题摘要' : '测试问题'}

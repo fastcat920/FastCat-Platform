@@ -13,7 +13,24 @@ const states = {
   closed: '已注销',
 }
 const sources: Record<string, string> = { client: '客户端', guest: '官网访客', member: '会员中心' }
-interface ContextData {
+const reasons: Record<string, string> = {
+  business_disabled: '未授权业务查询',
+  business_error: '业务查询暂不可用',
+  requested: '用户要求人工',
+  timeout: 'AI 回复超时',
+  knowledge_miss: '未找到可用资料',
+  unsafe_answer: '回复未通过校验',
+  model: '模型调用失败',
+  attachment: '消息含附件',
+  limit: '达到 AI 回复轮数上限',
+  policy: '接待策略变化',
+  unavailable: '模型或智能体不可用',
+  takeover: '人工接管',
+  security: '账号安全问题',
+  private: '涉及隐私',
+}
+export interface ContextData {
+  handoff?: string
   member: boolean
   channel: string
   round: number
@@ -162,6 +179,16 @@ function References(props: DraftProps) {
     </>
   )
 }
+function TransferSummary({ base }: { base: string }) {
+  const { data, message } = useQuery<{ text: string }>(base + 'summary', {})
+  if (message || !data?.text) return message || null
+  return (
+    <details open>
+      <summary>接待摘要 · 最近消息</summary>
+      <p style={{ whiteSpace: 'pre-wrap' }}>{data.text}</p>
+    </details>
+  )
+}
 function Profile({ data }: { data: ContextData }) {
   const p = data.profile
   return (
@@ -169,6 +196,7 @@ function Profile({ data }: { data: ContextData }) {
       <div>
         <strong>{sources[data.channel] || '客户'}</strong> · 第 {data.round} 次咨询
       </div>
+      {data.handoff && <small>转人工原因 · {reasons[data.handoff] || '需要人工核实'}</small>}
       {!data.member ? (
         <small>访客尚未登录，无法核验会员身份。</small>
       ) : !p ? (
@@ -246,7 +274,13 @@ export function DeskContext({
       ) : current === '知识' ? (
         <References draft={draft} onDraft={onDraft} />
       ) : (
-        message || (data && <Profile data={data} />)
+        message ||
+        (data && (
+          <>
+            <Profile data={data} />
+            {data.handoff && <TransferSummary base={base} />}
+          </>
+        ))
       )}
     </section>
   )

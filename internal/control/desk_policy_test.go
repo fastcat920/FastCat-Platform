@@ -23,7 +23,7 @@ func TestDeskPolicySettings(t *testing.T) {
 	for field, want := range (M{
 		"revision": float64(0), "mode": "manual", "start": float64(540), "end": float64(1080), "autoAssign": true,
 		"offlineSeconds": float64(30), "firstResponseSeconds": float64(180), "escalationSeconds": float64(600),
-		"welcome": "", "queue": "", "agentId": "", "aiTimeoutSeconds": float64(15), "maxRounds": float64(2),
+		"welcome": "", "queue": "", "agentId": "", "aiTimeoutSeconds": float64(20), "maxRounds": float64(20),
 	}) {
 		expect(t, policy[field] == want, "default %s = %v", field, policy[field])
 	}
@@ -40,7 +40,7 @@ func TestDeskPolicySettings(t *testing.T) {
 	for field, invalid := range (M{
 		"mode": "bot", "channels": M{"guest": "unknown"}, "start": 1080, "end": 1440,
 		"offlineSeconds": 181, "firstResponseSeconds": 20, "escalationSeconds": 180,
-		"welcome": strings.Repeat("好", 501), "queue": "bad\x00text", "maxRounds": 11, "aiTimeoutSeconds": 4,
+		"welcome": strings.Repeat("好", 501), "queue": "bad\x00text", "maxRounds": 101, "aiTimeoutSeconds": 4,
 	}) {
 		broken := maps.Clone(policy)
 		broken[field] = invalid

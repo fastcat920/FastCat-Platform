@@ -218,7 +218,7 @@ export function Reception() {
                   </select>
                 </label>
                 {numberField('aiTimeoutSeconds', 'AI 回复超时（秒）', 5, 60)}
-                {numberField('maxRounds', 'AI 最多回复轮数', 1, 10)}
+                {numberField('maxRounds', 'AI 最多回复轮数', 1, 100)}
               </div>
               {agents.data && !activeAgent && (
                 <div className="actions" role="status">

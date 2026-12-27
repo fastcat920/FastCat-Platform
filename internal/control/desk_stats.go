@@ -60,6 +60,11 @@ func (s *Server) rateDeskRound(q *request) (any, error) {
 }
 
 type deskMetrics struct {
+	Limits               int64   `json:"limits"`
+	Misses               int64   `json:"misses"`
+	Failures             int64   `json:"failures"`
+	Takeovers            int64   `json:"takeovers"`
+	Requested            int64   `json:"requested"`
 	ID                   string  `json:"id,omitempty"`
 	Name                 string  `json:"name,omitempty"`
 	Total                int64   `json:"total"`
@@ -81,7 +86,12 @@ type deskMetrics struct {
 // Both levels are computed from one snapshot. No transcript or customer
 // identity participates in the aggregate.
 const deskStatsQuery = `WITH totals AS (
- SELECT r.seat,count(*) AS total,count(*) FILTER(WHERE ended>0) AS closed,
+ SELECT r.seat,count(*) FILTER(WHERE handoff IN ('limit')) AS limits,
+ count(*) FILTER(WHERE handoff IN ('knowledge_miss')) AS misses,
+ count(*) FILTER(WHERE handoff IN ('model','timeout','unavailable','business_error')) AS failures,
+ count(*) FILTER(WHERE handoff IN ('takeover')) AS takeovers,
+ count(*) FILTER(WHERE handoff IN ('requested')) AS requested,
+ count(*) AS total,count(*) FILTER(WHERE ended>0) AS closed,
  count(*) FILTER(WHERE first_human>0) AS human,count(*) FILTER(WHERE first_ai>0) AS ai,
  count(*) FILTER(WHERE handoff NOT IN ('','linked')) AS transfer,
  count(*) FILTER(WHERE first_ai>0 AND handoff NOT IN ('','linked')) AS ai_transfer,
@@ -94,7 +104,7 @@ const deskStatsQuery = `WITH totals AS (
  GROUP BY GROUPING SETS ((),(r.seat))
  HAVING grouping(r.seat)=1 OR r.seat<>''
 )
-SELECT coalesce(t.seat,''),coalesce(s.name,''),t.total,t.closed,t.human,t.ai,t.transfer,t.ai_transfer,
+SELECT coalesce(t.seat,''),coalesce(s.name,''),t.requested,t.takeovers,t.failures,t.misses,t.limits,t.total,t.closed,t.human,t.ai,t.transfer,t.ai_transfer,
  t.replies,t.seconds,t.rated,t.stars,t.satisfied
  FROM totals t LEFT JOIN staff s ON s.id=t.seat ORDER BY t.total DESC,s.name,t.seat`
 
@@ -118,7 +128,7 @@ func (s *Server) deskStats(q *request) (any, error) {
 	seats := []deskMetrics{}
 	for rows.Next() {
 		var m deskMetrics
-		if err := rows.Scan(&m.ID, &m.Name, &m.Total, &m.Closed, &m.Human, &m.AI, &m.Handoff, &m.AIHandoff, &m.FirstReplies, &m.FirstResponseSeconds, &m.Rated, &m.AverageRating, &m.Satisfied); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.Requested, &m.Takeovers, &m.Failures, &m.Misses, &m.Limits, &m.Total, &m.Closed, &m.Human, &m.AI, &m.Handoff, &m.AIHandoff, &m.FirstReplies, &m.FirstResponseSeconds, &m.Rated, &m.AverageRating, &m.Satisfied); err != nil {
 			return nil, err
 		}
 		m.Open = m.Total - m.Closed

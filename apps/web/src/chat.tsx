@@ -1274,7 +1274,9 @@ function Conversation({
             )}
         </section>
         <div className="deskChat">
-          {picker && <Snippets insert={write} close={() => pick(false)} />}
+          {picker && (
+            <Snippets thread={id} round={value.thread.round} insert={write} close={() => pick(false)} />
+          )}
           <div
             ref={log}
             className="feed"
@@ -1376,10 +1378,25 @@ function Conversation({
               refetch()
             })}
           >
+            {!exit && !draft && !media && !busy && ['ai', 'new'].includes(value.thread.state) && (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {['套餐信息', '剩余流量', '订单状态', '我的设备', '可用节点'].map((q) => (
+                  <button type="button" key={q} className="ghost" onClick={() => write(q)}>
+                    {q}
+                  </button>
+                ))}
+              </div>
+            )}
             <textarea
               aria-label="消息"
               rows={2}
-              placeholder="输入消息…"
+              placeholder={exit ? '输入消息，按 / 插入快捷回复' : '输入消息…'}
+              onKeyDown={(e) => {
+                if (exit && !draft && e.key === '/' && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  pick(true)
+                }
+              }}
               value={draft}
               maxLength={2000}
               disabled={busy}

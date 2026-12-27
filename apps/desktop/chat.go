@@ -99,6 +99,9 @@ func (a *app) renderChat(batch api.ChatPage, before int64) page {
 	a.visibleSeq = 0
 	a.unread = t.Unread
 	p.heading(chatStatus(t))
+	if before == 0 && (t.State == "ai" || t.State == "new") {
+		p.note(tr("当前套餐") + "  ·  " + tr("剩余流量") + "  ·  " + tr("订单记录"))
+	}
 	if before == 0 && canRequestHuman(t) {
 		p.button(tr("转人工"), "chat-human")
 	}

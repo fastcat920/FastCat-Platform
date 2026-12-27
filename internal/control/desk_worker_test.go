@@ -45,6 +45,7 @@ func TestDeskWorkerLatestQuestion(t *testing.T) {
 	f := newFixture(t, time.Minute)
 	ctx := t.Context()
 	enableWorkerModel(t, f)
+	noticeExec(t, f, `UPDATE desk_policy SET config=config||'{"maxRounds":2}'::jsonb`)
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	f.svc.AssistantTransport = aiHTTP(func(r *http.Request) (*http.Response, error) {
@@ -170,4 +171,70 @@ func TestDeskWorkerGuards(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeskDirectSimulationAndLive(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	ctx := t.Context()
+	agent := enableWorkerModel(t, f)
+	noticeExec(t, f, "UPDATE support_ai_agents SET scope='none',autonomous=true WHERE id=$1", agent)
+	f.svc.AssistantTransport = aiHTTP(func(r *http.Request) (*http.Response, error) {
+		b, e := io.ReadAll(r.Body)
+		if e != nil {
+			return nil, e
+		}
+		if !strings.Contains(string(b), "你好") || !strings.Contains(string(b), "核对后回复") {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return workerReply()
+	})
+	var a api.AIAnswer
+	must(t, f.admin.Do(ctx, "POST", aiBase+"debug", map[string]any{"agent": agent, "revision": 1, "question": "你好", "simulation": true}, &a))
+	expect(t, a.Text == deskWorkerAnswer, "simulation mismatch")
+	noticeCount(t, f, "SELECT count(*) FROM support_messages", 0)
+	g := f.guestClient(t)
+	var th api.Thread
+	must(t, g.Do(ctx, "POST", "/v1/support/open", nil, &th))
+	must(t, g.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: th.ID, Text: "你好", Key: "hello"}, nil))
+	_, e := f.svc.ProcessDeskAI(ctx)
+	must(t, e)
+	noticeCount(t, f, "SELECT count(*) FROM support_messages WHERE thread_id=$1 AND actor='desk/ai' AND body=$2", 1, th.ID, a.Text)
+}
+
+func TestDeskConversationBoundary(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	ctx := t.Context()
+	agent := enableWorkerModel(t, f)
+	noticeExec(t, f, "UPDATE support_ai_agents SET scope='none',autonomous=true WHERE id=$1", agent)
+	g := f.guestClient(t)
+	var th api.Thread
+	must(t, g.Do(ctx, "POST", "/v1/support/open", nil, &th))
+	idx := 0
+	send := func(text string) {
+		idx++
+		must(t, g.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: th.ID, Text: text, Key: strings.Repeat("x", idx)}, nil))
+	}
+	var raw string
+	f.svc.AssistantTransport = aiHTTP(func(r *http.Request) (*http.Response, error) {
+		b, e := io.ReadAll(r.Body)
+		raw = string(b)
+		if e != nil {
+			return nil, e
+		}
+		return workerReply()
+	})
+	run := func() { raw = ""; ok, e := f.svc.ProcessDeskAI(ctx); must(t, e); expect(t, ok, "no AI job") }
+	send("安卓客户端")
+	send("如何切换")
+	noticeCount(t, f, "SELECT count(*) FROM desk_ai_jobs WHERE thread_id=$1 AND ready_at>statement_timestamp()", 1, th.ID)
+	run()
+	expect(t, strings.Contains(raw, "安卓客户端") && strings.Contains(raw, "如何切换"), "missing messages in burst")
+	send("还有呢")
+	run()
+	expect(t, strings.Contains(raw, deskWorkerAnswer) && strings.Contains(raw, "还有呢"), "missing context")
+	noticeExec(t, f, "UPDATE support_threads SET latest=latest-1900 WHERE id=$1", th.ID)
+	send("新会话")
+	run()
+	expect(t, !strings.Contains(raw, "还有呢") && strings.Contains(raw, "新会话"), "cross-round disclosure")
+	noticeCount(t, f, "SELECT count(*) FROM support_rounds WHERE thread_id=$1 AND ended>0", 1, th.ID)
 }

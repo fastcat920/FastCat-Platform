@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS support_ai_agents (
  scope text NOT NULL CHECK(scope IN ('all','selected','none')), detail text NOT NULL, markdown boolean NOT NULL, datetime boolean NOT NULL,
  enabled boolean NOT NULL, revision bigint NOT NULL DEFAULT 1, CHECK(model<>fallback)
 );
+ALTER TABLE support_ai_agents ADD COLUMN IF NOT EXISTS business boolean NOT NULL DEFAULT false;
+ALTER TABLE support_ai_agents ADD COLUMN IF NOT EXISTS autonomous boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS support_ai_bindings (
  agent text NOT NULL REFERENCES support_ai_agents ON DELETE CASCADE,
  collection text NOT NULL REFERENCES support_ai_collections, PRIMARY KEY(agent,collection)
@@ -52,3 +54,9 @@ ALTER TABLE support_ai_usage ADD COLUMN IF NOT EXISTS provider_id text NOT NULL 
 ALTER TABLE support_ai_usage ADD COLUMN IF NOT EXISTS model_id text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS support_ai_usage_model ON support_ai_usage(model_id,seq DESC);
 CREATE INDEX IF NOT EXISTS support_ai_usage_provider ON support_ai_usage(provider_id,seq DESC);
+
+ALTER TABLE support_ai_models ADD COLUMN IF NOT EXISTS input_rate double precision NOT NULL DEFAULT 0;
+ALTER TABLE support_ai_models ADD COLUMN IF NOT EXISTS output_rate double precision NOT NULL DEFAULT 0;
+ALTER TABLE support_ai_models ADD COLUMN IF NOT EXISTS daily_budget double precision NOT NULL DEFAULT 0;
+ALTER TABLE support_ai_usage ADD COLUMN IF NOT EXISTS reason text NOT NULL DEFAULT '';
+ALTER TABLE support_ai_usage ADD COLUMN IF NOT EXISTS cost double precision NOT NULL DEFAULT 0;

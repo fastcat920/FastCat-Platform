@@ -72,6 +72,18 @@ fun MainActivity.chat() {
                 before = btn(tr("查看更早的消息")) { load(true) }.apply { visibility = View.GONE }
                 messages = stack().apply { gravity = android.view.Gravity.TOP }
                 slot(ScrollView(context).apply { addView(messages) }, FILL, dp(226), top = 10)
+                row(6) {
+                    listOf(tr("当前套餐"), tr("剩余流量"), tr("订单记录")).forEach { query ->
+                        slot(action(query) {
+                            if (!busy && draft.text.isEmpty() && image.isEmpty()) {
+                                draft.setText(query)
+                                draft.setSelection(query.length)
+                                requestKey = key()
+                            }
+                            draft.requestFocus()
+                        }, 0, AUTO, 1f)
+                    }
+                }
                 draft =
                     field(tr("输入消息…")).apply {
                         setSingleLine(false)

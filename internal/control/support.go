@@ -341,6 +341,18 @@ func (s *Server) sendMessage(q *request) (any, error) {
 			}
 			file = id()
 		}
+		// Roll over only settled AI conversations. Never abandon the human queue.
+		if !staff && t.State == "ai" && t.Latest > 0 && t.Latest <= now-1800 && in.Text != "转人工" {
+			tag, closeErr := tx.Exec(q, `UPDATE support_threads t SET closed=true WHERE id=$1 AND ai_active AND NOT human_only AND assigned IS NULL
+ AND NOT EXISTS(SELECT FROM desk_ai_jobs WHERE thread_id=t.id)
+ AND (SELECT actor FROM support_messages WHERE thread_id=t.id ORDER BY seq DESC LIMIT 1)='desk/ai'`, t.ID)
+			if closeErr != nil {
+				return closeErr
+			}
+			if tag.RowsAffected() == 1 {
+				t.Closed = true
+			}
+		}
 		if !staff && (t.Closed || t.Latest == 0) {
 			if e = startRound(q, tx, &t, now); e != nil {
 				return e

@@ -4,6 +4,11 @@ import { Card, Empty, useLoad } from './ui'
 import './service-stats.css'
 
 type Metrics = {
+  requested?: number
+  takeovers?: number
+  failures?: number
+  misses?: number
+  limits?: number
   total: number
   closed: number
   open: number
@@ -97,6 +102,21 @@ function Overview({ summary: s, start, end }: ServiceReport) {
           <dd>{s.aiHandoff}</dd>
         </div>
       </dl>
+      {s.requested != null && s.handoff > 0 && (
+        <details className="serviceDefinitions">
+          <summary>转人工原因 · {s.handoff} 次</summary>
+          <p>
+            用户申请 {s.requested} · 人工接管 {s.takeovers} · 服务异常或超时 {s.failures} · 缺少资料{' '}
+            {s.misses} · 达到轮数上限 {s.limits} · 其他{' '}
+            {s.handoff -
+              s.requested -
+              (s.takeovers ?? 0) -
+              (s.failures ?? 0) -
+              (s.misses ?? 0) -
+              (s.limits ?? 0)}
+          </p>
+        </details>
+      )}
       <details className="serviceDefinitions">
         <summary>统计口径</summary>
         <p>

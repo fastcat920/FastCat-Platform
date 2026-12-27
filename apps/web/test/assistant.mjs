@@ -230,6 +230,9 @@ try {
   await row(p, '会员助手').waitFor()
   await act(p, '会员助手', '调试')
   panel = drawer(p, '调试智能体')
+  // This collection is staff-only. Test scoped internal retrieval explicitly.
+  assert.equal(await panel.getByLabel(/调试模式/).inputValue(), 'yes')
+  await panel.getByLabel(/调试模式/).selectOption('no')
   await panel.getByLabel('测试问题').fill('注册赠送')
   await click(panel, '开始调试')
   await panel.getByText('请在七天内使用赠送套餐。').waitFor()

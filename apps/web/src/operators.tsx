@@ -343,6 +343,13 @@ function LibraryEditor({ section }: { section: 'notice' | 'guide' | 'reply' }) {
               )}
               <label>
                 正文
+                {replies && (
+                  <small>
+                    {
+                      '可用变量：{套餐名称}、{到期时间}、{剩余流量}、{设备数量}、{设备上限}。插入时自动替换，请核对后发送。'
+                    }
+                  </small>
+                )}
                 <textarea
                   name="body"
                   rows={8}

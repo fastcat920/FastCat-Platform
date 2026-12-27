@@ -7,4 +7,5 @@ CREATE TABLE IF NOT EXISTS desk_ai_jobs (
  queued_at bigint NOT NULL, deadline bigint NOT NULL,
  lease text NOT NULL DEFAULT '', lease_until bigint NOT NULL DEFAULT 0
 );
+ALTER TABLE desk_ai_jobs ADD COLUMN IF NOT EXISTS ready_at timestamptz NOT NULL DEFAULT '-infinity';
 CREATE INDEX IF NOT EXISTS desk_ai_due ON desk_ai_jobs(lease_until,queued_at);

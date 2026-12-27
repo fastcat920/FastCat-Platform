@@ -168,4 +168,24 @@ func TestDeskInference(t *testing.T) {
 	if calls != last {
 		t.Fatal("revoked scope or provider still used")
 	}
+
+	exec("UPDATE support_ai_providers SET enabled=true; UPDATE support_ai_agents SET autonomous=true,scope='none',profession='客服',instructions='友好回答',revision=revision+1")
+	answer = "您好，请问有什么可以帮助您？"
+	ask("你好", answer)
+	before := calls
+	ask("转人工", "")
+	ask("我的密码是123456", "")
+	if calls != before {
+		t.Fatal("sensitive input sent")
+	}
+	failPrimary = true
+	ask("你好", answer)
+	if calls != before+2 {
+		t.Fatal("no direct failover")
+	}
+	answer = "请输入验证码"
+	ask("你好", "")
+	exec("UPDATE support_ai_agents SET scope='selected',revision=revision+1")
+	answer = "您好"
+	ask("你好", answer)
 }

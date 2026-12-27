@@ -18,12 +18,12 @@ var deskWorkerSchema string
 // The caller holds the thread lock. A follow-up supersedes even an in-flight
 // question. An idempotent replay cannot extend the deadline or steal a lease.
 func queueDeskAI(ctx context.Context, tx pgx.Tx, thread string, seq int64, policy deskPolicy, now int64) error {
-	_, err := tx.Exec(ctx, `INSERT INTO desk_ai_jobs(thread_id,seq,round_no,agent_id,policy_revision,queued_at,deadline)
- SELECT t.id,m.seq,t.round_no,$3,$4,$5,$6 FROM support_threads t JOIN support_messages m
+	_, err := tx.Exec(ctx, `INSERT INTO desk_ai_jobs(thread_id,seq,round_no,agent_id,policy_revision,queued_at,deadline,ready_at)
+ SELECT t.id,m.seq,t.round_no,$3,$4,$5,$6,clock_timestamp()+interval '1500 milliseconds' FROM support_threads t JOIN support_messages m
  ON m.thread_id=t.id AND m.round_no=t.round_no AND NOT m.from_staff
  WHERE t.id=$1 AND m.seq=$2 AND t.ai_active AND NOT t.human_only AND NOT t.closed AND t.assigned IS NULL
  ON CONFLICT(thread_id) DO UPDATE SET seq=excluded.seq,round_no=excluded.round_no,agent_id=excluded.agent_id,
- policy_revision=excluded.policy_revision,queued_at=excluded.queued_at,deadline=excluded.deadline,lease='',lease_until=0
+ ready_at=excluded.ready_at,policy_revision=excluded.policy_revision,queued_at=excluded.queued_at,deadline=excluded.deadline,lease='',lease_until=0
  WHERE excluded.seq>desk_ai_jobs.seq`, thread, seq, policy.AgentID, policy.Revision, now, now+int64(policy.AITimeoutSeconds))
 	return err
 }
@@ -72,7 +72,7 @@ func inspectDeskJob(ctx context.Context, tx pgx.Tx, thread string, expected *des
 	if job.deadline <= now {
 		return job, "timeout", nil
 	}
-	if file || strings.TrimSpace(job.question) == "" || deskRisk(job.question) != "" {
+	if file || strings.TrimSpace(job.question) == "" || deskInputRisk(job.question) != "" {
 		return job, "risk", nil
 	}
 	var policy deskPolicy
@@ -82,6 +82,16 @@ func inspectDeskJob(ctx context.Context, tx pgx.Tx, thread string, expected *des
 	}
 	if policy.Revision != revision || policy.AgentID != job.agent || policy.modeFor(channel, time.Now().Unix()) == "manual" {
 		return job, "policy", nil
+	}
+	if deskIntent(job.question) != "" {
+		var allowed bool
+		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM support_ai_agents WHERE id=$1 AND enabled AND business FOR SHARE)", job.agent).Scan(&allowed); err != nil {
+			return deskAIJob{}, "", err
+		}
+		if !allowed {
+			return job, "business_disabled", nil
+		}
+		return job, "", nil
 	}
 	var usable bool
 	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM support_ai_agents a
@@ -111,18 +121,19 @@ func finishDeskJob(ctx context.Context, tx pgx.Tx, j deskAIJob, reason, text str
 	if reason != "" {
 		return deskFallback(ctx, tx, j.thread, j.seq, reason, now)
 	}
-	return deskAnswer(ctx, tx, j.thread, j.seq, text, now)
+	return deskAnswer(ctx, tx, j.thread, j.seq, text, now, deskIntent(j.question) != "")
 }
 
-func (s *Server) ProcessDeskAI(ctx context.Context) (bool, error) {
+func (s *Server) ProcessDeskAI(ctx context.Context) (bool, error) { return s.processDeskAI(ctx, true) }
+func (s *Server) processDeskAI(ctx context.Context, immediate bool) (bool, error) {
 	var job deskAIJob
 	var found, run bool
 	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		var thread string
 		now := time.Now().Unix()
 		err := tx.QueryRow(ctx, `SELECT t.id FROM support_threads t JOIN desk_ai_jobs j ON j.thread_id=t.id
- WHERE j.lease_until<=$1 OR j.deadline<=$1 ORDER BY j.queued_at,j.seq LIMIT 1
- FOR UPDATE OF t SKIP LOCKED`, now).Scan(&thread)
+ WHERE (j.lease_until<=$1 AND ($2 OR j.ready_at<=statement_timestamp())) OR j.deadline<=$1 ORDER BY j.queued_at,j.seq LIMIT 1
+ FOR UPDATE OF t SKIP LOCKED`, now, immediate).Scan(&thread)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -163,9 +174,11 @@ func (s *Server) ProcessDeskAI(ctx context.Context) (bool, error) {
 			switch {
 			case errors.Is(modelErr, context.DeadlineExceeded):
 				reason = "timeout"
+			case deskIntent(job.question) != "" && (modelErr != nil || text == ""):
+				reason = "business_error"
 			case modelErr != nil || text == "":
-				reason = "model"
-			case deskRisk(text) != "":
+				reason = deskFailure(modelErr)
+			case deskIntent(job.question) == "" && deskRisk(text) != "":
 				reason = "risk"
 			}
 		}
@@ -197,7 +210,10 @@ func (s *Server) runDeskInference(ctx context.Context, j deskAIJob) (string, err
 			}
 		}
 	}()
-	return s.deskInfer(infer, j.agent, j.question)
+	if intent := deskIntent(j.question); intent != "" {
+		return s.businessReply(infer, j.thread, intent)
+	}
+	return s.deskAnswer(infer, j.agent, j.question, nil, &j)
 }
 
 func (s *Server) RunDeskAI(ctx context.Context) {
@@ -205,7 +221,7 @@ func (s *Server) RunDeskAI(ctx context.Context) {
 	for range 3 {
 		pool.Go(func() {
 			for ctx.Err() == nil {
-				found, err := s.ProcessDeskAI(ctx)
+				found, err := s.processDeskAI(ctx, false)
 				if err != nil && ctx.Err() == nil {
 					log.Printf("desk worker failed (%T)", err)
 				}

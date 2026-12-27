@@ -156,6 +156,8 @@ function AgentEditor({ data, agent: a, close }: Closing & { data: Catalog; agent
             model,
             fallback,
             scope,
+            autonomous: f.has('autonomous'),
+            business: f.has('business'),
             collections: scope === 'selected' ? ids : [],
             detail: field(f, 'detail'),
             enabled: f.has('enabled'),
@@ -272,6 +274,21 @@ function AgentEditor({ data, agent: a, close }: Closing & { data: Catalog; agent
             前往创建知识库
           </button>
         ))}
+      <label className="check">
+        <input type="checkbox" name="autonomous" defaultChecked={a.autonomous ?? !a.id} />
+        允许 AI 自主回答
+      </label>
+      <small>
+        开启后，无知识库或资料未命中时，将通过安全检查的问题、当前轮最近对话（最多 10
+        轮）和角色指令发送至所选模型。关闭时仅引用已批准的资料和公开指南，未命中转人工。
+      </small>
+      <label className="check">
+        <input type="checkbox" name="business" defaultChecked={a.business} />
+        允许面板只读查询
+      </label>
+      <small>
+        访客可查在售套餐、客户端版本。登录后还可查本人套餐、流量、设备数量、最近订单状态和可用节点数量。查询结果直接回复，不发给模型。
+      </small>
       <h3>回复设置</h3>
       <label>
         回复详细程度

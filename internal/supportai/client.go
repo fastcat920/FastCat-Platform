@@ -38,6 +38,11 @@ func PublicURL(address string, base bool) bool {
 	return strings.Contains(host, ".") && !strings.ContainsAny(host, " %\\")
 }
 
+type Failure string
+
+func (f Failure) Error() string { return string(f) }
+func (f Failure) Unwrap() error { return ErrRequest }
+
 var publicTransport = downloads.Transport()
 
 func load(client http.RoundTripper, req *http.Request, limit int64) ([]byte, error) {
@@ -47,9 +52,27 @@ func load(client http.RoundTripper, req *http.Request, limit int64) ([]byte, err
 	h := http.Client{Transport: client, Timeout: 14 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, e := h.Do(req)
 	if e != nil {
-		return nil, ErrRequest
+		if errors.Is(e, context.DeadlineExceeded) {
+			return nil, Failure("timeout")
+		}
+		return nil, Failure("network")
 	}
 	defer res.Body.Close()
+	switch res.StatusCode {
+	case 401, 403:
+		return nil, Failure("auth")
+	case 402:
+		return nil, Failure("billing")
+	case 404:
+		return nil, Failure("not_found")
+	case 429:
+		return nil, Failure("rate_limit")
+	case 408, 504:
+		return nil, Failure("timeout")
+	}
+	if res.StatusCode >= 500 {
+		return nil, Failure("upstream")
+	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 || res.ContentLength > limit {
 		return nil, ErrRequest
 	}
@@ -128,7 +151,10 @@ func (c Connection) request(ctx context.Context, action string, data any, result
 		return ErrRequest
 	}
 	raw, e := load(c.Transport, req, 4<<20)
-	if e != nil || json.Unmarshal(raw, result) != nil {
+	if e != nil {
+		return e
+	}
+	if json.Unmarshal(raw, result) != nil {
 		return ErrRequest
 	}
 	return nil
@@ -192,7 +218,13 @@ func (c Connection) Complete(ctx context.Context, system, question string) (stri
 		answer = out.Choices[0].Message.Content
 	}
 	answer = strings.TrimSpace(answer)
-	if answer == "" || utf8.RuneCountInString(answer) > 12000 || strings.ContainsRune(answer, 0) || len(c.Key) >= 8 && strings.Contains(answer, c.Key) {
+	if out.Stop == "max_tokens" || (len(out.Choices) > 0 && out.Choices[0].Finish == "length") {
+		return "", used, Failure("truncated")
+	}
+	if answer == "" {
+		return "", used, Failure("empty")
+	}
+	if utf8.RuneCountInString(answer) > 12000 || strings.ContainsRune(answer, 0) || len(c.Key) >= 8 && strings.Contains(answer, c.Key) {
 		return "", used, ErrRequest
 	}
 	return answer, used, nil

@@ -15,6 +15,9 @@ type AIProvider struct {
 	Configured bool   `json:"configured"`
 }
 type AIModel struct {
+	InputRate   float64 `json:"input_rate"`
+	OutputRate  float64 `json:"output_rate"`
+	DailyBudget float64 `json:"daily_budget"`
 	AIRecord
 	Provider  string `json:"provider"`
 	Name      string `json:"name"`
@@ -25,6 +28,8 @@ type AIModel struct {
 	MaxTokens int    `json:"max_tokens"`
 }
 type AIAgent struct {
+	Business   bool `json:"business"`
+	Autonomous bool `json:"autonomous"`
 	AIRecord
 	Name         string   `json:"name"`
 	Profession   string   `json:"profession"`
@@ -75,12 +80,14 @@ type AIAnswer struct {
 	Sources  []KnowledgeMatch `json:"sources"`
 }
 type AIUsage struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-	Purpose  string `json:"purpose"`
-	Success  bool   `json:"success"`
-	Input    int    `json:"input"`
-	Output   int    `json:"output"`
-	Duration int64  `json:"duration"`
-	At       int64  `json:"at"`
+	Reason   string  `json:"reason"`
+	Cost     float64 `json:"cost"`
+	Provider string  `json:"provider"`
+	Model    string  `json:"model"`
+	Purpose  string  `json:"purpose"`
+	Success  bool    `json:"success"`
+	Input    int     `json:"input"`
+	Output   int     `json:"output"`
+	Duration int64   `json:"duration"`
+	At       int64   `json:"at"`
 }

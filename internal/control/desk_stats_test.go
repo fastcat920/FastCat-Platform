@@ -126,9 +126,9 @@ func TestDeskStatsWindowAndPrivacy(t *testing.T) {
 	expect(t, errors.Is(staff.Do(ctx, "GET", base+"7", nil, nil), api.Error{Code: "forbidden"}), "non-manager supervisor saw aggregate")
 	expect(t, errors.Is(manager.Do(ctx, "GET", base+"8", nil, nil), api.Error{Code: "invalid_input"}), "unexpected range")
 	type metrics struct {
-		ID, Name                                                                           string
-		Total, Open, Closed, Human, AI, Handoff, AIHandoff, FirstReplies, Rated, Satisfied int
-		FirstResponseSeconds, AverageRating                                                float64
+		ID, Name                                                                                                           string
+		Requested, Takeovers, Failures, Total, Open, Closed, Human, AI, Handoff, AIHandoff, FirstReplies, Rated, Satisfied int
+		FirstResponseSeconds, AverageRating                                                                                float64
 	}
 	type result struct {
 		Days       int
@@ -162,9 +162,9 @@ func TestDeskStatsWindowAndPrivacy(t *testing.T) {
 	noticeExec(t, f, insert, thread.ID, 6, today-30*86400, "", 0, 0, 0, "", 0)
 	day := load(1)
 	a := day.Summary
-	expect(t, a.Total == 3 && a.Closed == 2 && a.Open == 1 && a.Human == 2 && a.AI == 1 && a.Handoff == 1 && a.AIHandoff == 1, "today totals %+v", a)
+	expect(t, a.Takeovers == 1 && a.Failures == 0 && a.Total == 3 && a.Closed == 2 && a.Open == 1 && a.Human == 2 && a.AI == 1 && a.Handoff == 1 && a.AIHandoff == 1, "today totals %+v", a)
 	expect(t, a.FirstReplies == 2 && a.FirstResponseSeconds == 3.5 && a.Rated == 2 && a.Satisfied == 1 && a.AverageRating == 3.5, "wrong averages %+v", a)
 	expect(t, len(day.Seats) == 1 && day.Seats[0].ID == seat.ID && day.Seats[0].Name == seat.Name && day.Seats[0].Total == 2 && day.Seats[0].Rated == 2, "seat split %+v", day.Seats)
 	week, month := load(7), load(30)
-	expect(t, week.Summary.Total == 4 && week.Summary.Satisfied == 2 && month.Summary.Total == 5 && month.Summary.Handoff == 2 && month.Summary.AIHandoff == 1, "lookback mismatch")
+	expect(t, week.Summary.Total == 4 && week.Summary.Satisfied == 2 && month.Summary.Requested == 1 && month.Summary.Total == 5 && month.Summary.Handoff == 2 && month.Summary.AIHandoff == 1, "lookback mismatch")
 }
