@@ -10,8 +10,17 @@ import (
 func TestMemberRightsLifecycle(t *testing.T) {
 	f := newFixture(t, time.Minute)
 	ctx := t.Context()
-	manager, _ := f.staffAccount(t, "primary", "manager")
+	manager, actor := f.staffAccount(t, "primary", "manager")
+	noticeExec(t, f, "UPDATE staff SET pending_review=true WHERE id=$1", actor.ID)
+	var duty struct{ Allowed, Supervisor bool }
+	must(t, manager.Do(ctx, "GET", "/v1/admin/support/duty", nil, &duty))
+	expect(t, duty.Allowed && duty.Supervisor, "manager unable to receive support")
 	f.svc.BootstrapManagerOnly = true
+	for range 2 {
+		must(t, f.svc.Migrate(ctx))
+	}
+	noticeCount(t, f, "SELECT count(*) FROM staff WHERE id=$1 AND pending_review", 0, actor.ID)
+	noticeCount(t, f, "SELECT count(*) FROM audit_events WHERE action='staff.review.retired' AND target=$1", 1, actor.ID)
 	expect(t, f.admin.Do(ctx, "POST", "/v1/admin/staff", api.StaffWrite{Name: "old", Email: "old@example.invalid", Password: pass, Role: "finance"}, nil) != nil, "old job provisioned")
 	var users api.MemberPage
 	must(t, manager.Do(ctx, "POST", "/v1/admin/members/search", api.MemberFilter{Query: mail}, &users))
@@ -34,6 +43,16 @@ func TestMemberRightsLifecycle(t *testing.T) {
 	staff, e := login()
 	must(t, e)
 	must(t, staff.Do(ctx, "GET", "/v1/admin/support", nil, nil))
+	var nav struct {
+		Pages      []string
+		Supervisor bool
+	}
+	must(t, staff.Do(ctx, "GET", "/v1/admin/navigation", nil, &nav))
+	expect(t, len(nav.Pages) == 2 && nav.Pages[1] == "desk" && !nav.Supervisor, "employee pages %+v", nav)
+	for _, path := range []string{"members/search", "members/batch", "content", "announcements"} {
+		err := staff.Do(ctx, "POST", "/v1/admin/"+path, map[string]any{}, nil)
+		expect(t, err != nil, "employee accessed %s", path)
+	}
 	expect(t, change(staff, u.Revision+1, true, true) != nil, "staff self promotion")
 	expect(t, staff.Do(ctx, "GET", "/v1/admin/network", nil, nil) != nil, "staff topology access")
 	must(t, change(manager, u.Revision+1, true, true))

@@ -59,6 +59,10 @@ func (s *Server) deskDutyStatus(q *request, uid string, roles []string) (any, er
  FROM staff s LEFT JOIN notification_duty d ON d.staff_id=s.id JOIN desk_policy p ON p.singleton WHERE s.account_id=$1`, uid, time.Now().Unix(), defaultSeatCapabilities).Scan(
 		&v.Mode, &v.Start, &v.End, &v.AutoAssign, &v.Capacity, &v.Revision, &active,
 		&enabled, &maximum, &supervisor, &foreground, &pushable, &available, &capabilities, &dispatchEnabled)
+	if s.BootstrapManagerOnly {
+		capabilities = defaultSeatCapabilities
+		supervisor = false
+	}
 	return map[string]any{
 		"allowed": enabled && slices.Contains(roles, "support"), "active": active, "settings": v,
 		"seat_enabled": enabled, "max_capacity": maximum, "supervisor": supervisor && enabled || q.staff.HasRole("manager"),

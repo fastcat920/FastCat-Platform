@@ -135,8 +135,8 @@ coalesce((p.config->>'autoAssign')::boolean,false) AS dispatch_enabled,
 notification_available(s.id,$1) AND coalesce((p.config->>'autoAssign')::boolean,false) AS available,notification_on_duty(s.id,$1) AS duty,coalesce(d.auto_assign,false) AS automatic,
 coalesce(d.mode,'auto') mode,coalesce(d.capacity,5) capacity,coalesce(d.start_min,540) start_min,coalesce(d.end_min,1080) end_min,
 notification_desk_eligible(s.id) AS eligible,
-coalesce($4::boolean AND s.enabled AND NOT s.pending_review AND NOT a.suspended AND a.closed_at=0
- AND (s.employee OR s.role='support' OR (s.role='manager' AND s.id=$3)),false) AS editable,
+coalesce($4::boolean AND s.enabled AND NOT a.suspended AND a.closed_at=0
+ AND (s.employee OR s.role IN ('manager','support')),false) AS editable,
 CASE WHEN d.mode='schedule' THEN $1::bigint-($1::bigint+28800)%86400+d.start_min*60+CASE WHEN (($1::bigint+28800)%86400)/60>=d.start_min THEN 86400 ELSE 0 END ELSE 0 END next_shift,
   coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'latest',latest,'round',round_no)) FROM support_threads t WHERE t.assigned=s.id AND `+liveDeskThread+`),'[]') chats,
   (SELECT count(DISTINCT thread_id) FROM support_messages WHERE from_staff AND actor=s.id AND created>=$2) handled

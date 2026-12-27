@@ -245,7 +245,7 @@ func (s *Server) publishDueRelease(ctx context.Context, now int64) error {
 		}
 		if actor != "bootstrap" || s.BootstrapManagerOnly {
 			var enabled bool
-			if e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM staff WHERE id=$1 AND enabled AND NOT pending_review AND (role IN ('publisher','manager') OR 'publisher'=ANY(extra_roles)))`, actor).Scan(&enabled); e != nil {
+			if e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM staff WHERE id=$1 AND enabled AND (role IN ('publisher','manager') OR 'publisher'=ANY(extra_roles)))`, actor).Scan(&enabled); e != nil {
 				return e
 			}
 			if !enabled {

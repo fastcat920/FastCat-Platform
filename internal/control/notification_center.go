@@ -115,8 +115,8 @@ func noticePrefs(ctx context.Context, db channelReader, uid string) (p noticePre
 func noticeAllowed(ctx context.Context, db channelReader, uid, audience string) (bool, error) {
 	var ok bool
 	err := db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM accounts a LEFT JOIN staff s ON s.account_id=a.id
- WHERE a.id=$1 AND NOT a.suspended AND a.closed_at=0 AND ($2='user' OR (s.enabled AND NOT s.pending_review AND
- (($2='admin' AND s.role='manager') OR ($2='support' AND (s.employee OR s.role='support') AND NOT EXISTS(SELECT FROM notification_duty d WHERE d.staff_id=s.id AND NOT d.seat_enabled))))))`, uid, audience).Scan(&ok)
+ WHERE a.id=$1 AND NOT a.suspended AND a.closed_at=0 AND ($2='user' OR (s.enabled AND
+ (($2='admin' AND s.role='manager') OR ($2='support' AND (s.role='manager' OR (s.employee AND s.role='support')) AND NOT EXISTS(SELECT FROM notification_duty d WHERE d.staff_id=s.id AND NOT d.seat_enabled))))))`, uid, audience).Scan(&ok)
 	return ok, err
 }
 func noticeTemplate(ctx context.Context, db channelReader, k, channel, lang string) (n noticeText, rev int64, err error) {
@@ -178,8 +178,8 @@ func noticeRecipients(ctx context.Context, tx pgx.Tx, e noticeEvent, spec notice
 	if spec.Audience == "user" {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `SELECT account_id FROM staff WHERE enabled AND NOT pending_review AND account_id IS NOT NULL AND
- (($1='admin' AND role='manager') OR ($1='support' AND (employee OR role='support') AND NOT EXISTS(SELECT FROM notification_duty d WHERE d.staff_id=staff.id AND NOT d.seat_enabled))) ORDER BY id`, spec.Audience)
+	rows, err := tx.Query(ctx, `SELECT account_id FROM staff WHERE enabled AND account_id IS NOT NULL AND
+ (($1='admin' AND role='manager') OR ($1='support' AND (role='manager' OR (employee AND role='support')) AND NOT EXISTS(SELECT FROM notification_duty d WHERE d.staff_id=staff.id AND NOT d.seat_enabled))) ORDER BY id`, spec.Audience)
 	if err != nil {
 		return nil, err
 	}

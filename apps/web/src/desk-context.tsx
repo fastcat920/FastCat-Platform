@@ -254,11 +254,12 @@ export function DeskContext({
   draft,
   onDraft,
   canViewHistory,
-}: DraftProps & { thread: string; canViewHistory: boolean }) {
+  readOnly = false,
+}: DraftProps & { readOnly?: boolean; thread: string; canViewHistory: boolean }) {
   const base = '/v1/admin/support/' + thread + '/'
   const { data, message } = useQuery<ContextData>(base + 'context', {})
   const [tab, select] = useState('客户')
-  const tabs = canViewHistory ? ['客户', '历史', '知识'] : ['客户', '知识']
+  const tabs = readOnly ? ['客户', '历史'] : canViewHistory ? ['客户', '历史', '知识'] : ['客户', '知识']
   const current = tabs.includes(tab) ? tab : '客户'
   return (
     <section className="deskFacts" aria-label="会话资料">
@@ -278,7 +279,7 @@ export function DeskContext({
         (data && (
           <>
             <Profile data={data} />
-            {data.handoff && <TransferSummary base={base} />}
+            {!readOnly && data.handoff && <TransferSummary base={base} />}
           </>
         ))
       )}

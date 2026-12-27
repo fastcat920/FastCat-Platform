@@ -52,8 +52,8 @@ func (s *Server) consent(q *request) (any, error) {
 		}
 		var enabled bool
 		if e = tx.QueryRow(q, `SELECT EXISTS(SELECT FROM staff s LEFT JOIN notification_duty d ON d.staff_id=s.id
- WHERE s.id=$1 AND s.enabled AND NOT s.pending_review AND coalesce(d.seat_enabled,true)
- AND coalesce('diagnose'=ANY(d.capabilities),true))`, t.OwnerID).Scan(&enabled); e != nil {
+ WHERE s.id=$1 AND s.enabled AND coalesce(d.seat_enabled,true)
+ AND ($2 OR coalesce('diagnose'=ANY(d.capabilities),true)))`, t.OwnerID, s.BootstrapManagerOnly).Scan(&enabled); e != nil {
 			return e
 		}
 		if !enabled {
@@ -95,8 +95,8 @@ func (s *Server) refreshed(q *request) (any, error) {
     WHERE p.thread_id=t.id AND t.account_id=$1 AND t.assigned=p.staff_id AND p.request_id=$2
     AND p.scope='refresh' AND p.expires>$3 AND p.session_digest=$4 AND NOT t.closed
     AND EXISTS(SELECT FROM staff s LEFT JOIN notification_duty d ON d.staff_id=s.id
-       WHERE s.id=p.staff_id AND s.enabled AND NOT s.pending_review AND coalesce(d.seat_enabled,true)
-         AND coalesce('diagnose'=ANY(d.capabilities),true)) RETURNING t.id`, q.account, v.Code, time.Now().Unix(), q.token).Scan(&thread)
+       WHERE s.id=p.staff_id AND s.enabled AND coalesce(d.seat_enabled,true)
+         AND ($5 OR coalesce('diagnose'=ANY(d.capabilities),true))) RETURNING t.id`, q.account, v.Code, time.Now().Unix(), q.token, s.BootstrapManagerOnly).Scan(&thread)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return forbidden
 		}

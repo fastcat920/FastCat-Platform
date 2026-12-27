@@ -1,7 +1,6 @@
 package control
 
 import (
-	"fastcat.local/platform/api"
 	"net/http"
 	"slices"
 	"time"
@@ -43,17 +42,15 @@ type deskOrder struct {
 	Created int64  `json:"created"`
 }
 
-// Lock the authenticated, live assignment for all projections. The request
+// Lock the thread and actor for both admin reads and live seat assignments. The request
 // cannot select an account by ID, email, or an old visitor's identity.
 func deskOwner(q *request, tx pgx.Tx, thread string) (deskCustomer, error) {
 	var c deskCustomer
-	if q.staff.PendingReview {
-		return c, api.Error{Code: "desk_review_required"}
-	}
+
 	err := tx.QueryRow(q, `SELECT t.account_id IS NOT NULL,t.channel,t.round_no,coalesce((select handoff from support_rounds r where r.thread_id=t.id and r.round_no=t.round_no),'') FROM support_threads t
- JOIN staff s ON s.id=t.assigned LEFT JOIN notification_duty d ON d.staff_id=s.id
- WHERE t.id=$2 AND t.assigned=$3 AND s.enabled AND NOT s.pending_review AND coalesce(d.seat_enabled,true)
- AND `+liveDeskThread+` FOR SHARE OF t`, time.Now().Unix(), thread, q.staff.ID).Scan(&c.Member, &c.Channel, &c.Round, &c.Handoff)
+ JOIN staff s ON s.id=$3 LEFT JOIN notification_duty d ON d.staff_id=s.id
+ WHERE t.id=$2 AND s.enabled AND ((s.role='manager' AND $4) OR
+ (t.assigned=s.id AND coalesce(d.seat_enabled,true) AND `+liveDeskThread+`)) FOR SHARE OF t,s`, time.Now().Unix(), thread, q.staff.ID, q.staff.HasRole("manager")).Scan(&c.Member, &c.Channel, &c.Round, &c.Handoff)
 	if err == pgx.ErrNoRows {
 		return c, forbidden
 	}
@@ -82,7 +79,7 @@ func (s *Server) deskContext(q *request) (any, error) {
  CASE WHEN a.plan_id='未开通' THEN 0 ELSE p.quota+a.bonus_bytes END,a.used,a.expires,
  (SELECT count(*) FROM devices WHERE account_id=a.id AND NOT revoked),p.device_limit
  FROM support_threads t JOIN accounts a ON t.account_id=a.id JOIN plans p ON p.id=a.plan_id
- WHERE t.id=$1 AND t.assigned=$2 AND t.round_no=$3 AND a.closed_at=0`, thread, q.staff.ID, c.Round, now).Scan(
+ WHERE t.id=$1 AND (t.assigned=$2 OR $5) AND t.round_no=$3 AND a.closed_at=0`, thread, q.staff.ID, c.Round, now, q.staff.HasRole("manager")).Scan(
 				&p.MemberNo, &p.Email, &p.State, &p.Plan, &p.Quota, &p.Used, &p.Expires, &p.Devices, &p.Limit)
 			if err != nil {
 				return err

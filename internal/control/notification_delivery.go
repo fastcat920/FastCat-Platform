@@ -270,7 +270,7 @@ func (s *Server) noticePush(ctx context.Context, j noticeJob, now int64) noticeR
  AND (EXISTS(SELECT FROM sessions x JOIN devices u ON u.id=x.device_id WHERE u.account_id=$2 AND x.digest=d.session_digest AND x.expires>$4 AND NOT x.revoked AND NOT u.revoked)
  OR EXISTS(SELECT FROM web_sessions w WHERE w.account_id=$2 AND w.digest=d.session_digest AND w.expires>$4)))
  OR ($3<>'user' AND d.channel='staff_apns' AND EXISTS(SELECT FROM staff s JOIN staff_sessions x ON x.staff_id=s.id
- WHERE s.account_id=$2 AND s.id=d.owner AND s.enabled AND NOT s.pending_review AND x.digest=d.session_digest AND x.expires>$4)))`, j.endpoint, j.uid, j.audience, now).Scan(&channel, &sealed, &m.Environment, &m.Language, &m.Platform)
+ WHERE s.account_id=$2 AND s.id=d.owner AND s.enabled AND x.digest=d.session_digest AND x.expires>$4)))`, j.endpoint, j.uid, j.audience, now).Scan(&channel, &sealed, &m.Environment, &m.Language, &m.Platform)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return skipNotice("STALE_DEVICE")
 	}

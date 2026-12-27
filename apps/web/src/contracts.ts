@@ -984,7 +984,6 @@ export interface ReleasePreview {
   digest: string
 }
 export interface MemberInfo {
-  pending_review: boolean
   member_no: number
   is_admin: boolean
   is_staff: boolean
@@ -1467,7 +1466,6 @@ export interface Staff {
   enabled: boolean
   roles: string[]
   revision: number
-  pending_review: boolean
 }
 export interface StaffAuth {
   staff: Staff

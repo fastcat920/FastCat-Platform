@@ -254,7 +254,13 @@ export function Desk() {
     if (q === text.trim() && offset === 0) refetch()
   }
   return (
-    <div className={'deskWorkspace' + (chat ? ' hasSelection' : '') + (chat?.mine ? ' hasContext' : '')}>
+    <div
+      className={
+        'deskWorkspace' +
+        (chat ? ' hasSelection' : '') +
+        (chat && (chat.mine || api.staff?.role === 'manager') ? ' hasContext' : '')
+      }
+    >
       <div className="deskQueue">
         <Card
           title="接待队列"
@@ -392,15 +398,30 @@ export function Desk() {
           exit={exit}
         />
       ) : (
-        <ThreadPreview
-          key={chat.id}
-          id={chat.id}
-          exit={exit}
-          claim={claim}
-          locked={locked}
-          canTransfer={supervisor && !!shift.data?.capabilities?.includes('transfer')}
-          owned={(thread) => show((current) => (current === chat ? thread : current))}
-        />
+        <>
+          {' '}
+          <ThreadPreview
+            key={chat.id}
+            id={chat.id}
+            exit={exit}
+            claim={claim}
+            locked={locked}
+            canTransfer={supervisor && !!shift.data?.capabilities?.includes('transfer')}
+            owned={(thread) => show((current) => (current === chat ? thread : current))}
+          />
+          {api.staff?.role === 'manager' && (
+            <aside className="deskContextPane">
+              <DeskContext
+                key={chat.id}
+                thread={chat.id}
+                canViewHistory
+                readOnly
+                draft=""
+                onDraft={() => {}}
+              />
+            </aside>
+          )}
+        </>
       )}
     </div>
   )

@@ -160,7 +160,7 @@ func (s *Server) botMessage(ctx context.Context, tx pgx.Tx, bot, identity int64,
 		err := tx.QueryRow(ctx, `DELETE FROM notification_link_tokens l USING accounts a
  WHERE l.digest=$1 AND l.bot=$2 AND l.expires>$3 AND a.id=l.account_id AND NOT a.suspended AND a.closed_at=0 AND
  (EXISTS(SELECT FROM web_sessions w WHERE w.account_id=l.account_id AND w.digest=l.session_digest AND w.expires>$3)
- OR EXISTS(SELECT FROM staff_sessions x JOIN staff f ON x.staff_id=f.id WHERE x.digest=l.session_digest AND f.account_id=l.account_id AND x.expires>$3 AND f.enabled AND NOT f.pending_review)
+ OR EXISTS(SELECT FROM staff_sessions x JOIN staff f ON x.staff_id=f.id WHERE x.digest=l.session_digest AND f.account_id=l.account_id AND x.expires>$3 AND f.enabled)
  OR EXISTS(SELECT FROM sessions s JOIN devices d ON d.id=s.device_id WHERE s.digest=l.session_digest AND NOT s.revoked AND s.expires>$3 AND d.account_id=l.account_id AND NOT d.revoked))
  RETURNING l.account_id`, api.Hash([]byte(words[1])), bot, now).Scan(&uid)
 		if errors.Is(err, pgx.ErrNoRows) {

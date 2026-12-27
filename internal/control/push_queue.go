@@ -114,7 +114,7 @@ func (s *Server) processPush(ctx context.Context) (bool, error) {
  AND (
   (d.channel='staff_apns' AND NOT m.from_staff AND m.seq>t.staff_seen AND (t.assigned IS NULL OR t.assigned=d.owner)
     AND EXISTS(SELECT FROM staff_sessions x JOIN staff a ON a.id=x.staff_id
-      WHERE a.id=d.owner AND x.digest=d.session_digest AND x.expires>$3 AND a.enabled AND NOT a.pending_review
+      WHERE a.id=d.owner AND x.digest=d.session_digest AND x.expires>$3 AND a.enabled
        AND (a.role IN ('manager','support') OR 'support'=ANY(a.extra_roles))))
   OR (d.channel<>'staff_apns' AND m.from_staff AND m.seq>t.member_seen AND (t.id=d.owner OR (d.platform<>'' AND t.account_id=d.owner)) AND (
     (t.guest_digest=d.session_digest AND t.guest_until>$3)

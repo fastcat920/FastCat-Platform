@@ -3,9 +3,8 @@ import { timestamp } from './operators'
 import { usePageState } from './page-state'
 import { useHistorySearch } from './history-search'
 import { ListFilter } from './list-tools'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { describe, Fault } from './api'
-import { UserRoundPlus } from 'lucide-react'
 import type { Audit, Staff } from './contracts'
 import { Card, EditorBar, Empty, field, Line, Modal, useApp, useLoad, useTask } from './ui'
 import { AdminTable } from './admin-table'
@@ -174,14 +173,6 @@ type Seat = {
   chats: { id: string; latest: number; round: number }[]
   handled: number
 }
-type Candidate = Pick<Seat, 'id' | 'email' | 'member_no' | 'revision'>
-const capabilityLabels = {
-  profile: '会员摘要',
-  orders: '订单摘要',
-  ai: '使用 AI 辅助',
-  diagnose: '授权诊断及刷新',
-  transfer: '转交会话',
-}
 const modes = { auto: '按前台在线状态', on: '始终值班', schedule: '定时值班', off: '暂停接待' }
 const clock = (m: number) =>
   String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0')
@@ -189,10 +180,8 @@ const minutes = (s: string) => {
   const [h, m] = s.split(':').map(Number)
   return h * 60 + m
 }
-const notJoined = (s: Seat) => s.role === 'manager' && !s.employee
 const status = (s: Seat) => {
   if (!s.enabled) return '账号已停用'
-  if (notJoined(s)) return s.self ? '未加入接待' : '待本人加入'
   if (!s.seat_enabled) return '坐席已停用'
   if (!s.eligible) return '账号不可接待'
   if (s.automatic && s.dispatch_enabled === false) return '全局派单暂停'
@@ -201,91 +190,10 @@ const status = (s: Seat) => {
   if (s.chats.length >= s.capacity) return '接待已满'
   return '仅手动接待'
 }
-function SeatAccount({ pick }: { pick: (item?: Candidate) => void }) {
-  const { api } = useApp()
-  const [query, search] = useState('')
-  const [result, set] = useState<Candidate[]>()
-  const [error, fail] = useState('')
-  const [retry, again] = useState(0)
-  useEffect(() => {
-    let current = true
-    const timeout = setTimeout(() => {
-      api
-        .request<{ items: Candidate[] }>('/v1/admin/seats/candidates', { q: query.trim() })
-        .then(({ items }) => {
-          if (current) set(items)
-        })
-        .catch((e) => {
-          if (current) fail(describe(e))
-        })
-    }, 250)
-    return () => {
-      current = false
-      clearTimeout(timeout)
-    }
-  }, [api, query, retry])
-  return (
-    <>
-      <label>
-        查找用户
-        <input
-          type="search"
-          placeholder="邮箱或用户 ID"
-          value={query}
-          maxLength={254}
-          onChange={(e) => {
-            search(e.target.value)
-            pick()
-            set(undefined)
-            fail('')
-          }}
-        />
-      </label>
-      {error ? (
-        <div role="alert">
-          {error}{' '}
-          <button
-            type="button"
-            onClick={() => {
-              fail('')
-              again(retry + 1)
-            }}
-          >
-            重试
-          </button>
-        </div>
-      ) : !result ? (
-        <small role="status">正在查找用户…</small>
-      ) : !result.length ? (
-        <small role="status">没有可关联的用户。已有坐席请在列表中编辑，新用户请先到用户管理添加。</small>
-      ) : (
-        <label>
-          关联用户
-          <select
-            required
-            defaultValue=""
-            onChange={(e) => pick(result.find((x) => x.id === e.target.value))}
-          >
-            <option value="">请选择用户</option>
-            {result.map((x) => (
-              <option key={x.id} value={x.id}>
-                ID {x.member_no}　{x.email}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      <small>该用户将使用原邮箱和密码登录客服端。专职坐席仅获得客服权限。</small>
-    </>
-  )
-}
-
-function SeatEditor({ seat, close }: { seat?: Seat; close: () => void }) {
+function SeatEditor({ seat, close }: { seat: Seat; close: () => void }) {
   const { api, notify, reload } = useApp()
   const { busy, submit } = useTask()
-  const joining = !!seat && notJoined(seat)
-  const [account, pick] = useState<Candidate>()
-  const [enabled, enable] = useState(joining || (seat?.seat_enabled ?? true))
+  const [enabled, enable] = useState(seat?.seat_enabled ?? true)
   const [mode, setMode] = useState<Seat['mode']>(seat?.mode ?? 'auto')
   const [start, setStart] = useState(clock(seat?.start_min ?? 540))
   const [end, setEnd] = useState(clock(seat?.end_min ?? 1080))
@@ -293,7 +201,7 @@ function SeatEditor({ seat, close }: { seat?: Seat; close: () => void }) {
   const invalidTime = mode === 'schedule' && start === end
   const blocked = !enabled && !!seat?.chats.length
   const save = submit(async (fields) => {
-    if ((!account && !seat) || blocked || invalidTime) return
+    if (blocked || invalidTime) return
     const name = field(fields, 'name')
     if (!name || new TextEncoder().encode(name).length > 90) {
       fail('请填写坐席名称，最多 30 个汉字或 90 个英文字母。')
@@ -302,22 +210,19 @@ function SeatEditor({ seat, close }: { seat?: Seat; close: () => void }) {
     fail('')
     try {
       await api.request('/v1/admin/seats/settings', {
-        ...(seat
-          ? { id: seat.id, revision: seat.revision }
-          : { account: account!.id, revision: account!.revision }),
+        id: seat.id,
+        revision: seat.revision,
         name,
         enabled,
         mode,
         start: minutes(start || clock(seat?.start_min ?? 540)),
         end: minutes(end || clock(seat?.end_min ?? 1080)),
         autoAssign: fields.has('autoAssign'),
-        supervisor: fields.has('supervisor'),
-        capabilities: fields.getAll('capabilities'),
         capacity: Number(fields.get('capacity')),
       })
       close()
       reload()
-      notify(joining ? '已加入接待' : seat ? '坐席设置已保存' : '坐席已添加')
+      notify('坐席设置已保存')
     } catch (e) {
       if (e instanceof Fault && e.code === 'conflict') {
         reload()
@@ -327,23 +232,13 @@ function SeatEditor({ seat, close }: { seat?: Seat; close: () => void }) {
     }
   })
   return (
-    <Modal
-      drawer
-      editForm
-      title={joining ? '加入接待' : seat ? '编辑坐席' : '添加坐席'}
-      close={close}
-      locked={busy}
-    >
+    <Modal drawer editForm title={'编辑坐席'} close={close} locked={busy}>
       <form className="stack" onSubmit={save}>
         <fieldset className="stack" disabled={busy}>
           <legend>坐席信息</legend>
-          {seat ? (
-            <p className="caption">
-              ID {seat.member_no}　{seat.email}
-            </p>
-          ) : (
-            <SeatAccount pick={pick} />
-          )}
+          <p className="caption">
+            ID {seat.member_no}　{seat.email}
+          </p>{' '}
           <label>
             坐席名称
             <input
@@ -354,42 +249,21 @@ function SeatEditor({ seat, close }: { seat?: Seat; close: () => void }) {
               placeholder="向用户显示的客服名称"
             />
           </label>
-          {joining ? (
-            <small>加入后保留管理员权限，并可参与客服接待。</small>
-          ) : (
-            <label className="check">
-              <input
-                role="switch"
-                type="checkbox"
-                className="fleetSwitch"
-                checked={enabled}
-                onChange={(e) => enable(e.target.checked)}
-              />
-              启用坐席
-            </label>
-          )}
-          {blocked ? (
-            <small role="alert">请先转交或退回进行中的会话，再停用坐席。</small>
-          ) : (
-            !enabled && (
-              <small>
-                {!seat || seat.seat_only
-                  ? '停用后将退出客服端，无法再以专职坐席身份登录。'
-                  : '停用后暂停客服接待，保留其他后台权限。'}
-              </small>
-            )
-          )}
           <label className="check">
             <input
               role="switch"
-              className="fleetSwitch"
               type="checkbox"
-              name="supervisor"
-              defaultChecked={seat?.supervisor}
+              className="fleetSwitch"
+              checked={enabled}
+              onChange={(e) => enable(e.target.checked)}
             />
-            客服主管
+            启用坐席
           </label>
-          <small>主管可查看团队会话并安排转交。</small>
+          {blocked ? (
+            <small role="alert">请先转交或退回进行中的会话，再停用坐席。</small>
+          ) : (
+            !enabled && <small>暂停接待，账号权限由用户管理设置。</small>
+          )}{' '}
         </fieldset>
         <fieldset className="stack" disabled={busy}>
           <legend>值班与接待</legend>
@@ -450,36 +324,21 @@ function SeatEditor({ seat, close }: { seat?: Seat; close: () => void }) {
               required
               min={1}
               max={50}
-              defaultValue={joining ? 5 : (seat?.max_capacity ?? 5)}
+              defaultValue={seat?.max_capacity ?? 5}
             />
           </label>
           <small>每人同时接待 1 至 50 个会话。修改上限时同步调整当前容量，坐席可自行调低。</small>
         </fieldset>
         <fieldset className="stack" disabled={busy}>
-          <legend>接待权限</legend>
-          <div className="two">
-            {Object.entries(capabilityLabels).map(([key, label]) => (
-              <label className="check" key={key}>
-                <input
-                  type="checkbox"
-                  name="capabilities"
-                  value={key}
-                  defaultChecked={seat?.capabilities?.includes(key) ?? true}
-                />
-                {label}
-              </label>
-            ))}
-          </div>
-          <small>诊断和刷新线路仍需用户授权。</small>
+          <legend>接待说明</legend>
+          <small>
+            管理员可以查看全部会话，员工仅可查看本人接待中的客户资料。诊断和刷新线路仍需用户授权。
+          </small>{' '}
         </fieldset>
         {error && <p role="alert">{error}</p>}
         <EditorBar busy={busy}>
-          <button
-            type="submit"
-            className="primary"
-            disabled={busy || (!seat && !account) || invalidTime || blocked}
-          >
-            {busy ? '保存中…' : joining ? '确认加入' : seat ? '保存' : '添加坐席'}
+          <button type="submit" className="primary" disabled={busy || invalidTime || blocked}>
+            {busy ? '保存中…' : '保存'}
           </button>
         </EditorBar>
       </form>
@@ -500,7 +359,7 @@ export function Seats() {
     [state, select] = useState('')
   const [returning, ask] = useState<{ id: string; owner: string; round: number }>()
   // Keep the editor's original revision when a background refresh updates the table.
-  const [editing, edit] = useState<Seat | 'add'>()
+  const [editing, edit] = useState<Seat>()
   const needle = q.trim().toLowerCase()
   const rows =
     data?.seats.filter((s) => {
@@ -530,10 +389,6 @@ export function Seats() {
       extra={
         <div className="actions">
           {can('members') && <button onClick={() => visit('members')}>管理用户权限</button>}
-          <button className="primary" onClick={() => edit('add')}>
-            <UserRoundPlus />
-            添加坐席
-          </button>
         </div>
       }
     >
@@ -578,10 +433,7 @@ export function Seats() {
                         {s.self && '（我）'}
                       </strong>
                       <small>{s.email}</small>
-                      <small>
-                        {s.role === 'manager' ? '管理员' : s.seat_only ? '专职坐席' : '员工'}
-                        {s.supervisor && ' · 主管'}
-                      </small>
+                      <small>{s.role === 'manager' ? '管理员' : '员工'}</small>
                     </>
                   ),
                 ],
@@ -629,9 +481,7 @@ export function Seats() {
                   '操作',
                   (s) => (
                     <>
-                      {s.editable && (
-                        <button onClick={() => edit(s)}>{notJoined(s) ? '加入接待' : '编辑坐席'}</button>
-                      )}
+                      {s.editable && <button onClick={() => edit(s)}>编辑坐席</button>}
                       <button onClick={() => pick(s.id)}>查看会话</button>
                     </>
                   ),
@@ -639,13 +489,11 @@ export function Seats() {
               ]}
             />
           ) : (
-            <Empty>{data.seats.length ? '没有符合条件的坐席' : '暂无坐席，请先添加坐席'}</Empty>
+            <Empty>{data.seats.length ? '没有符合条件的坐席' : '请在用户管理中开启员工权限'}</Empty>
           )}
         </>
       )}
-      {editing && (
-        <SeatEditor seat={editing === 'add' ? undefined : editing} close={() => edit(undefined)} />
-      )}
+      {editing && <SeatEditor seat={editing} close={() => edit(undefined)} />}
       {person && (
         <Modal
           detail="large"

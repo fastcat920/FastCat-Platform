@@ -64,6 +64,13 @@ func (s *Server) seatSettings(q *request) (any, error) {
 		!shortName.MatchString(v.ID+v.Account) || (v.Account != "" && v.Revision == 0) {
 		return nil, bad
 	}
+	if s.BootstrapManagerOnly {
+		if v.Account != "" {
+			return nil, forbidden
+		}
+		v.Supervisor = false
+		v.Capabilities = defaultSeatCapabilities
+	}
 	for i, capability := range v.Capabilities {
 		if !slices.Contains(defaultSeatCapabilities, capability) || slices.Contains(v.Capabilities[:i], capability) {
 			return nil, bad
@@ -81,7 +88,7 @@ func (s *Server) seatSettings(q *request) (any, error) {
 		if q.staff.ID != "bootstrap" {
 			var ok bool
 			if e := tx.QueryRow(q, `SELECT EXISTS(SELECT FROM staff s JOIN accounts a ON a.id=s.account_id
- WHERE s.id=$1 AND s.enabled AND s.role='manager' AND NOT s.pending_review AND a.closed_at=0 AND NOT a.suspended)`, q.staff.ID).Scan(&ok); e != nil {
+ WHERE s.id=$1 AND s.enabled AND s.role='manager' AND a.closed_at=0 AND NOT a.suspended)`, q.staff.ID).Scan(&ok); e != nil {
 				return e
 			}
 			if !ok {
@@ -107,11 +114,11 @@ func (s *Server) seatSettings(q *request) (any, error) {
 		var primaryManager, employee, only bool
 		if e := tx.QueryRow(q, `SELECT s.account_id,s.role='manager',s.employee,(s.seat_only AND s.role<>'manager')
  FROM staff s JOIN accounts a ON a.id=s.account_id
- WHERE s.id=$1 AND s.enabled AND NOT s.pending_review AND a.closed_at=0 AND NOT a.suspended
+ WHERE s.id=$1 AND s.enabled AND a.closed_at=0 AND NOT a.suspended
  AND (s.role IN ('manager','support') OR s.employee) FOR UPDATE OF a,s`, v.ID).Scan(&uid, &primaryManager, &employee, &only); e != nil {
 			return e
 		}
-		joining := primaryManager && !employee
+		joining := !s.BootstrapManagerOnly && primaryManager && !employee
 		if joining && (q.staff.ID != v.ID || !*v.Enabled) {
 			return forbidden
 		}

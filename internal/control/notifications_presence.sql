@@ -20,8 +20,8 @@ $$;
 
 CREATE OR REPLACE FUNCTION notification_desk_eligible(who text) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT EXISTS(SELECT FROM staff s JOIN accounts a ON a.id=s.account_id LEFT JOIN notification_duty d ON s.id=d.staff_id
- WHERE s.id=who AND s.enabled AND NOT s.pending_review AND NOT a.suspended AND a.closed_at=0
- AND (s.employee OR s.role='support') AND coalesce(d.seat_enabled,true))
+ WHERE s.id=who AND s.enabled AND NOT a.suspended AND a.closed_at=0
+ AND (s.role='manager' OR (s.employee AND s.role='support')) AND coalesce(d.seat_enabled,true))
 $$;
 
 CREATE OR REPLACE FUNCTION notification_on_duty(who text,ts bigint) RETURNS boolean LANGUAGE sql STABLE AS $$

@@ -53,8 +53,8 @@ func (s *Server) noticeSettings(q *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	members, err := projection(q, s.DB, `SELECT s.account_id AS uid,s.name,s.role='manager' AS admin,(s.employee OR s.role='support') AS support
- FROM staff s JOIN accounts a ON a.id=s.account_id WHERE s.enabled AND NOT s.pending_review AND NOT a.suspended AND a.closed_at=0 ORDER BY s.name`)
+	members, err := projection(q, s.DB, `SELECT s.account_id AS uid,s.name,s.role='manager' AS admin,(s.role='manager' OR (s.employee AND s.role='support')) AS support
+ FROM staff s JOIN accounts a ON a.id=s.account_id WHERE s.enabled AND NOT a.suspended AND a.closed_at=0 ORDER BY s.name`)
 	if err != nil {
 		return nil, err
 	}

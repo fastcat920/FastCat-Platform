@@ -87,13 +87,24 @@ func (s *Server) operator(q *request, token string) error {
  s.seat_only AND s.role<>'manager',coalesce(d.supervisor AND d.seat_enabled,false),NOT coalesce(d.seat_enabled,true),coalesce(d.capabilities,'{profile,orders,ai,diagnose,transfer}')
  FROM staff_sessions t JOIN staff s ON t.staff_id=s.id LEFT JOIN notification_duty d ON d.staff_id=s.id
  LEFT JOIN accounts a ON a.id=s.account_id
- WHERE s.enabled AND t.digest=$1 AND t.expires>$2 AND (a.id IS NULL OR (NOT a.suspended AND a.closed_at=0))
- AND (NOT s.seat_only OR s.role='manager' OR coalesce(d.seat_enabled,true))`, q.token, time.Now().Unix()).Scan(&q.staff.ID, &q.staff.Name, &q.staff.Role, &q.staff.Email, &q.staff.Enabled, &q.staff.Roles, &q.staff.Revision, &q.staff.PendingReview, &q.key, &q.seatOnly, &q.supervisor, &q.seatDisabled, &q.seatCaps)
+ WHERE s.enabled AND (NOT $3 OR (a.id IS NOT NULL AND (s.role='manager' OR (s.role='support' AND s.employee)))) AND t.digest=$1 AND t.expires>$2 AND (a.id IS NULL OR (NOT a.suspended AND a.closed_at=0))
+ AND (NOT s.seat_only OR s.role='manager' OR coalesce(d.seat_enabled,true))`, q.token, time.Now().Unix(), s.BootstrapManagerOnly).Scan(&q.staff.ID, &q.staff.Name, &q.staff.Role, &q.staff.Email, &q.staff.Enabled, &q.staff.Roles, &q.staff.Revision, &q.staff.PendingReview, &q.key, &q.seatOnly, &q.supervisor, &q.seatDisabled, &q.seatCaps)
 		if e != nil {
 			if errors.Is(e, pgx.ErrNoRows) {
 				q.w.Header().Set("X-FCP-Session", "expired")
 			}
 			return e
+		}
+		// The panel uses member switches. Legacy provisioning tools may still
+		// exercise the old role model outside the deployed panel.
+		if s.BootstrapManagerOnly {
+			if q.staff.Role != "manager" && q.staff.Role != "support" {
+				return forbidden
+			}
+			q.staff.Roles = []string{q.staff.Role}
+			q.seatOnly = q.staff.Role == "support"
+			q.supervisor = q.staff.Role == "manager"
+			q.seatCaps = defaultSeatCapabilities
 		}
 		if e = s.proof(q, q.key, token); e != nil {
 			return e
@@ -112,7 +123,7 @@ func (s *Server) operator(q *request, token string) error {
 }
 
 func (q *request) seatCan(action string) bool {
-	return q.staff.ID == "bootstrap" || slices.Contains(q.seatCaps, action)
+	return q.staff.HasRole("manager") || slices.Contains(q.seatCaps, action)
 }
 
 // Keep the limited identity out of member, billing and publishing actions,
@@ -364,7 +375,7 @@ func (s *Server) staffLogin(q *request) (any, error) {
 	var r api.StaffAuth
 	var hash []byte
 	u := &r.Staff
-	e := s.DB.QueryRow(q, "SELECT "+staffFields+",secret FROM staff WHERE email=$1 AND enabled AND NOT EXISTS(SELECT FROM accounts a WHERE a.id=staff.account_id AND (a.suspended OR a.closed_at<>0)) AND (NOT seat_only OR role='manager' OR NOT EXISTS(SELECT FROM notification_duty d WHERE d.staff_id=staff.id AND NOT d.seat_enabled))", email(v.Email)).Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.Enabled, &u.Roles, &u.Revision, &u.PendingReview, &hash)
+	e := s.DB.QueryRow(q, "SELECT "+staffFields+",secret FROM staff WHERE email=$1 AND enabled AND (NOT $2 OR (account_id IS NOT NULL AND (role='manager' OR (role='support' AND employee)))) AND NOT EXISTS(SELECT FROM accounts a WHERE a.id=staff.account_id AND (a.suspended OR a.closed_at<>0)) AND (NOT seat_only OR role='manager' OR NOT EXISTS(SELECT FROM notification_duty d WHERE d.staff_id=staff.id AND NOT d.seat_enabled))", email(v.Email), s.BootstrapManagerOnly).Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.Enabled, &u.Roles, &u.Revision, &u.PendingReview, &hash)
 	if errors.Is(e, pgx.ErrNoRows) {
 		bcrypt.GenerateFromPassword([]byte(v.Password), bcrypt.DefaultCost)
 		return nil, unauthorized

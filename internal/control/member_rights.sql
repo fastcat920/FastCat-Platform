@@ -41,3 +41,14 @@ BEGIN
   ALTER TABLE accounts ADD UNIQUE(member_no);
  END IF;
 END $$;
+
+-- Retire legacy review flags only for linked, enabled panel identities.
+-- Keep the column for rolling upgrades. Re-running migration is a no-op.
+WITH transitioned AS (
+ UPDATE staff s SET pending_review=false,revision=revision+1
+ FROM accounts a WHERE a.id=s.account_id AND s.enabled AND s.pending_review
+ AND (s.role='manager' OR (s.role='support' AND s.employee))
+ AND NOT a.suspended AND a.closed_at=0 RETURNING s.account_id
+)
+INSERT INTO audit_events(id,actor,role,action,target,outcome)
+ SELECT gen_random_uuid()::text,'system','system','staff.review.retired',account_id,'ok' FROM transitioned;

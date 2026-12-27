@@ -17,7 +17,7 @@ CREATE INDEX IF NOT EXISTS notification_view ON notification_presence(thread_id,
 CREATE OR REPLACE FUNCTION notification_on_duty(who text,ts bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT EXISTS(SELECT FROM staff s JOIN accounts a ON a.id=s.account_id LEFT JOIN notification_duty d ON s.id=d.staff_id
  CROSS JOIN LATERAL (SELECT ((ts+28800)%86400)/60 AS minute) t
- WHERE s.id=who AND s.enabled AND NOT s.pending_review AND NOT a.suspended AND a.closed_at=0 AND (s.employee OR s.role='support')
+ WHERE s.id=who AND s.enabled AND NOT a.suspended AND a.closed_at=0 AND (s.role='manager' OR (s.employee AND s.role='support'))
  AND CASE coalesce(d.mode,'auto')
  WHEN 'off' THEN false WHEN 'on' THEN true
  WHEN 'schedule' THEN CASE WHEN d.start_min<d.end_min THEN t.minute>=d.start_min AND t.minute<d.end_min ELSE t.minute>=d.start_min OR t.minute<d.end_min END
