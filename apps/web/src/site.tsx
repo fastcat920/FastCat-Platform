@@ -1,43 +1,30 @@
+import { richColors } from './rich-colors'
+import Markdown from 'react-markdown'
 import { useSpace, type PageKey } from './workspace'
 import { useState } from 'react'
 import { Monitor, Smartphone } from 'lucide-react'
 import { useApp, useLoad, useTask, Card, Modal, Line } from './ui'
 
-function inline(text: string) {
-  return text.split(/(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/gi).map((segment, i) => {
-    const match = /^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/i.exec(segment)
-    return match ? (
-      <a key={i} href={match[2]} target="_blank" rel="noopener noreferrer">
-        {match[1]}
-      </a>
-    ) : (
-      segment
-    )
-  })
-}
-// Deliberately small, non-HTML format. Preview and the public pages share a renderer.
 export function RichText({ body }: { body: string }) {
-  const blocks = body.replaceAll('\r', '').split(/\n{2,}/)
   return (
     <div className="reading">
-      {blocks.map((v, i) => {
-        const lines = v.split('\n')
-        return lines.every((s) => /^[*-] /.test(s)) ? (
-          <ul key={i}>
-            {lines.map((s, j) => (
-              <li key={j}>{inline(s.slice(2))}</li>
-            ))}
-          </ul>
-        ) : (
-          lines.map((s, j) =>
-            /^#{1,3} /.test(s) ? (
-              <h3 key={i + '-' + j}>{inline(s.replace(/^#{1,3} /, ''))}</h3>
+      <Markdown
+        rehypePlugins={[richColors]}
+        skipHtml
+        disallowedElements={['img']}
+        components={{
+          a: ({ href, children }) =>
+            href && /^https?:\/\//i.test(href) ? (
+              <a href={href} target="_blank" rel="noopener noreferrer">
+                {children}
+              </a>
             ) : (
-              <p key={i + '-' + j}>{inline(s)}</p>
+              <>{children}</>
             ),
-          )
-        )
-      })}
+        }}
+      >
+        {body}
+      </Markdown>
     </div>
   )
 }

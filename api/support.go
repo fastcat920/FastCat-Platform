@@ -1,6 +1,11 @@
 package api
 
 type Thread struct {
+	Subject       string `json:"subject,omitempty"`
+	Progress      string `json:"progress,omitempty"`
+	Priority      int    `json:"priority"`
+	Due           int64  `json:"due,omitempty"`
+	DeskRevision  int64  `json:"desk_revision,omitempty"`
 	Rating        int    `json:"rating,omitempty"`
 	CanRate       bool   `json:"can_rate,omitempty"`
 	State         string `json:"state"`
@@ -66,6 +71,7 @@ type Consent struct {
 	Owner   string `json:"owner,omitempty"`
 }
 type ServiceReport struct {
+	RefreshState    string `json:"refresh_state,omitempty"`
 	Plan            string `json:"plan"`
 	Expires         int64  `json:"expires"`
 	Quota           int64  `json:"quota"`
@@ -93,6 +99,7 @@ type DraftRequest struct {
 	Revision int64  `json:"revision"`
 }
 type Suggestion struct {
+	Score int `json:"score,omitempty"`
 	Article
 	CanDraft bool `json:"can_draft,omitempty"`
 }

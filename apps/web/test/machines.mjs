@@ -687,8 +687,7 @@ echo checked`,
         .evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
       'scrolling node toolbar at ' + width,
     )
-    const restore = game.getByRole('button', { name: '恢复表格' })
-    if (await restore.isVisible()) {
+    if (await game.locator('.byRow tbody tr').first().isVisible()) {
       const row = game.locator('.byRow tbody tr').first()
       assert.ok(
         await row.evaluate((tr) =>
@@ -698,7 +697,8 @@ echo checked`,
         ),
         '节点卡片字段应占满整行且不溢出',
       )
-      await restore.click()
+      if (width === 320) await shot('node-groups-compact')
+      continue
     }
     const edge = await game
       .locator('tbody tr')

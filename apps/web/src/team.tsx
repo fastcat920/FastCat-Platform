@@ -56,7 +56,7 @@ export function AuditTrail() {
   const rows = log.data || []
   const detail = rows.find((x) => x.id === open)
   return (
-    <Card title="操作审计" extra={<span className="caption">共 {log.total ?? '—'} 条</span>}>
+    <Card title="操作审计">
       {log.filter}
       {log.message || staff.message}
       {rows.length ? (
@@ -400,7 +400,7 @@ export function Seats() {
             可自动接待 {data.seats.filter((s) => s.available).length} 人 · 最早等待{' '}
             {data.oldest ? timestamp(data.oldest) : '—'}
           </p>
-          <ListFilter>
+          <ListFilter result={rows && '共 ' + rows.length + ' 人'}>
             <div className="finder">
               <input
                 aria-label="查找坐席"

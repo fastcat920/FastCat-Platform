@@ -328,6 +328,7 @@ function RemoteTable<T>({
   return (
     <Card title="邀请返佣" extra={<div className="actions marketTools">{tools}</div>}>
       <FieldFilter
+        result={rows && '本页 ' + rows.length + ' 条'}
         fields={fields}
         initial={conditions}
         apply={(next) => {

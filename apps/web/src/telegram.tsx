@@ -244,7 +244,7 @@ export function Telegram() {
         </div>
       }
     >
-      <ListFilter key={view}>
+      <ListFilter result={'共 ' + { channels, sources, deliveries }[view].length + ' 条'} key={view}>
         <div className="stack">
           <label>
             关键词

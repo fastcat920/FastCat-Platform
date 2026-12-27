@@ -45,7 +45,7 @@ func (f Failure) Unwrap() error { return ErrRequest }
 
 var publicTransport = downloads.Transport()
 
-func load(client http.RoundTripper, req *http.Request, limit int64) ([]byte, error) {
+func load(client http.RoundTripper, req *http.Request, limit int64, stream ...Connection) ([]byte, error) {
 	if client == nil {
 		client = publicTransport
 	}
@@ -76,6 +76,9 @@ func load(client http.RoundTripper, req *http.Request, limit int64) ([]byte, err
 	if res.StatusCode < 200 || res.StatusCode >= 300 || res.ContentLength > limit {
 		return nil, ErrRequest
 	}
+	if len(stream) > 0 && stream[0].Emit != nil && strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		return stream[0].frames(res.Body)
+	}
 	b, e := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if e != nil || int64(len(b)) > limit || !utf8.Valid(b) {
 		return nil, ErrRequest
@@ -100,6 +103,7 @@ func Website(ctx context.Context, tr http.RoundTripper, source string) (string, 
 }
 
 type Connection struct {
+	Emit      func(string) error
 	Provider  string
 	Endpoint  string
 	Protocol  string
@@ -150,7 +154,10 @@ func (c Connection) request(ctx context.Context, action string, data any, result
 	} else {
 		return ErrRequest
 	}
-	raw, e := load(c.Transport, req, 4<<20)
+	if c.Emit != nil {
+		req.Header.Set("Accept", "text/event-stream")
+	}
+	raw, e := load(c.Transport, req, 4<<20, c)
 	if e != nil {
 		return e
 	}
@@ -189,6 +196,12 @@ func (c Connection) Complete(ctx context.Context, system, question string) (stri
 		messages = append([]map[string]string{{"role": "system", "content": system}}, messages...)
 	}
 	data["messages"] = messages
+	if c.Emit != nil {
+		data["stream"] = true
+		if c.Protocol == "openai" {
+			data["stream_options"] = map[string]bool{"include_usage": true}
+		}
+	}
 	var out struct {
 		Choices []struct {
 			Message struct{ Content string }

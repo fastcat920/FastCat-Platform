@@ -106,6 +106,11 @@ final class Link: Sendable {
   }
   deinit { FCClose(handle) }
   func stop() { FCStop(handle) }
+  func chatSignal(_ op: String) -> Bool {
+    guard let raw = FCInvoke(handle, op, "{}") else { return false }
+    defer { free(raw) }
+    return String(cString: raw) == "true"
+  }
   func send(_ data: Data) {
     data.withUnsafeBytes { p in
       _ = FCWrite(handle, p.bindMemory(to: UInt8.self).baseAddress, Int32(p.count))
@@ -164,6 +169,21 @@ final class Link: Sendable {
 }
 
 actor API {
+  func waitForChat(fallback: UInt64) async {
+    guard let link, !Task.isCancelled else { return }
+    let synced = await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        DispatchQueue.global(qos: .utility).async {
+          continuation.resume(returning: link.chatSignal("chatWait"))
+        }
+      }
+    } onCancel: {
+      _ = link.chatSignal("chatStop")
+    }
+    if !synced && !Task.isCancelled {
+      try? await Task.sleep(nanoseconds: fallback * 1_000_000_000)
+    }
+  }
   private var link: Link?
   func call(_ op: String, _ data: Fields = [:]) throws -> Value {
     if link == nil { link = try Link(create: true) }

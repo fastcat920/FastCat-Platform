@@ -134,3 +134,29 @@ func TestDeskQueuePreviewScope(t *testing.T) {
 	page = preview(b)
 	expect(t, len(page.Messages) == 1 && page.Messages[0].Text == "next" && !page.More && page.Thread.Round == 2, "preview leaked a prior round")
 }
+
+func TestDeskFollow(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	ctx := t.Context()
+	a, _ := f.staffAccount(t, "seat1", "support")
+	b, _ := f.staffAccount(t, "seat2", "support")
+	g := f.guestClient(t)
+	var thread api.Thread
+	must(t, g.Do(ctx, "POST", "/v1/support/open", nil, &thread))
+	send := func(key string) {
+		must(t, g.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: thread.ID, Key: key, Text: "hello"}, nil))
+	}
+	send("first")
+	path := "/v1/admin/support/" + thread.ID + "/"
+	must(t, a.Do(ctx, "POST", path+"claim", nil, nil))
+	r := fetchDeskQueue(t, a, "mine", "", 0).Items[0]
+	in := map[string]any{"priority": 3, "subject": "billing", "progress": "follow", "due": time.Now().Unix() + 600, "round": r.Round, "revision": r.DeskRevision}
+	expect(t, b.Do(ctx, "POST", path+"case", in, nil) != nil, "non-owner edited case")
+	must(t, a.Do(ctx, "POST", path+"case", in, nil))
+	expect(t, a.Do(ctx, "POST", path+"case", in, nil) != nil, "stale edit")
+	expect(t, fetchDeskQueue(t, a, "follow", "", 0).Total == 1, "no follow")
+	must(t, g.Do(ctx, "GET", "/v1/support/status", nil, &thread))
+	expect(t, thread.Subject == "" && thread.Due == 0, "private case exposed")
+	send("next")
+	expect(t, fetchDeskQueue(t, a, "follow", "", 0).Total == 0, "customer reply did not reopen")
+}

@@ -88,6 +88,10 @@
             _ = try await api.call("supportPresence", ["thread": item["id"], "visible": true])
             let r = try await api.call("supportMessages", thread)
             _ = try await api.call("supportPresence", ["thread": item["id"], "visible": false])
+            let info = r["thread"]
+            _ = try await api.call("deskCase", ["id":item["id"],"round":info["round"],"revision":info["desk_revision"],"subject":"连接问题","priority":3,"progress":"follow","due":.number(Int(Date().timeIntervalSince1970)+3600)])
+            let follow = try await api.call("deskQueue", ["view":"follow"])
+            guard follow["items"].items.first?["subject"].string == "连接问题" else { throw Failure("case_sync") }
             var draft = ChatDraft()
             draft.edit("draft")
             drafts.save(draft, for: r["thread"])

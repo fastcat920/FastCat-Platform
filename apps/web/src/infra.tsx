@@ -242,7 +242,7 @@ function ConfigHistory() {
     },
   )
   return (
-    <Card title="发布记录" extra={<span className="caption">共 {h.total ?? '—'} 条</span>}>
+    <Card title="发布记录">
       {h.filter}
       {h.message ??
         (h.data?.length ? (

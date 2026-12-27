@@ -122,7 +122,7 @@ struct DeskNotifications: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           if model.sheet == .noticeSettings || model.sheet == .duty {
-            Button(tr("返回")) { model.sheet = .notices }
+            Button(tr("返回")) { model.sheet = model.tab == .notices ? nil : .notices }
           }
         }
         ToolbarItem(placement: .confirmationAction) {

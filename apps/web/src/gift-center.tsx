@@ -433,7 +433,7 @@ function CardList({ batch, open }: { batch: GiftBatch; open: (p: Panel) => void 
   return (
     <Card title="卡片明细">
       {checked && <GiftEffect batch={batch} card={checked} close={() => check(undefined)} />}
-      <ListFilter>
+      <ListFilter result={data && '本页 ' + Math.min(50, data.length) + ' 条'}>
         <form
           className="finder"
           onSubmit={(e) => {

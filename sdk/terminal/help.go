@@ -94,6 +94,7 @@ var deskRoutes = map[string]string{
 	"claim":             "POST admin/support/{id}/claim",
 	"release":           "POST admin/support/{id}/release",
 	"close":             "POST admin/support/{id}/close",
+	"deskCase":          "POST admin/support/{id}/case",
 	"deskQueue":         "POST admin/support/queue",
 	"deskPreview":       "POST admin/support/{id}/preview",
 	"deskContext":       "POST admin/support/{id}/context",

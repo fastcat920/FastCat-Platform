@@ -1,3 +1,4 @@
+const brandLogo = new URL('../../../design/brand/drawable-nodpi/fastcat_logo.png', import.meta.url).href
 import { createPortal } from 'react-dom'
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
@@ -443,7 +444,7 @@ export function Feedback({ message, error }: { message: string; error: boolean }
 export function Brand() {
   return (
     <div className="brand">
-      <img src="/mark.svg" height="36" width="36" alt="" />
+      <img src={brandLogo} height="36" width="36" alt="" />
       FastCat
     </div>
   )

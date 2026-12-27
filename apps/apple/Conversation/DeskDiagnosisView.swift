@@ -63,6 +63,7 @@
           if valid {
             Section(tr("仅供坐席参考")) {
               Text(report["finding"].string).font(.headline)
+              if !report["refresh_state"].string.isEmpty { Text(report["refresh_state"].string) }
               Text(report["advice"].string)
               row(tr("检查时间"), stamp("checked_at"))
               row(tr("授权至"), stamp("authorized_until"))

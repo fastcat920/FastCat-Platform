@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { aiBase, References, type Closing } from './assistant-common'
 import { Empty, Modal, field, useApp, useLoad, useTask } from './ui'
 import type { AIAgent, AIAnswer, KnowledgeMatch } from './contracts'
@@ -20,6 +20,9 @@ export function AssistantDraft({ selected, thread, onDraft, current, close }: Pr
   const [matches, found] = useState<KnowledgeMatch[]>()
   const [simulate, setSimulate] = useState(true)
   const [question, ask] = useState('')
+  const controller = useRef<AbortController | null>(null)
+  const [partial, stream] = useState('')
+  useEffect(() => () => controller.current?.abort(), [])
   const choice = selected || data?.find((a) => a.id === agent) || data?.[0]
   function insert(text: string) {
     if (!onDraft) return
@@ -44,26 +47,38 @@ export function AssistantDraft({ selected, thread, onDraft, current, close }: Pr
             found(undefined)
             manual(false)
             const start = performance.now()
-            const result = await api
-              .request<AIAnswer>(aiBase + (thread ? 'draft' : 'debug'), {
-                simulation: !thread && f.get('simulation') === 'yes',
-                previous:
-                  !thread && selected && simulate
-                    ? String(f.get('previous') || '')
-                        .trim()
-                        .split('\n')
-                        .filter(Boolean)
-                    : [],
-                agent: choice.id,
-                revision: choice.revision,
-                thread,
-                question: field(f, 'question'),
-              })
+            const input = {
+              simulation: !thread && f.get('simulation') === 'yes',
+              previous:
+                !thread && selected && simulate
+                  ? String(f.get('previous') || '')
+                      .trim()
+                      .split('\n')
+                      .filter(Boolean)
+                  : [],
+              agent: choice.id,
+              revision: choice.revision,
+              thread,
+              question: field(f, 'question'),
+            }
+            const ctrl = new AbortController()
+            controller.current = ctrl
+            stream('')
+            const result = await (
+              thread
+                ? api.draftStream<AIAnswer>(input, ctrl.signal, stream)
+                : api.request<AIAnswer>(aiBase + 'debug', input)
+            )
               .catch((err) => {
+                if (ctrl.signal.aborted) return undefined
                 manual(true)
                 throw err
               })
-              .finally(() => record(Math.round(performance.now() - start)))
+              .finally(() => {
+                controller.current = null
+                stream('')
+                record(Math.round(performance.now() - start))
+              })
             show(result)
           })}
         >
@@ -168,6 +183,16 @@ export function AssistantDraft({ selected, thread, onDraft, current, close }: Pr
             </button>
           </div>
         </form>
+        {thread && busy && controller.current && (
+          <>
+            <div className="aiPlain" role="status">
+              {partial || '正在生成…'}
+            </div>
+            <button type="button" onClick={() => controller.current?.abort()}>
+              停止生成
+            </button>
+          </>
+        )}
         {matches &&
           (matches.length ? (
             matches.map((m) => (
@@ -202,7 +227,18 @@ export function AssistantDraft({ selected, thread, onDraft, current, close }: Pr
                 {answer.model} · {elapsed} ms
               </small>
             </div>
-            <div className="aiResult aiPlain">{answer.text}</div>
+            {thread ? (
+              <label>
+                编辑回复
+                <textarea
+                  rows={6}
+                  value={answer.text}
+                  onChange={(e) => show({ ...answer, text: e.target.value })}
+                />
+              </label>
+            ) : (
+              <div className="aiResult aiPlain">{answer.text}</div>
+            )}
             {answer.context?.length ? (
               <details>
                 <summary>

@@ -1,3 +1,4 @@
+import { RichText } from './site'
 import { useEffect, useState } from 'react'
 import { CircleCheck, Clock, ShoppingBag, Ticket } from 'lucide-react'
 import { Fault, describe, key } from './api'
@@ -105,7 +106,9 @@ export function Shop({
               <OfferPrice offer={p.offer} listPrice={price} />
               <Line label="每月流量">{bytes(p.quota)}</Line>
               <Line label="授权设备">{p.devices} 台</Line>
-              <p className="details">{p.description}</p>
+              <div className="details">
+                <RichText body={p.description || ''} />
+              </div>
               <button
                 className="primary full"
                 disabled={!!p.offer?.blocked}

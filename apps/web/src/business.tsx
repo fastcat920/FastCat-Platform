@@ -50,6 +50,7 @@ function initial(search = ''): BookFilter {
   return { search, state: '', kind: '', from: 0, until: 0, offset: 0 }
 }
 type FilterProps = {
+  total?: number
   options: Record<string, string>
   filter: BookFilter
   change: (v: BookFilter) => void
@@ -57,10 +58,10 @@ type FilterProps = {
   ledger?: boolean
   withdraw?: boolean
 }
-function Filters({ options, filter, change, placeholder, ledger, withdraw }: FilterProps) {
+function Filters({ total, options, filter, change, placeholder, ledger, withdraw }: FilterProps) {
   const { notify } = useApp()
   return (
-    <ListFilter>
+    <ListFilter result={total != null ? '共 ' + total + ' 笔' : undefined}>
       <form
         className="finder"
         onSubmit={(e) => {
@@ -161,7 +162,7 @@ function Pager({
       >
         上一页
       </button>
-      第 {filter.offset / 50 + 1} 页 · 共 {total} 条
+      第 {filter.offset / 50 + 1} 页
       <button
         disabled={filter.offset + 50 >= total}
         onClick={() => change({ ...filter, offset: filter.offset + 50 })}
@@ -199,7 +200,7 @@ export function Ledger() {
   })
   const [entry, show] = useState<Entry>()
   return (
-    <Card title="钱包流水" extra={data && <small>{data.total} 笔</small>}>
+    <Card title="钱包流水">
       {linked && (
         <div className="actions">
           <span>
@@ -219,6 +220,7 @@ export function Ledger() {
         </div>
       )}
       <Filters
+        total={data?.total}
         options={pockets}
         ledger
         placeholder="会员邮箱或关联订单号"
@@ -498,6 +500,7 @@ export function MarketingBook({ view: initialView, templateID }: { view: View; t
         </div>
       )}
       <Filters
+        total={data && (data[0]?.total ?? 0)}
         key={view}
         placeholder={searches[view]}
         options={Object.fromEntries(options[view].map((k) => [k, states[k]]))}
@@ -905,6 +908,7 @@ export function Approvals() {
         </div>
       )}
       <Filters
+        total={data && (data[0]?.total ?? 0)}
         filter={filter}
         options={{ ...results, ...stages }}
         withdraw

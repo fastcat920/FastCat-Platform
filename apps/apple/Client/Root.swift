@@ -86,7 +86,9 @@ struct Root: View {
         MainTabs().id(language)
       }
     }
+    #if !os(tvOS)
     .tint(appearance == .dark ? Color(red: 173 / 255, green: 190 / 255, blue: 1) : .fast)
+    #endif
     .environmentObject(model)
     .task {
       #if os(macOS)
@@ -231,29 +233,6 @@ struct Root: View {
     }
   }
 }
-struct Cat: Shape {
-  func path(in rect: CGRect) -> Path {
-    var p = Path()
-    p.move(to: CGPoint(x: 11, y: 45))
-    p.addLine(to: CGPoint(x: 21, y: 13))
-    p.addLine(to: CGPoint(x: 31, y: 22))
-    p.addLine(to: CGPoint(x: 43, y: 22))
-    p.addLine(to: CGPoint(x: 52, y: 14))
-    p.addLine(to: CGPoint(x: 51, y: 44))
-    p.addLine(to: CGPoint(x: 19, y: 44))
-    p.addQuadCurve(to: CGPoint(x: 15, y: 48), control: CGPoint(x: 14, y: 44))
-    p.addLine(to: CGPoint(x: 52, y: 48))
-    p.addLine(to: CGPoint(x: 52, y: 51))
-    p.addLine(to: CGPoint(x: 16, y: 51))
-    p.addQuadCurve(to: CGPoint(x: 11, y: 45), control: CGPoint(x: 10, y: 51))
-    p.closeSubpath()
-    for x in [34.0, 44.0] {
-      p.addRoundedRect(
-        in: CGRect(x: x, y: 29, width: 4, height: 3), cornerSize: .init(width: 1, height: 1))
-    }
-    return p.applying(.init(scaleX: rect.width / 64, y: rect.height / 64))
-  }
-}
 struct SignIn: View {
   @AppStorage(InterfaceLanguage.key) private var language = "system"
   @EnvironmentObject private var model: Member
@@ -272,23 +251,33 @@ struct SignIn: View {
     VStack(spacing: 16) {
       if !register {
         HStack(spacing: 12) {
-          Cat().fill(.white, style: FillStyle(eoFill: true)).frame(width: 52, height: 52)
-            .background(Color.fast, in: RoundedRectangle(cornerRadius: 15))
+          BrandLogo()
+            .frame(width: 60, height: 60).accessibilityHidden(true)
           Text("FastCat").font(.largeTitle.bold())
         }.padding(.bottom, 8)
         if model.local { Text(tr("本地演练")).foregroundStyle(.secondary) }
       }
       VStack(alignment: .leading, spacing: 8) {
         Label(tr("邮箱"), systemImage: "envelope").font(.subheadline).foregroundStyle(.secondary)
+        #if os(tvOS) && targetEnvironment(simulator)
+          TVLoginField(value: $email, label: tr("邮箱"), hint: "name@example.com", secure: false)
+            .frame(height: 82)
+        #else
       TextField(tr("邮箱"), text: $email, prompt: Text("name@example.com")).textContentType(.username)
         #if !os(macOS)
           .textInputAutocapitalization(.never)
         #endif
         .autocorrectionDisabled()
+        #endif
       }
       VStack(alignment: .leading, spacing: 8) {
         Label(tr("密码"), systemImage: "lock").font(.subheadline).foregroundStyle(.secondary)
+        #if os(tvOS) && targetEnvironment(simulator)
+          TVLoginField(value: $password, label: tr("密码"), hint: tr("密码至少 10 个字符"), secure: true, registering: register)
+            .frame(height: 82)
+        #else
         SecureField(tr("密码"), text: $password, prompt: Text(tr("密码至少 10 个字符"))).passwordPurpose(new: register)
+        #endif
       }
       if register {
         TextField(model.remote["invite_required"].flag ? tr("邀请码") : tr("邀请码（选填）"), text: $invite)
@@ -361,4 +350,87 @@ extension Color {
   let panelWidth: CGFloat = 920
 #else
   let panelWidth: CGFloat = 536
+#endif
+
+#if os(tvOS) && targetEnvironment(simulator)
+  // Device Hub maps Return to Next/Done in the system keyboard. Keep
+  // remote selections inside the editor until the user confirms.
+  private struct TVLoginField: View {
+    @Binding var value: String
+    let label: String
+    let hint: String
+    let secure: Bool
+    var registering = false
+    @State private var editing = false
+    @State private var draft = ""
+    @State private var upper = false
+    @State private var symbols = false
+    @FocusState private var focus: Int?
+
+    private func display(_ text: String) -> String {
+      text.isEmpty ? hint : secure ? String(repeating: "•", count: min(text.count, 40)) : text
+    }
+
+    private var keys: [Character] {
+      if symbols { return Array(##"!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~"##) }
+      let letters = "abcdefghijklmnopqrstuvwxyz"
+      return Array((upper ? letters.uppercased() : letters) + "0123456789@._-")
+    }
+
+    var body: some View {
+      Button {
+        draft = value
+        upper = false
+        symbols = false
+        editing = true
+      } label: {
+        Text(display(value)).lineLimit(1).truncationMode(.head)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .accessibilityLabel(label)
+      .fullScreenCover(isPresented: $editing, onDismiss: { draft = "" }) {
+        VStack(spacing: 28) {
+          Text(label).font(.title2.bold())
+          Text(display(draft)).lineLimit(1).truncationMode(.head)
+            .frame(maxWidth: .infinity, alignment: .leading).padding()
+            .background(.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 18))
+          let chars = keys
+          VStack(spacing: 20) {
+            ForEach(0..<4, id: \.self) { row in
+              HStack(spacing: 18) {
+                ForEach(0..<10, id: \.self) { column in
+                  let i = row * 10 + column
+                  if i < chars.count {
+                    Button { draft.append(chars[i]) } label: {
+                      Text(String(chars[i])).font(.title3.monospaced()).frame(width: 66)
+                    }.focused($focus, equals: i)
+                  }
+                }
+              }
+            }
+          }
+          HStack(spacing: 22) {
+            Button(upper ? "abc" : "ABC") { symbols = false; upper.toggle() }
+            Button(symbols ? "abc123" : "#+=") { symbols.toggle() }
+            Button("␣") { draft.append(" ") }
+            Button { if !draft.isEmpty { draft.removeLast() } } label: { Image(systemName: "delete.left") }
+            Button(tr("取消")) { editing = false }
+            Button(tr("确定")) { value = draft; editing = false }.buttonStyle(.borderedProminent)
+          }
+          if secure {
+            SecureField(label, text: $draft).passwordPurpose(new: registering)
+          } else {
+            TextField(label, text: $draft).textContentType(.username)
+              .textInputAutocapitalization(.never).autocorrectionDisabled()
+          }
+        }
+        .frame(maxWidth: 1350)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(white: 0.105).ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .onAppear { focus = 0 }
+        .onExitCommand { editing = false }
+      }
+    }
+  }
 #endif

@@ -22,7 +22,7 @@ func (s *Server) identityRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/admin/cloud-references", s.wrap(s.cloudReferences, "admin"))
 	m.HandleFunc("GET /v1/admin/cloud-hosts", s.wrap(s.listCloudHosts, "admin"))
 	m.HandleFunc("POST /v1/admin/cloud-hosts/{id}", s.wrap(s.linkCloudHost, "admin"))
-	m.HandleFunc("POST /v1/admin/network/preview", s.wrap(s.previewDelivery, "admin"))
+
 	m.HandleFunc("GET /v1/admin/members/{id}/entitlements", s.wrap(s.entitlements, "admin"))
 	m.HandleFunc("GET /v1/admin/orders/{id}/history", s.wrap(s.orderHistory, "admin"))
 	m.HandleFunc("GET /v1/admin/members/{id}/activity", s.wrap(s.memberActivity, "admin"))

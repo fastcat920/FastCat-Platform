@@ -12,6 +12,7 @@ import (
 )
 
 func (s *Server) deskQueueRoutes(m *http.ServeMux) {
+	m.HandleFunc("POST /v1/admin/support/{id}/case", s.wrap(s.editCase, "admin"))
 	m.HandleFunc("POST /v1/admin/support/queue", s.wrap(s.searchDeskQueue, "admin"))
 	m.HandleFunc("POST /v1/admin/support/{id}/preview", s.wrap(s.previewDeskThread, "admin"))
 }
@@ -21,7 +22,7 @@ func (s *Server) deskQueueRoutes(m *http.ServeMux) {
 // Legacy conversations without a round snapshot fall back to the last
 // human author only when no more authoritative seat identifier exists.
 const deskQueueScope = `WITH source AS (
- SELECT t.id,t.account_id,t.latest,t.member_seen,t.staff_seen,t.round_no,t.channel,t.closed,t.assigned,
+ SELECT t.desk_subject,t.desk_priority,t.desk_due,t.desk_progress,t.desk_revision,t.id,t.account_id,t.latest,t.member_seen,t.staff_seen,t.round_no,t.channel,t.closed,t.assigned,
  a.email,a.member_no,w.waiting_since,
  CASE WHEN t.closed THEN coalesce(nullif(r.seat,''),nullif(t.last_seat,''),(
  SELECT m.actor FROM support_messages m WHERE m.thread_id=t.id AND m.round_no=t.round_no
@@ -49,20 +50,24 @@ const deskQueueScope = `WITH source AS (
 // Column order follows readThread. Neither list nor preview needs any
 // diagnostic authorizations, refresh tokens, or device session information.
 const deskQueueFields = `SELECT v.id,v.member,coalesce(v.email,''),coalesce(v.responsible,''),coalesce(f.name,''),v.closed,v.latest,
- v.member_seen,v.staff_seen,v.unread,0::bigint,0::bigint,''::text,''::text,v.round_no,v.channel,v.state,coalesce(v.waiting_since,0),0,false
+ v.member_seen,v.staff_seen,v.unread,0::bigint,0::bigint,''::text,''::text,v.round_no,v.channel,v.state,coalesce(v.waiting_since,0),0,false,v.desk_subject,v.desk_priority,v.desk_due,v.desk_progress,v.desk_revision
  FROM visible v LEFT JOIN staff f ON f.id=v.responsible `
 
 var deskQueueViews = map[string]string{
-	"open":    "NOT v.closed",
-	"waiting": "v.state='waiting'",
-	"mine":    "v.state='human' AND v.own",
-	"ai":      "v.state='ai'",
-	"overdue": "v.overdue",
-	"closed":  "v.closed",
-	"unread":  "NOT v.closed AND v.unread>0",
-	"guest":   "NOT v.closed AND NOT v.member",
-	"member":  "NOT v.closed AND v.member",
-	"all":     "true",
+	"open":     "NOT v.closed",
+	"follow":   "v.state='human' AND v.desk_progress='follow'",
+	"customer": "v.state='human' AND v.desk_progress='customer'",
+	"resolved": "v.state='human' AND v.desk_progress='resolved'",
+	"urgent":   "NOT v.closed AND v.desk_priority=3",
+	"waiting":  "v.state='waiting'",
+	"mine":     "v.state='human' AND v.own",
+	"ai":       "v.state='ai'",
+	"overdue":  "v.overdue",
+	"closed":   "v.closed",
+	"unread":   "NOT v.closed AND v.unread>0",
+	"guest":    "NOT v.closed AND NOT v.member",
+	"member":   "NOT v.closed AND v.member",
+	"all":      "true",
 }
 
 func deskQueueRow(r pgx.Row, q *request) (api.Thread, error) {
@@ -116,7 +121,7 @@ func (s *Server) searchDeskQueue(q *request) (any, error) {
 		// Only server-owned filter expressions enter SQL. Stable key ordering
 		// keeps the two prepared statements reusable across page requests.
 		var counts []string
-		for _, key := range []string{"open", "waiting", "mine", "ai", "overdue", "closed", "unread", "guest", "member", "all"} {
+		for _, key := range []string{"follow", "customer", "resolved", "urgent", "open", "waiting", "mine", "ai", "overdue", "closed", "unread", "guest", "member", "all"} {
 			if key != "all" || supervisor {
 				counts = append(counts, "'"+key+"',count(*) FILTER (WHERE "+deskQueueViews[key]+")")
 			}
@@ -126,7 +131,7 @@ func (s *Server) searchDeskQueue(q *request) (any, error) {
 		}
 		result.Total = result.Counts[filter.View]
 		rows, e := tx.Query(q, deskQueueScope+deskQueueFields+" WHERE "+predicate+`
- ORDER BY CASE WHEN v.state='waiting' THEN 0 WHEN v.overdue THEN 1 ELSE 2 END,
+ ORDER BY CASE WHEN v.desk_priority=3 THEN 0 WHEN v.overdue OR (v.desk_due>0 AND v.desk_due<=$1) THEN 1 WHEN v.state='waiting' THEN 2 WHEN v.own AND v.unread>0 THEN 3 ELSE 4 END,v.desk_priority DESC,
  CASE WHEN v.state='waiting' OR v.overdue THEN coalesce(v.waiting_since,v.latest) END,
  v.latest DESC,v.id LIMIT $7 OFFSET $8`, append(args, filter.Limit, filter.Offset)...)
 		if e != nil {
@@ -193,4 +198,34 @@ func (s *Server) previewDeskThread(q *request) (any, error) {
 		return nil
 	})
 	return page, err
+}
+
+func (s *Server) editCase(q *request) (any, error) {
+	var v struct {
+		Subject, Progress    string
+		Priority             *int
+		Due, Round, Revision int64
+	}
+	if q.decode(&v) != nil || v.Priority == nil || *v.Priority < 0 || *v.Priority > 3 || v.Round < 1 || v.Revision < 1 || len([]rune(v.Subject)) > 80 || strings.ContainsAny(v.Subject, "\r\n\x00") {
+		return nil, bad
+	}
+	if !slices.Contains([]string{"active", "customer", "follow", "resolved"}, v.Progress) {
+		return nil, bad
+	}
+	if v.Progress == "follow" {
+		if v.Due <= time.Now().Unix() || v.Due > time.Now().AddDate(1, 0, 0).Unix() {
+			return nil, bad
+		}
+	} else {
+		v.Due = 0
+	}
+	tag, e := s.DB.Exec(q, `UPDATE support_threads SET desk_subject=$1,desk_priority=$2,desk_progress=$3,desk_due=$4,desk_revision=desk_revision+1
+ WHERE id=$5 AND assigned=$6 AND NOT closed AND round_no=$7 AND desk_revision=$8`, strings.TrimSpace(v.Subject), *v.Priority, v.Progress, v.Due, q.r.PathValue("id"), q.staff.ID, v.Round, v.Revision)
+	if e != nil {
+		return nil, e
+	}
+	if tag.RowsAffected() != 1 {
+		return nil, conflict
+	}
+	return api.Result{OK: true}, nil
 }

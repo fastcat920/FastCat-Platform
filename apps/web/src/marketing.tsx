@@ -65,6 +65,7 @@ export function MarketingList<T>({
   return (
     <Card title={title} extra={<div className="actions marketTools">{extra}</div>}>
       <FieldFilter
+        result={rows && '共 ' + rows.length + ' 条'}
         fields={fields}
         apply={(x) => {
           change(x)
@@ -83,7 +84,6 @@ export function MarketingList<T>({
           />
           {last > 0 && (
             <div className="actions">
-              <span>共 {rows.length} 条</span>
               <button disabled={!page} onClick={() => move(page - 1)}>
                 上一页
               </button>

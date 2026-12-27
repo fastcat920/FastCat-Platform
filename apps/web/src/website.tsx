@@ -1,3 +1,5 @@
+import { GuidePreview, groupGuides } from './guide-preview'
+const brandLogo = new URL('../../../design/brand/drawable-nodpi/fastcat_logo.png', import.meta.url).href
 import { useState } from 'react'
 import { ArrowRight, ArrowUpRight, Check, ChevronDown, Download, Menu, X } from 'lucide-react'
 import type { PublicPlan, Article } from './contracts'
@@ -94,7 +96,7 @@ function Landscape() {
         <g transform="translate(109 207)">
           <path d="m32 66-9-11h18z" fill="white" />
           <rect width="64" height="58" rx="15" fill="white" />
-          <image x="12" y="8" width="40" height="40" href="/mark.svg" />
+          <image x="12" y="8" width="40" height="40" href={brandLogo} />
         </g>
         <g stroke="#fff" strokeLinecap="round" strokeWidth="2" opacity=".72">
           <path d="M37 42h12m-6-6v12M592 416h12m-6-6v12" />
@@ -105,7 +107,7 @@ function Landscape() {
 }
 
 function SharedGuide({ id }: { id: string }) {
-  const valid = /^[\w-]{1,64}$/.test(id)
+  const valid = /^[1-9][0-9]{0,18}$/.test(id)
   const { data, message } = useLoad<Article>(valid ? '/v1/public/guides/' + id : null)
   return (
     <Modal
@@ -115,7 +117,7 @@ function SharedGuide({ id }: { id: string }) {
       }}
     >
       {data ? (
-        <RichText body={data.body} />
+        <GuidePreview body={data.body} />
       ) : valid ? (
         message || <Empty>正在读取指南…</Empty>
       ) : (
@@ -128,7 +130,7 @@ export function Website({ signedIn, guide = '' }: { signedIn: boolean; guide?: s
   const { features } = useApp()
   const shop = useLoad<PublicPlan[]>('/v1/public/store')
   const bulletins = usePublicBulletins(signedIn)
-  const articles = useLoad<Article[]>('/v1/public/articles/web')
+  const articles = useLoad<Article[]>('/v1/public/articles/web', 60000, true)
   const releases = useDownloads()
   const system = platforms.find((p) => p.id === detect())
   const packages =
@@ -258,7 +260,7 @@ export function Website({ signedIn, guide = '' }: { signedIn: boolean; guide?: s
                         最多 {p.devices} 台设备
                       </li>
                     </ul>
-                    {p.description && <p>{p.description}</p>}
+                    {p.description && <RichText body={p.description} />}
                     <a href={member + '?tab=shop&plan=' + encodeURIComponent(p.plan)}>
                       {signedIn ? '前往商店' : '登录查看优惠'}
                       <ArrowRight />
@@ -299,17 +301,20 @@ export function Website({ signedIn, guide = '' }: { signedIn: boolean; guide?: s
               </details>
             ))}
             {articles.message}
-            {articles.data
-              ?.filter((a) => a.kind === 'guide')
-              .map((a) => (
-                <details key={a.id}>
-                  <summary>
-                    {a.title}
-                    <ChevronDown />
-                  </summary>
-                  <RichText body={a.body} />
-                </details>
-              ))}
+            {groupGuides(articles.data).map(([name, list]) => (
+              <div key={name} className="publicGuideGroup">
+                <h3>{name}</h3>
+                {list.map((a) => (
+                  <details key={a.id}>
+                    <summary>
+                      {a.title}
+                      <ChevronDown />
+                    </summary>
+                    <GuidePreview body={a.body} />
+                  </details>
+                ))}
+              </div>
+            ))}
           </div>
         </section>
       </div>

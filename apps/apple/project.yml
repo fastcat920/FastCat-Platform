@@ -23,6 +23,8 @@ targetTemplates:
       - Client
       - UI
       - Conversation
+      - path: ../../design/brand/drawable-nodpi/fastcat_logo.png
+        buildPhase: resources
       - path: ../../design/i18n/client.en.json
         buildPhase: resources
       - path: client.json
@@ -82,6 +84,8 @@ targets:
       - Client
       - UI
       - Conversation
+      - path: ../../design/brand/drawable-nodpi/fastcat_logo.png
+        buildPhase: resources
       - path: ../../design/i18n/client.en.json
         buildPhase: resources
       - path: client.json
@@ -110,6 +114,8 @@ targets:
       - Client
       - UI
       - Conversation
+      - path: ../../design/brand/drawable-nodpi/fastcat_logo.png
+        buildPhase: resources
       - path: ../../design/i18n/client.en.json
         buildPhase: resources
       - path: client.json
@@ -224,6 +230,8 @@ targets:
       - Shared
       - UI
       - Conversation
+      - path: ../../design/brand/drawable-nodpi/fastcat_logo.png
+        buildPhase: resources
       - Desk
       - Client/NoticeBridge.swift
       - Client/AccountNotices.swift

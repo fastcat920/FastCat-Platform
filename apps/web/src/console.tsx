@@ -1,3 +1,4 @@
+import { RichEditor } from './rich-editor'
 import { EditorBar } from './ui'
 import { usePageState } from './page-state'
 import { FieldFilter, type Fields, type Condition, matches, yesNo } from './field-filter'
@@ -274,7 +275,12 @@ function Inventory() {
           </div>
         }
       >
-        <FieldFilter fields={fields} initial={criteria} apply={setCriteria} />
+        <FieldFilter
+          result={data && '共 ' + data.length + ' 个'}
+          fields={fields}
+          initial={criteria}
+          apply={setCriteria}
+        />
         {message}
         {data?.length ? (
           <AdminTable
@@ -462,10 +468,12 @@ function Inventory() {
               )}
               <small>可选择多个组，重复节点只下发一次。套餐上架前需有启用的节点。</small>
             </fieldset>
-            <label>
-              套餐说明
-              <textarea name="description" defaultValue={editing?.description} maxLength={1200} />
-            </label>
+            <RichEditor
+              name="description"
+              label="套餐说明"
+              initial={editing?.description}
+              limit={1200}
+            />
             <strong>周期定价</strong>
             <div className="two">
               {periods.map((n) => (
@@ -654,7 +662,7 @@ function EPay() {
         </div>
       }
     >
-      <ListFilter>
+      <ListFilter result={methods && '共 ' + methods.length + ' 个'}>
         <div className="finder">
           <input
             aria-label="查找支付渠道"

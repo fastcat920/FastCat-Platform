@@ -28,7 +28,7 @@ func startRound(q *request, tx pgx.Tx, t *api.Thread, now int64) error {
 		t.Round++
 	}
 	t.Channel = chatChannel(q)
-	_, err := tx.Exec(q, `UPDATE support_threads SET round_no=$2,channel=$3,closed=false,ai_active=false,human_only=false,last_seat='',moved_at=0 WHERE id=$1`, t.ID, t.Round, t.Channel)
+	_, err := tx.Exec(q, `UPDATE support_threads SET desk_subject='',desk_priority=1,desk_progress='active',desk_due=0,desk_revision=desk_revision+1,round_no=$2,channel=$3,closed=false,ai_active=false,human_only=false,last_seat='',moved_at=0 WHERE id=$1`, t.ID, t.Round, t.Channel)
 	if err != nil {
 		return err
 	}

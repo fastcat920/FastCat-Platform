@@ -97,7 +97,7 @@ export function Models() {
         </div>
       }
     >
-      {view !== 'usage' && filter}
+      {view !== 'usage' && filter(view === 'services' ? services.length : models.length)}
       <div className="aiToggle" role="group" aria-label="模型视图">
         {(Object.keys(modes) as (keyof typeof modes)[]).map((v) => (
           <button key={v} aria-pressed={view === v} onClick={() => change(v)}>
@@ -315,7 +315,7 @@ function Usage() {
           <Empty>{h.filtered ? '无符合条件的调用' : '暂无调用记录'}</Empty>
         ))}
       {h.pages}
-      <small>共 {h.total ?? '—'} 次调用。名称取自调用时的配置，Token 数按服务返回值统计。</small>
+      <small>名称取自调用时的配置，Token 数按服务返回值统计。</small>
     </>
   )
 }

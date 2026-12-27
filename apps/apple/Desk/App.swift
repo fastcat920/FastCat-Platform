@@ -4,7 +4,7 @@ import SwiftUI
   @UIApplicationDelegateAdaptor(MobileNoticeDelegate.self) private var delegate
   var body: some Scene { WindowGroup { DeskRoot() } }
 }
-enum DeskTab: Hashable { case conversations, customers, account }
+enum DeskTab: Hashable { case conversations, customers, notices, account }
 
 struct DeskRoute: Hashable {
   enum Kind: Hashable { case chat, preview, customer }
@@ -52,21 +52,26 @@ struct DeskRoot: View {
         DeskQueue(customers: true)
           .tabItem { Label(tr("客户"), systemImage: "person.2") }
           .tag(DeskTab.customers)
+        ScrollView {
+          VStack(alignment: .leading, spacing: 18) { AccountNotices() }.padding(18)
+        }
+        .tabItem { Label(tr("通知"), systemImage: "bell") }
+        .badge(model.noticeUnread)
+        .tag(DeskTab.notices)
         DeskAccount()
           .tabItem { Label(tr("我的"), systemImage: "person.crop.circle") }
           .tag(DeskTab.account)
       }
       .navigationTitle(
-        model.tab == .conversations ? tr("接待队列") : model.tab == .customers ? tr("我的客户") : tr("我的")
+        model.tab == .conversations ? tr("接待队列") : model.tab == .customers ? tr("我的客户") : model.tab == .notices ? tr("通知") : tr("我的")
       )
       .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          BrandLogo()
+            .frame(width: 36, height: 36).accessibilityLabel("FastCat")
+        }
         ToolbarItemGroup(placement: .topBarTrailing) {
-          Button {
-            model.sheet = .notices
-          } label: {
-            Label(tr("后台收件箱"), systemImage: model.noticeUnread > 0 ? "bell.badge.fill" : "bell")
-          }.accessibilityValue(tr("{0} 条未读", model.noticeUnread))
-          if model.tab != .account {
+          if model.tab == .conversations || model.tab == .customers {
             Button {
               Task { await model.load() }
             } label: {
@@ -157,7 +162,7 @@ struct DeskRoot: View {
         }
         while !Task.isCancelled {
           await model.load()
-          do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
+          await model.api.waitForChat(fallback: 6)
         }
       }
   }
@@ -169,6 +174,11 @@ struct SeatLogin: View {
   @State private var password = ""
   var body: some View {
     Form {
+      Section {
+        BrandLogo()
+          .frame(width: 76, height: 76).frame(maxWidth: .infinity)
+          .listRowBackground(Color.clear).accessibilityHidden(true)
+      }
       Section(tr("员工登录")) {
         TextField(tr("工作邮箱"), text: $email).keyboardType(.emailAddress).textInputAutocapitalization(
           .never
@@ -186,7 +196,7 @@ struct SeatLogin: View {
             if model.busy { ProgressView() }
             Text(model.busy ? tr("正在登录…") : tr("登录"))
           }.frame(maxWidth: .infinity)
-        }.disabled(email.isEmpty || password.utf8.count < 12 || model.busy)
+        }.disabled(email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty || model.busy)
       } footer: {
         Text(tr("仅客服和管理员可登录。完成接待后请结束会话或退回队列。"))
       }
@@ -212,7 +222,7 @@ struct SeatLogin: View {
     switch tab {
     case .conversations: conversations
     case .customers: customers
-    case .account: nil
+    case .account, .notices: nil
     }
   }
   var queueData: Value { resultFor == request ? result : .none }

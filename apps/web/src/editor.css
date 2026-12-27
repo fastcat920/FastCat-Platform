@@ -1,9 +1,3 @@
-.adminShell dialog.sidePanel.formDrawer:not(.wideModal) {
-  width: min(560px, 100vw);
-}
-.adminShell dialog.sidePanel.formDrawer.networkDrawer:not(.wideModal) {
-  width: min(640px, 100vw);
-}
 .adminShell dialog.formDrawer > .modal > header {
   position: sticky;
   top: 0;
@@ -87,12 +81,6 @@
   height: 100%;
   background: transparent;
   border: none;
-}
-.adminShell dialog.sidePanel.formDrawer.smallEditor:not(.wideModal) {
-  width: min(480px, 100vw);
-}
-.adminShell dialog.sidePanel.formDrawer.networkDrawer:has([data-stage='front']) {
-  width: min(760px, 100vw);
 }
 .formDrawer .nodeBasics,
 .adminShell .formDrawer .routeSteps section {

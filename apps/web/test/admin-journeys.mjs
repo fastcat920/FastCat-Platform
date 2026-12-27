@@ -137,14 +137,7 @@ try {
   await p.reload()
   await content.getByText(/限定用户/).waitFor()
   await p.goBack()
-  await button(d, '下发预览').click()
-  await d.getByText('香港直连', { exact: true }).first().waitFor()
-  await p.reload()
-  await d.getByText('香港直连', { exact: true }).first().waitFor()
-  await d.getByLabel('用户 ID 或完整邮箱').fill('xpair@example.invalid')
-  await button(d, '预览下发').click()
-  await d.getByText('套餐已过期').waitFor()
-  await p.goBack()
+  assert.equal(await button(d, '下发预览').count(), 0)
   await button(d, '订单记录').click()
   await button(p, '全部订单').click()
   await content.locator('tbody tr td:first-child button').first().click()
@@ -156,9 +149,7 @@ try {
   await capture('order')
   await button(p, '查看本单退款').click()
   await content.getByText('proof', { exact: false }).first().waitFor()
-  console.log(
-    'PASS account, authorization, exact orders, ledger, refresh, back, delivery preview and refund',
-  )
+  console.log('PASS account, authorization, exact orders, ledger, refresh, back and refund')
 
   await visit('财务管理', '提现审核')
   await button(content, '操作').first().click()

@@ -96,7 +96,7 @@ func readControl(hwnd uintptr) string {
 	user.NewProc("GetWindowTextW").Call(hwnd, uintptr(unsafe.Pointer(&b[0])), n+1)
 	return windows.UTF16ToString(b)
 }
-func (v *winUI) picture(data []byte) (handle uintptr, width, height int) {
+func (v *winUI) picture(data []byte, logo bool) (handle uintptr, width, height int) {
 	if len(data) == 0 || len(data) > 1<<20 {
 		return
 	}
@@ -109,6 +109,9 @@ func (v *winUI) picture(data []byte) (handle uintptr, width, height int) {
 		return
 	}
 	scale := min(float64(v.dp(320))/float64(cfg.Width), float64(v.dp(280))/float64(cfg.Height), 1.0)
+	if logo {
+		scale = float64(v.dp(76)) / float64(cfg.Width)
+	}
 	width = max(1, int(scale*float64(cfg.Width)))
 	height = max(1, int(scale*float64(cfg.Height)))
 	pixels := make([]byte, width*height*4)
@@ -116,7 +119,7 @@ func (v *winUI) picture(data []byte) (handle uintptr, width, height int) {
 		for x := 0; x < width; x++ {
 			c := color.RGBAModel.Convert(im.At(x*cfg.Width/width, y*cfg.Height/height)).(color.RGBA)
 			off := (y*width + x) * 4
-			pixels[off], pixels[off+1], pixels[off+2], pixels[off+3] = c.B, c.G, c.R, 255
+			pixels[off], pixels[off+1], pixels[off+2], pixels[off+3] = c.B+(255-c.A), c.G+(255-c.A), c.R+(255-c.A), 255
 		}
 	}
 	handle, _, _ = gdi.NewProc("CreateBitmap").Call(uintptr(width), uintptr(height), 1, 32, uintptr(unsafe.Pointer(&pixels[0])))
@@ -170,7 +173,7 @@ func (v *winUI) make(r item, id int) widget {
 		r.text = ""
 	case "image":
 		style |= 0x0e | 0x200
-		ctrl.bitmap, _, ctrl.h = v.picture(r.image)
+		ctrl.bitmap, _, ctrl.h = v.picture(r.image, r.detail == "brand")
 	}
 	if kind == "STATIC" && r.kind != "image" {
 		style |= 0x80

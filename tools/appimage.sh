@@ -49,7 +49,7 @@ work=$(mktemp -d build/appimage-work-XXXXXX)
 trap 'python3 -c "import shutil,sys;shutil.rmtree(sys.argv[1])" "$work"' EXIT
 mkdir -p "$work/AppDir/usr/bin"
 cp "$sourcefile" "$work/AppDir/usr/bin/FastCat"
-cp apps/web/public/mark.svg "$work/AppDir/fastcat.svg"
+cp design/brand/drawable-nodpi/fastcat_logo.png "$work/AppDir/fastcat.png"
 cp "$tools/appimagetool-$host.AppImage" "$work/tool"
 cp "$tools/runtime-$target" "$work/rt"
 cat >"$work/AppDir/AppRun" <<'EOF'
@@ -71,7 +71,6 @@ chmod -R a+rX "$work/AppDir"
 COPYFILE_DISABLE=1 tar -C "$work" -cf - AppDir tool rt | docker run --rm --network=none --read-only --pull=never --user postgres --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:exec,nosuid,nodev,size=800m,mode=1777 -i -e ARCH="$target" -e HOME=/tmp --entrypoint /bin/bash "${FCP_APPIMAGE_IMAGE:-fcp-appimage-lab:17}" -ec '
   cd /tmp
   tar --warning=no-unknown-keyword -xf -
-  rsvg-convert -w 256 -h 256 AppDir/fastcat.svg -o AppDir/fastcat.png
   ln -s fastcat.png AppDir/.DirIcon
   ./tool --appimage-extract-and-run --no-appstream --runtime-file rt --mksquashfs-opt -processors --mksquashfs-opt 2 AppDir result.AppImage >&2
   cat result.AppImage

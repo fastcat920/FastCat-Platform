@@ -88,7 +88,7 @@ export function KnowledgeBase() {
         </div>
       }
     >
-      {filter}
+      {filter(visible.length)}
       {collections.length > 0 && (
         <div className="aiToggle" role="group" aria-label="选择知识库">
           <button aria-pressed={!active} onClick={() => select('')}>

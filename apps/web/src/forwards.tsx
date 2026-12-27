@@ -55,7 +55,7 @@ export function Forwards({ data, back }: { data: OperationsData; back: () => voi
         </div>
       }
     >
-      <ListFilter>
+      <ListFilter result={matches && '共 ' + matches.length + ' 条'}>
         <div className="finder">
           <input
             type="search"

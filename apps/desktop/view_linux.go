@@ -61,7 +61,8 @@ type gtkUI struct {
 	install                                            func(uintptr, uintptr, uint32)
 	bytes                                              func(unsafe.Pointer, uintptr) uintptr
 	texture                                            func(uintptr, uintptr) uintptr
-	picture                                            func(uintptr) uintptr
+	picture, iconPicture                               func(uintptr) uintptr
+	iconSize                                           func(uintptr, int32)
 	freeBytes                                          func(uintptr)
 }
 
@@ -89,7 +90,7 @@ func (g *gtkUI) bind() error {
 		"gtk_widget_add_css_class": &g.style, "gtk_widget_activate": &g.activateWidget, "gtk_widget_grab_focus": &g.grabFocus, "g_signal_connect_data": &g.signal,
 		"g_main_context_wakeup": &g.wake, "g_main_context_iteration": &g.iteration, "gtk_css_provider_new": &g.provider, "gtk_css_provider_load_from_data": &g.css,
 		"gdk_display_get_default": &g.screen, "gtk_style_context_add_provider_for_display": &g.install, "g_object_unref": &g.unref,
-		"g_bytes_new": &g.bytes, "g_bytes_unref": &g.freeBytes, "gdk_texture_new_from_bytes": &g.texture, "gtk_picture_new_for_paintable": &g.picture,
+		"g_bytes_new": &g.bytes, "g_bytes_unref": &g.freeBytes, "gdk_texture_new_from_bytes": &g.texture, "gtk_picture_new_for_paintable": &g.picture, "gtk_image_new_from_paintable": &g.iconPicture, "gtk_image_set_pixel_size": &g.iconSize,
 	} {
 		p, e := purego.Dlsym(lib, k)
 		if e != nil {
@@ -323,8 +324,14 @@ func (g *gtkUI) display(p page) {
 				t := g.texture(b, 0)
 				g.freeBytes(b)
 				if t != 0 {
-					pic := g.picture(t)
-					g.style(pic, "preview")
+					var pic uintptr
+					if r.detail == "brand" {
+						pic = g.iconPicture(t)
+						g.iconSize(pic, 76)
+					} else {
+						pic = g.picture(t)
+						g.style(pic, "preview")
+					}
 					g.append(body, pic)
 					g.unref(t)
 				}

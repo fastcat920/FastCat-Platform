@@ -97,6 +97,7 @@ type RouteApproval struct {
 	Digest string     `json:"digest"`
 }
 type RouteJob struct {
+	NodeNo  int64        `json:"node_no"`
 	ID      string       `json:"id"`
 	State   string       `json:"state"`
 	Reason  string       `json:"reason"`

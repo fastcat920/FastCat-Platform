@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 #if os(macOS)
   import AppKit
@@ -34,6 +35,7 @@ struct Conversation: View {
   @State private var retry = false
   @State private var live = false
   @State private var busy = false
+  @State private var selectingLog = false
   @State private var pending = ChatDraft()
   @State private var operationError = ""
   @State private var history = false
@@ -88,7 +90,7 @@ struct Conversation: View {
       guard phase == .active else { return }
       while !Task.isCancelled {
         await read()
-        do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+        await api.waitForChat(fallback: 3)
       }
     }
     .task(id: viewing) {
@@ -272,6 +274,9 @@ struct Conversation: View {
             }.disabled(!canRefresh || !chat["refresh_id"].string.isEmpty)
           }
           Divider()
+          if chat["mine"].flag && chat["desk_revision"].int > 0 {
+            Button(tr("会话设置")) { tool = .settings }
+          }
           if seatCapabilities.contains("transfer") {
             Button(tr("转交会话")) { tool = .transfer }
           }
@@ -294,6 +299,8 @@ struct Conversation: View {
             }
           case .summary:
             DeskSummaryView(api: api, thread: chat, note: $note)
+          case .settings:
+            DeskCaseEditor(api: api, initial: chat)
           case .transfer:
             DeskTransferView(api: api, thread: chat, done: finish)
           default:
@@ -373,6 +380,14 @@ struct Conversation: View {
             Bubble(
               api: api, item: item, own: owns(item),
               read: chat["peer_seen"].int >= item.sequence, failed: failed)
+              .contextMenu {
+                if !item["text"].string.isEmpty {
+                  Button("引用") {
+                    let quote = item["text"].string.prefix(120).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+                    field.wrappedValue = "> " + quote + "\n" + pending.text
+                  }.disabled(busy)
+                }
+              }
           }
           Color.clear.frame(height: 2).id("tail")
             .onAppear { atTail = true }.onDisappear { atTail = false }
@@ -398,7 +413,12 @@ struct Conversation: View {
         Button(tr("重试发送")) { Task { await send() } }.disabled(busy || (desk && retry))
       }
     }
-    if let attachment = pending.image, let image = ChatPhoto(data: attachment) {
+    if pending.textFile {
+      HStack {
+        Text("TXT · 请先移除密码和密钥").font(.caption)
+        Button("移除") { attach(nil) }
+      }
+    } else if let attachment = pending.image, let image = ChatPhoto(data: attachment) {
       HStack {
         Image(chatPhoto: image).resizable().scaledToFit().frame(height: 70)
         Button {
@@ -410,6 +430,24 @@ struct Conversation: View {
     }
     HStack(spacing: 12) {
       #if os(iOS)
+        #if FCP_DESK
+        Button { selectingLog = true } label: { Image(systemName: "paperclip") }
+          .accessibilityLabel("添加文本日志")
+          .fileImporter(isPresented: $selectingLog, allowedContentTypes: [.plainText]) { result in
+            do {
+              let url = try result.get()
+              let access = url.startAccessingSecurityScopedResource()
+              defer { if access { url.stopAccessingSecurityScopedResource() } }
+              let file = try FileHandle(forReadingFrom: url)
+              defer { try? file.close() }
+              guard let data = try file.read(upToCount: 524289), !data.isEmpty, data.count <= 524288,
+                    String(data: data, encoding: .utf8) != nil else { throw Failure("invalid_input") }
+              pending.attach(data)
+              pending.textFile = true
+              persist()
+            } catch { failed(error) }
+          }
+        #endif
         AttachmentPicker(
           accepted: { jpeg in
             attach(jpeg)
@@ -602,7 +640,7 @@ struct Conversation: View {
           pending = deskDrafts?.restore(page["thread"]) ?? ChatDraft()
         }
       #else
-        let page = received
+        var page = received
       #endif
       chat = page["thread"]
       retry = false
@@ -613,7 +651,17 @@ struct Conversation: View {
         }
       #endif
       if feed.isEmpty { history = page["more"].flag }
-      feed += page["messages"].items
+      var catchUp = !feed.isEmpty
+      while true {
+        let cursor = feed.last?.sequence ?? 0
+        let incoming = page["messages"].items.filter { $0.sequence > cursor }
+        feed += incoming
+        catchUp = catchUp && page["more"].flag && !incoming.isEmpty
+        if !catchUp { break }
+        page = try await api.call("supportMessages", [
+          "thread": .string(id), "after": .number(feed.last?.sequence ?? 0)])
+        guard !Task.isCancelled, phase == .active, page["thread"]["round"].int == chat["round"].int else { return }
+      }
       #if !FCP_DESK
         handoff.sync(chat, through: feed.last?.sequence ?? 0)
       #endif
@@ -652,6 +700,7 @@ private struct Bubble: View {
   let own: Bool
   let read: Bool
   let failed: (Error) -> Void
+  @State private var logText: String?
   @State private var photo: ChatPhoto?
   @State private var fetching = false
   var body: some View {
@@ -688,14 +737,16 @@ private struct Bubble: View {
             .focusable()
           #endif
       }
-      if let photo {
+      if let logText {
+        ScrollView { Text(verbatim: logText) }.frame(maxHeight: 240)
+      } else if let photo {
         Image(chatPhoto: photo).resizable().scaledToFit().frame(maxHeight: 300).clipShape(
           RoundedRectangle(cornerRadius: 16))
       } else if !item["file"].string.isEmpty {
         Button {
           Task { await load() }
         } label: {
-          Label(tr("查看图片"), systemImage: "photo")
+          Label("查看图片或文本", systemImage: "photo")
         }.disabled(fetching)
       }
     }.frame(maxWidth: .infinity, alignment: own ? .trailing : .leading)
@@ -706,6 +757,10 @@ private struct Bubble: View {
     defer { fetching = false }
     do {
       let media = try await api.call("supportImage", ["id": item["file"]])
+      if media["type"].string == "text/plain", let data = Data(base64Encoded: media["image"].string) {
+        logText = String(decoding: data, as: UTF8.self)
+        return
+      }
       guard let bytes = Data(base64Encoded: media["image"].string),
         let image = ChatPhoto(data: bytes)
       else { throw Failure("image_size") }

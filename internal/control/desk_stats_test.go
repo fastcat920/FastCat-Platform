@@ -126,9 +126,9 @@ func TestDeskStatsWindowAndPrivacy(t *testing.T) {
 	expect(t, errors.Is(staff.Do(ctx, "GET", base+"7", nil, nil), api.Error{Code: "forbidden"}), "non-manager supervisor saw aggregate")
 	expect(t, errors.Is(manager.Do(ctx, "GET", base+"8", nil, nil), api.Error{Code: "invalid_input"}), "unexpected range")
 	type metrics struct {
-		ID, Name                                                                                                           string
-		Requested, Takeovers, Failures, Total, Open, Closed, Human, AI, Handoff, AIHandoff, FirstReplies, Rated, Satisfied int
-		FirstResponseSeconds, AverageRating                                                                                float64
+		ID, Name                                                                                                                                  string
+		AIClosed, AIOnly, P90, Requested, Takeovers, Failures, Total, Open, Closed, Human, AI, Handoff, AIHandoff, FirstReplies, Rated, Satisfied int
+		FirstResponseSeconds, AverageRating                                                                                                       float64
 	}
 	type result struct {
 		Days       int
@@ -166,5 +166,6 @@ func TestDeskStatsWindowAndPrivacy(t *testing.T) {
 	expect(t, a.FirstReplies == 2 && a.FirstResponseSeconds == 3.5 && a.Rated == 2 && a.Satisfied == 1 && a.AverageRating == 3.5, "wrong averages %+v", a)
 	expect(t, len(day.Seats) == 1 && day.Seats[0].ID == seat.ID && day.Seats[0].Name == seat.Name && day.Seats[0].Total == 2 && day.Seats[0].Rated == 2, "seat split %+v", day.Seats)
 	week, month := load(7), load(30)
+	expect(t, week.Summary.AIOnly == 1 && week.Summary.AIClosed == 2 && a.AIOnly == 0 && a.P90 == 5, "AI attribution or latency mismatch")
 	expect(t, week.Summary.Total == 4 && week.Summary.Satisfied == 2 && month.Summary.Requested == 1 && month.Summary.Total == 5 && month.Summary.Handoff == 2 && month.Summary.AIHandoff == 1, "lookback mismatch")
 }

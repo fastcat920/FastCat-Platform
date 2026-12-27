@@ -185,11 +185,14 @@ func (s *Server) deskSummary(q *request) (any, error) {
 			return err
 		}
 		rows, err := tx.Query(q, `SELECT CASE WHEN NOT from_staff THEN '用户' WHEN actor='desk/ai' THEN 'AI' ELSE '客服' END,body,file_id IS NOT NULL
- FROM support_messages WHERE thread_id=$1 AND round_no=$2 AND actor<>'desk/system' ORDER BY seq DESC LIMIT 6`, t.ID, t.Round)
+ FROM support_messages WHERE thread_id=$1 AND round_no=$2 AND actor<>'desk/system' ORDER BY seq DESC LIMIT 30`, t.ID, t.Round)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
+		latest := map[string]string{}
+		first := ""
+
 		for rows.Next() {
 			var who, text string
 			var file bool
@@ -206,9 +209,33 @@ func (s *Server) deskSummary(q *request) (any, error) {
 					text = string(r[:90]) + "…"
 				}
 			}
-			lines = append([]string{who + " · " + text}, lines...)
+			if who == "用户" {
+				first = text
+			}
+			if latest[who] == "" {
+				latest[who] = text
+			}
+
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(latest) > 0 {
+			summary := []string{}
+			if first != "" && first != latest["用户"] {
+				summary = append(summary, "较早问题 · "+first)
+			}
+			for _, who := range []string{"用户", "AI", "客服"} {
+				if latest[who] != "" {
+					summary = append(summary, who+"最近发言 · "+latest[who])
+				}
+			}
+			if t.WaitingSince > 0 {
+				summary = append(summary, "待处理 · 客户正在等待回复")
+			}
+			lines = summary
+		}
+		return nil
 	})
 	return map[string]string{"text": strings.Join(lines, "\n")}, err
 }

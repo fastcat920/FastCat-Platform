@@ -216,6 +216,7 @@ export function Members() {
         }
       >
         <FieldFilter
+          result={data && (data.next ? '已加载 ' : '共 ') + data.members.length + ' 人'}
           fields={fields}
           initial={conditions}
           disabled={busy || (!data && !initialError)}
@@ -228,14 +229,7 @@ export function Members() {
             chooseRecord('')
           }}
         />
-        {data && (
-          <div className="resultTotals">
-            <span>
-              {data.next ? '已加载' : '共'} {data.members.length} 人
-            </span>
-            {data.next && <span>导出全部筛选结果 · 批量默认仅限已加载用户</span>}
-          </div>
-        )}
+        {data?.next && <small>导出全部筛选结果 · 批量默认仅限已加载用户</small>}
         {!data ? (
           <p className="caption">{initialError ? '用户加载失败，请重新查询' : '正在加载…'}</p>
         ) : !data.members.length ? (
@@ -663,11 +657,6 @@ function MemberDetails({
           </Line>
           <h3>关联查询</h3>
           <div className="actions">
-            {can('lines') && can('settings') && (
-              <button onClick={() => visit('lines', { filter: 'delivery', member: user.member_no })}>
-                下发预览
-              </button>
-            )}
             {can('campaigns') && (
               <button
                 onClick={() =>

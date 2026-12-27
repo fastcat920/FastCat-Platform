@@ -1,3 +1,4 @@
+import { RichEditor } from './rich-editor'
 import { useSpace } from './workspace'
 import { usePageState } from './page-state'
 import { useState } from 'react'
@@ -6,7 +7,7 @@ import { AdminTable } from './admin-table'
 import { key } from './api'
 import { Card, Modal, Empty, useApp, useLoad, useQuery, useTask, now } from './ui'
 import { FieldFilter, type Condition, type Fields, matches, yesNo } from './field-filter'
-import { Preview } from './site'
+import { Preview, RichText } from './site'
 import { timestamp } from './operators'
 import { AnnouncementStats } from './announcement-stats'
 import './announcement.css'
@@ -619,6 +620,7 @@ export function Announcements() {
     >
       {message}
       <FieldFilter
+        result={items && '共 ' + items.length + ' 条'}
         fields={fields}
         initial={filter}
         apply={(v) => {
@@ -691,7 +693,6 @@ export function Announcements() {
                 >
                   {state(a) === 'planned' ? '取消定时' : state(a) === 'live' ? '下架公告' : '发布公告'}
                 </button>
-                <button onClick={() => show('preview', a)}>预览公告</button>
                 <button onClick={() => show('stats', a)}>效果分析</button>
                 {can('noticeHistory') && a.round > 0 && (
                   <button onClick={() => visit('noticeHistory', { filter: 'article', id: a.id })}>
@@ -798,7 +799,6 @@ function Editor({
   const p = a.policy
   const [advanced, expand] = useState(false)
   const [custom, customize] = useState(!!article.revision)
-  const [preview, view] = useState(false)
   const patch = (d: Partial<Article>) => set({ ...a, ...d })
   const configure = (d: Partial<Policy>) => {
     customize(true)
@@ -855,17 +855,7 @@ function Editor({
           onChange={(e) => patch({ title: e.target.value })}
         />
       </label>
-      <label>
-        正文
-        <textarea
-          required
-          name="body"
-          rows={7}
-          placeholder="填写公告内容"
-          value={a.body}
-          onChange={(e) => patch({ body: e.target.value })}
-        />
-      </label>
+      <RichEditor preview={RichText} value={a.body} change={(body) => patch({ body })} />
       <div>
         <label>公告类型</label>
         <div className="annKinds" role="group" aria-label="公告类型">
@@ -990,12 +980,8 @@ function Editor({
           <small>以上时间使用本机时区 · {Intl.DateTimeFormat().resolvedOptions().timeZone}</small>
         </div>
       </details>
-      {preview && <Preview title={a.title} body={a.body} />}
       {!!invalid && <span role="alert">{invalid}</span>}
       <div className="annFooter editorBar">
-        <button type="button" onClick={() => view(!preview)}>
-          {preview ? '收起预览' : '预览'}
-        </button>
         {!a.published && (
           <button type="button" disabled={!ready} onClick={() => save(a, 'draft')}>
             保存草稿

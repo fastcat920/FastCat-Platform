@@ -358,9 +358,6 @@ export function Alerts() {
         extra={
           <div className="actions">
             {can('noticeRules') && <MonitorButton initial={target.filter === 'monitor'} />}
-            <span className="caption">
-              {list.total === undefined ? '查询中' : '符合条件 ' + list.total + ' 条'}
-            </span>
           </div>
         }
       >
@@ -597,7 +594,7 @@ export function Tasks() {
   return (
     <div className="stack">
       {can('servers') && <OperationalTasks />}
-      <Card title="任务记录" extra={<span className="caption">符合条件 {list.total ?? '—'} 条</span>}>
+      <Card title="任务记录">
         {list.filter}
         {list.message}
         {list.data &&

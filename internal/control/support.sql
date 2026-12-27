@@ -41,3 +41,45 @@ CREATE TABLE IF NOT EXISTS ticket_actions(
  actor text NOT NULL REFERENCES staff, op_key text NOT NULL, fingerprint text NOT NULL, ticket text NOT NULL REFERENCES support_tickets(id),
  PRIMARY KEY(actor,op_key)
 );
+
+-- Delivered only on commit, including changes made by the AI worker.
+CREATE OR REPLACE FUNCTION fcp_chat_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP='DELETE' THEN
+   PERFORM pg_notify('fcp_chat',coalesce('a:'||OLD.account_id,'g:'||OLD.id));
+ ELSIF TG_OP='INSERT' OR OLD IS DISTINCT FROM NEW THEN
+   PERFORM pg_notify('fcp_chat',coalesce('a:'||NEW.account_id,'g:'||NEW.id));
+ END IF;
+ RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS chat_changed ON support_threads;
+CREATE TRIGGER chat_changed AFTER INSERT OR UPDATE OR DELETE ON support_threads
+ FOR EACH ROW EXECUTE FUNCTION fcp_chat_changed();
+
+-- Multiple messages may share a second and leave latest unchanged.
+CREATE OR REPLACE FUNCTION fcp_chat_child_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ PERFORM pg_notify('fcp_chat',coalesce('a:'||account_id,'g:'||id))
+ FROM support_threads WHERE id=coalesce(NEW.thread_id,OLD.thread_id);
+ RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS chat_posted ON support_messages;
+CREATE TRIGGER chat_posted AFTER INSERT ON support_messages
+ FOR EACH ROW EXECUTE FUNCTION fcp_chat_child_changed();
+DROP TRIGGER IF EXISTS chat_permission ON support_permissions;
+CREATE TRIGGER chat_permission AFTER INSERT OR UPDATE OR DELETE ON support_permissions
+ FOR EACH ROW EXECUTE FUNCTION fcp_chat_child_changed();
+
+ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS desk_subject text NOT NULL DEFAULT '';
+ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS desk_priority smallint NOT NULL DEFAULT 1;
+ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS desk_progress text NOT NULL DEFAULT 'active';
+ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS desk_due bigint NOT NULL DEFAULT 0;
+ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS desk_revision bigint NOT NULL DEFAULT 1;
+
+ALTER TABLE support_permissions ADD COLUMN IF NOT EXISTS refresh_ack bigint NOT NULL DEFAULT 0;
+
+DO $$ BEGIN
+IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='support_images'::regclass AND conname='chat_attachment_mime') THEN
+ALTER TABLE support_images DROP CONSTRAINT IF EXISTS support_images_mime_check;
+ALTER TABLE support_images ADD CONSTRAINT chat_attachment_mime CHECK(mime IN ('image/jpeg','image/png','text/plain'));
+END IF; END $$;

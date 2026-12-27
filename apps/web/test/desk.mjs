@@ -6,6 +6,9 @@ const base = '/v1/admin/support/'
 const rows = Array.from({ length: 22 }, (_, i) => ({
   id: 'thread' + i,
   round: 1,
+  desk_revision: 1,
+  priority: 1,
+  progress: 'active',
   state: 'waiting',
   member: false,
   channel: 'guest',
@@ -72,6 +75,10 @@ const { page, browser, login, field, button, failures } = await supportPage(
     if (action === 'targets')
       return ok([{ id: 'me', name: '我', active: 2, capacity: 5, foreground: true }])
     if (!thread) return unhandled()
+    if (action.endsWith('/case')) {
+      Object.assign(thread, body, { desk_revision: 2 })
+      return ok({ ok: true })
+    }
     if (action.endsWith('/preview') || action === 'messages')
       return ok({
         thread,
@@ -96,11 +103,22 @@ try {
   await login('desk')
   await row(0).click()
   await button('接单').waitFor()
-  assert.deepEqual(calls, [{ action: 'thread0/preview', body: {} }])
+  await page.locator('.deskContextPane').waitFor()
+  await page.getByText('会话编号0的咨询').waitFor()
+  assert.deepEqual(calls.map((c) => c.action).sort(), ['thread0/context', 'thread0/preview'])
   assert.equal(await draft.count(), 0)
-  assert.equal(await page.locator('.deskContextPane').count(), 0)
+  assert.equal(await page.locator('.deskContextPane').count(), 1)
   await button('接单').click()
   await draft.fill('尚未发送')
+  await button('会话设置').click()
+  await field('会话主题').fill('设备无法连接')
+  await field('优先级').selectOption('3')
+  await field('处理进度').selectOption('customer')
+  await button('保存设置').click()
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  assert.equal(rows[0].priority, 3)
+  assert.equal(rows[0].progress, 'customer')
+  assert.equal(rows[0].subject, '设备无法连接')
   await page.locator('.deskContextPane').waitFor()
   const positions = await page
     .locator('.deskWorkspace > .deskQueue, .deskWorkspace > .talk, .deskWorkspace > .deskContextPane')

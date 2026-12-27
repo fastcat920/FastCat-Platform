@@ -241,7 +241,7 @@ export function Policies({ data }: { data: OperationsData }) {
         >
           {
             <>
-              <ListFilter>
+              <ListFilter result={visible && '共 ' + visible.length + ' 条'}>
                 <div className="finder">
                   <input
                     type="search"

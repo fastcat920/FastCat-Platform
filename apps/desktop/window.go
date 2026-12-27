@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"fastcat.local/platform/api"
+	"fastcat.local/platform/design/brand"
 	"fastcat.local/platform/sdk/client"
 	"fastcat.local/platform/sdk/remote"
 	"github.com/skip2/go-qrcode"
@@ -558,6 +559,7 @@ func (a *app) config(p *page) {
 func (a *app) login(register bool) page {
 	a.page = yn(register, "register", "login")
 	p := a.frame(yn(register, tr("创建账户"), tr("登录 FastCat")))
+	p.rows = append(p.rows, item{kind: "image", image: brand.Logo, detail: "brand"})
 	if a.lab {
 		p.note(tr("本地演练 · 仅使用隔离数据"))
 	}

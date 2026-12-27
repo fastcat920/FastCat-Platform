@@ -3,6 +3,7 @@ import Foundation
 // Retry the exact payload with its original key. Any edit is a new message.
 struct ChatDraft {
   var text = ""
+  var textFile = false
   var image: Data?
   var serial = UUID().uuidString
   var reply = Value.none
@@ -16,6 +17,7 @@ struct ChatDraft {
     changed()
   }
   mutating func attach(_ data: Data?) {
+    textFile = false
     image = data
     changed()
   }
@@ -25,6 +27,7 @@ struct ChatDraft {
   }
   func payload(for chat: Value, desk: Bool) -> Fields {
     var post: Fields = ["thread": chat["id"], "text": .string(text), "key": .string(serial)]
+    if textFile { post["text_file"] = true }
     if let image { post["image"] = .string(image.base64EncodedString()) }
     if desk {
       post["round"] = chat["round"]

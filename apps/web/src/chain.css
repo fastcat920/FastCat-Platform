@@ -96,10 +96,6 @@
 .recordGrid td[data-title='状态'] small {
   white-space: nowrap;
 }
-.adminShell dialog.sidePanel:has(.routeEditor) {
-  width: min(696px, 100vw);
-  max-width: 100vw;
-}
 .sidePanel:has(.routeEditor) .modal > header h2 {
   flex: 1;
   font-size: 18px;

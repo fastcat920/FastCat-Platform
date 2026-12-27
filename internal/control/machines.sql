@@ -261,3 +261,12 @@ CREATE TABLE IF NOT EXISTS node_drafts (
 CREATE TABLE IF NOT EXISTS server_forwards (
  id text PRIMARY KEY, config jsonb NOT NULL
 );
+
+-- A node keeps the same public number across enrollment and route revisions.
+CREATE TABLE IF NOT EXISTS node_numbers (
+ line_id text PRIMARY KEY, node_no bigserial UNIQUE NOT NULL
+);
+INSERT INTO node_numbers(line_id)
+ SELECT k FROM (SELECT line_id AS k FROM route_jobs UNION SELECT config->>'line' FROM node_drafts) n
+ WHERE k IS NOT NULL AND NOT EXISTS (SELECT FROM node_numbers WHERE line_id=k)
+ ORDER BY k ON CONFLICT DO NOTHING;

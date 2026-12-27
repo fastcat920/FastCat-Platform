@@ -64,6 +64,15 @@ func TestAIBrowser(t *testing.T) {
 			if !strings.Contains(string(raw), "connection test") && !strings.Contains(string(raw), "七天有效") {
 				t.Error("knowledge missing from prompt")
 			}
+			if r.Header.Get("Accept") == "text/event-stream" {
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(`data: {"choices":[{"delta":{"content":"请在七天内"}}]}
+
+data: {"choices":[{"delta":{"content":"使用赠送套餐。"}}]}
+
+data: [DONE]
+
+`))}, nil
+			}
 			text = `{"choices":[{"message":{"content":"请在七天内使用赠送套餐。"}}],"usage":{"prompt_tokens":12,"completion_tokens":7}}`
 		default:
 			t.Error("unexpected service")

@@ -149,7 +149,12 @@ function Rules({ templates, config }: { templates: boolean; config: Config }) {
         </>
       }
     >
-      <FieldFilter initial={filter} fields={fields} apply={setFilter} />
+      <FieldFilter
+        result={items && '共 ' + items.length + ' 条'}
+        initial={filter}
+        fields={fields}
+        apply={setFilter}
+      />
       <div className="noticeViews" aria-label="通知对象">
         {(Object.keys(audiences) as Audience[]).map((x) => (
           <button key={x} aria-pressed={audience === x} onClick={() => pick(x)}>
@@ -864,6 +869,7 @@ function History({ config }: { config: Config }) {
   return (
     <>
       <FieldFilter
+        result={data && '本页 ' + Math.min(50, data.length) + ' 条'}
         fields={fields}
         initial={filter}
         apply={(c) => {

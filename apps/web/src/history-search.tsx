@@ -16,6 +16,7 @@ export function useHistorySearch<T>(
   })
   const filter = (
     <FieldFilter
+      result={data && '共 ' + data.total + (path === '/v1/admin/content/guides/search' ? ' 篇' : ' 条')}
       fields={fields}
       initial={conditions}
       apply={(rows) => {
@@ -29,9 +30,7 @@ export function useHistorySearch<T>(
       <button disabled={loading || offset === 0} onClick={() => move(Math.max(0, offset - 50))}>
         上一页
       </button>
-      <span>
-        第 {1 + offset / 50} 页 · 共 {data?.total ?? '—'} 条
-      </span>
+      <span>第 {1 + offset / 50} 页</span>
       <button disabled={loading || !data || offset + 50 >= data.total} onClick={() => move(offset + 50)}>
         下一页
       </button>

@@ -35,6 +35,8 @@ try {
   assert.equal(await dlg.locator('details[open]').count(), 0)
   await dlg.getByLabel('标题', { exact: true }).fill('新加坡维护时间')
   await dlg.getByLabel('正文', { exact: true }).fill('测试公告正文')
+  await dlg.getByRole('region', { name: '实时预览' }).getByText('测试公告正文').waitFor()
+  assert.equal(await button(dlg, '预览').count(), 0)
   await button(dlg, '重要').click()
   await p.screenshot({ path: join(root, 'editor.png'), animations: 'disabled' })
   await button(dlg, '发布').click()

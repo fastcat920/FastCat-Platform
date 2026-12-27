@@ -207,6 +207,17 @@ func (s *Server) scanDeskNotices(ctx context.Context, now int64) error {
 		return err
 	}
 	_, err = s.DB.Exec(ctx, `INSERT INTO notification_events(kind,ref,target,fields,created,due)
+ SELECT 'desk.follow', t.id||'/'||t.round_no||'/'||t.desk_due,s.account_id,
+ jsonb_build_object('resource',t.id,'seq',t.desk_due::text,'round',t.round_no::text),$1,$1
+ FROM support_threads t JOIN staff s ON t.assigned=s.id
+ WHERE NOT t.closed AND t.desk_progress='follow' AND t.desk_due BETWEEN 1 AND $1 AND s.account_id IS NOT NULL
+ AND notification_desk_receiving(s.id,$1)
+ AND NOT EXISTS(SELECT FROM notification_events e WHERE e.kind='desk.follow' AND e.ref=t.id||'/'||t.round_no||'/'||t.desk_due AND e.target=s.account_id)
+ ORDER BY t.desk_due LIMIT 500 ON CONFLICT DO NOTHING`, now)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(ctx, `INSERT INTO notification_events(kind,ref,target,fields,created,due)
  SELECT k.kind,w.first_seq::text,'',jsonb_build_object('resource',t.id,'seq',w.first_seq::text,'minutes',((($1::bigint-w.waiting_since)/60)::text)),$1,$1
  FROM notification_waiting w JOIN support_threads t ON t.id=w.thread_id
  CROSS JOIN LATERAL(VALUES ('desk.timeout',$2::bigint),('desk.escalation',$3::bigint),('desk.offline',$4::bigint)) k(kind,after_s)
@@ -252,10 +263,11 @@ func freshConversation(ctx context.Context, db channelReader, k, uid string, dat
  AND CASE WHEN $3='support.reply' THEN t.account_id=$2 AND t.member_seen<$4::text::bigint
  WHEN $3='desk.escalation' THEN w.first_seq::text=$4
  WHEN $3='desk.offline' THEN w.first_seq::text=$4 AND NOT EXISTS(SELECT FROM staff u WHERE notification_on_duty(u.id,$1))
+ WHEN $3='desk.follow' THEN t.assigned=s.id AND t.desk_progress='follow' AND t.desk_due::text=$4 AND t.round_no::text=$6 AND notification_desk_receiving(s.id,$1)
  WHEN $3='desk.timeout' THEN w.first_seq::text=$4 AND notification_desk_receiving(s.id,$1)
  WHEN $3 IN ('desk.new','desk.handoff') THEN t.assigned IS NULL AND t.staff_seen<$4::text::bigint AND notification_desk_receiving(s.id,$1) AND w.first_seq<=$4::text::bigint
  ELSE t.assigned=s.id AND t.staff_seen<$4::text::bigint AND w.first_seq<=$4::text::bigint AND notification_desk_receiving(s.id,$1) END
  AND ($3 IN ('desk.escalation','desk.offline') OR NOT notification_viewing($2,t.id,$1)))`,
-		now, uid, k, data["seq"], data["resource"]).Scan(&ok)
+		now, uid, k, data["seq"], data["resource"], data["round"]).Scan(&ok)
 	return ok, err
 }

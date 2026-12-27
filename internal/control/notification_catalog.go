@@ -26,6 +26,7 @@ func init() {
 	noticeCatalog["desk.new"] = noticeSpec{"待接待会话", "support", "desk", noticeText{"待接待会话", "有一位访客正在等待接待。"}, noticeText{"New conversation", "A visitor is waiting."}, []string{}}
 	noticeCatalog["desk.message"] = noticeSpec{"用户新消息", "support", "desk", noticeText{"用户新消息", "负责的会话有新消息。"}, noticeText{"New customer message", "A conversation assigned to you has a new message."}, []string{}}
 	noticeCatalog["desk.assignment"] = noticeSpec{"分配会话", "support", "desk", noticeText{"分配会话", "有一条会话分配给你。"}, noticeText{"Assigned conversation", "A conversation has been assigned to you."}, []string{}}
+	noticeCatalog["desk.follow"] = noticeSpec{"跟进到期", "support", "desk", noticeText{"跟进到期", "你负责的会话已到跟进时间。"}, noticeText{"Follow-up due", "An assigned conversation needs follow-up."}, []string{}}
 	noticeCatalog["desk.timeout"] = noticeSpec{"接待超时", "support", "desk", noticeText{"接待超时", "有会话等待超过 {minutes} 分钟，请及时接待。"}, noticeText{"Response overdue", "A visitor has waited over {minutes} minutes."}, []string{"minutes"}}
 	noticeCatalog["desk.handoff"] = noticeSpec{"转人工接待", "support", "desk", noticeText{"转人工接待", "智能助手转交了一条会话。"}, noticeText{"Human assistance requested", "The assistant handed off a conversation."}, []string{}}
 	noticeCatalog["desk.escalation"] = noticeSpec{"客服超时升级", "admin", "desk", noticeText{"客服超时升级", "有会话等待超过 {minutes} 分钟，请检查值班安排。"}, noticeText{"Support escalation", "A visitor has waited over {minutes} minutes. Check coverage."}, []string{"minutes"}}

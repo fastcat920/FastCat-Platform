@@ -1,3 +1,5 @@
+import { CaseEditor, priorities, progressLabels } from './desk-case'
+import { streamFor } from './chat-events'
 import {
   lazy,
   Suspense,
@@ -32,7 +34,7 @@ import type { Screen } from './ui'
 import { DutySettings, useDeskShift } from './notification-desk'
 import { useSpace } from './workspace'
 import { timestamp } from './operators'
-import { internalLink, MessageText, Snippets } from './content-links'
+import { useReplyFill, internalLink, MessageText, Snippets } from './content-links'
 import type {
   Article,
   Thread,
@@ -44,19 +46,26 @@ import type {
 } from './contracts'
 
 // Never overlap refreshes. Only the current view can publish an async result.
-function useSync<T>(fetcher: () => Promise<T>, ms: number, enabled = true) {
-  const { revision } = useApp()
+function useSync<T>(fetcher: () => Promise<T>, ms: number, enabled = true, admin?: boolean) {
+  const { revision, api } = useApp()
   const [value, set] = useState<T>()
   const [error, fail] = useState('')
   const [tick, bump] = useState(0)
   const refetch = useCallback(() => bump((v) => v + 1), [])
   useEffect(() => {
     if (!enabled) return
+    const stream = admin === undefined ? undefined : streamFor(api, admin)
+    let dirty = false
     let live = true,
       loading = false,
       timer = 0
     async function poll() {
-      if (!live || loading) return
+      if (!live) return
+      if (loading) {
+        dirty = true
+        return
+      }
+      dirty = false
       window.clearTimeout(timer)
       if (!document.hidden) {
         loading = true
@@ -72,16 +81,24 @@ function useSync<T>(fetcher: () => Promise<T>, ms: number, enabled = true) {
           loading = false
         }
       }
-      if (live && ms) timer = window.setTimeout(poll, ms)
+      if (live && ms) timer = window.setTimeout(poll, dirty ? 80 : stream?.active ? 30000 : ms)
     }
+    const off = stream?.subscribe(() => {
+      if (dirty) return
+      dirty = true
+      if (loading) return
+      clearTimeout(timer)
+      timer = window.setTimeout(poll, 80)
+    })
     void poll()
     document.addEventListener('visibilitychange', poll)
     return () => {
+      off?.()
       live = false
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', poll)
     }
-  }, [revision, tick, fetcher, enabled, ms])
+  }, [revision, tick, fetcher, enabled, ms, api, admin])
   return { value, error, refetch }
 }
 export function useUnread(menu: Screen[], tab: number, active: boolean) {
@@ -90,6 +107,7 @@ export function useUnread(menu: Screen[], tab: number, active: boolean) {
     useCallback(() => api.request<Thread>('/v1/support/status'), [api]),
     15000,
     !active,
+    false,
   )
   const n = active ? 0 : value?.unread
   return !n
@@ -156,6 +174,10 @@ const deskViews: Record<string, string> = {
   open: '进行中',
   waiting: '待接待',
   mine: '我的会话',
+  urgent: '紧急',
+  follow: '待跟进',
+  customer: '待用户回复',
+  resolved: '已解决',
   ai: 'AI 接待中',
   overdue: '超时未回复',
   unread: '未读',
@@ -211,6 +233,8 @@ export function Desk() {
       [api, request],
     ),
     4000,
+    true,
+    true,
   )
   const queue = value?.request === request ? value.data : undefined
   const { busy, run } = useTask()
@@ -349,14 +373,25 @@ export function Desk() {
                     {x.unread > 0 && <b>{x.unread} 未读</b>}
                   </span>
                   <span>
-                    {threadState(x)}
+                    {x.state === 'human' && x.progress && x.progress !== 'active'
+                      ? progressLabels[x.progress]
+                      : threadState(x)}
                     <small>
                       {x.waiting_since
                         ? '等待 ' + Math.max(0, Math.floor((now() - x.waiting_since) / 60)) + ' 分钟'
                         : timestamp(x.latest)}
                     </small>
                   </span>
-                  <small>{x.mine ? '继续接待' : '预览会话'}</small>
+                  {x.subject && <strong>{x.subject}</strong>}
+                  <small>
+                    {[
+                      x.priority !== undefined && x.priority !== 1 && priorities[x.priority],
+                      x.channel === 'guest' ? '访客' : x.channel === 'member' ? '会员中心' : '客户端',
+                      x.due && !x.closed ? (x.due <= now() ? '跟进已到期' : timestamp(x.due)) : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </small>
                 </button>
               ))
             )}
@@ -450,6 +485,8 @@ function ThreadPreview({
       [api, id],
     ),
     6000,
+    true,
+    true,
   )
   const thread = value?.thread
   useEffect(() => {
@@ -540,6 +577,7 @@ function Picture({ file, base }: { file: string; base: string }) {
   const { api } = useApp()
   const [data, view] = useState('')
   const { busy, run } = useTask()
+  if (data.startsWith('txt:')) return <pre style={{whiteSpace:'pre-wrap',overflow:'auto',maxHeight:300}}>{data.slice(4)}</pre>
   if (data) return <img loading="lazy" className="photo" alt="会话图片" src={data} />
   return (
     <button
@@ -548,17 +586,21 @@ function Picture({ file, base }: { file: string; base: string }) {
       onClick={() =>
         run(async () => {
           const v = await api.request<ChatPhoto>(base + 'files/' + file)
-          if (!['image/png', 'image/jpeg'].includes(v.type)) throw new Fault('invalid_input')
+          if (v.type === 'text/plain') {
+            view('txt:' + new TextDecoder().decode(Uint8Array.from(atob(v.image), c => c.charCodeAt(0))))
+            return
+          }
+          if (!['image/png' , 'image/jpeg'].includes(v.type)) throw new Fault('invalid_input')
           view('data:' + v.type + ';base64,' + v.image)
         })
       }
     >
-      查看图片
+      查看图片或文本
     </button>
   )
 }
 function encode(file: File): Promise<string> {
-  if (file.size > 524288 || !['image/png', 'image/jpeg'].includes(file.type))
+  if (file.size > 524288 || !['image/png', 'image/jpeg', 'text/plain'].includes(file.type))
     throw new Fault('invalid_input')
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -590,6 +632,7 @@ function Diagnosis({
       <div className="stack">
         <div className="summaryInfo stack">
           <strong>{r.finding}</strong>
+          {r.refresh_state && <span>节点刷新 · {r.refresh_state}</span>}
           <span>套餐 · {r.issue === 'no_plan' ? '未开通' : r.plan}</span>
           <span>{r.advice}</span>
           <small>仅供坐席参考 · 检查于 {timestamp(r.checked_at)}</small>
@@ -882,6 +925,8 @@ function Assist({
   onDraft: (text: string) => void
 }) {
   const { api, notify } = useApp()
+  const fill = useReplyFill()
+  const [editingCase, editCase] = useState(false)
   const [draftOpen, openDraft] = useState(false)
   const [report, display] = useState<ServiceReport>()
   const [suggestions, pick] = useState<Suggestion[]>()
@@ -1005,6 +1050,12 @@ function Assist({
           {t.label}
         </button>
         <div className="actions">
+          {t.mine && t.desk_revision && (
+            <button type="button" onClick={() => editCase(true)}>
+              会话设置
+            </button>
+          )}
+          {editingCase && <CaseEditor initial={t} close={() => editCase(false)} changed={changed} />}
           {canTransfer && (
             <button type="button" disabled={busy} onClick={() => transfer(true)}>
               转交会话
@@ -1081,13 +1132,13 @@ function Assist({
               <div key={x.id}>
                 <Line
                   label={x.title}
-                  onClick={() => {
-                    onDraft(x.body)
-                    pick(undefined)
-                  }}
+                  onClick={() => run(async () => {
+                    if (await fill(x, t.id, t.round, onDraft)) pick(undefined)
+                  })}
                 >
                   填入草稿
                 </Line>
+                <small>{x.kind === 'guide' ? '文档' : '快捷回复'} · 匹配得分 {x.score}（标题每项 4 分，正文每项 1 分）</small>
                 {ai && x.can_draft && (
                   <button
                     type="button"
@@ -1147,16 +1198,21 @@ function Conversation({
   const { busy, run, submit } = useTask()
   const { value, error, refetch } = useSync(
     useCallback(async () => {
-      const after = saved.current.at(-1)?.seq || 0
-      const page = await api.request<ChatPage>(base + 'messages', { thread: id, after })
-      if (!after) older(page.more)
-      if (page.messages.length) {
+      let page: ChatPage
+      for (;;) {
+        const after = saved.current.at(-1)?.seq || 0
+        page = await api.request<ChatPage>(base + 'messages', { thread: id, after })
+        if (!after) older(page.more)
         const last = saved.current.at(-1)?.seq || 0
-        saved.current = saved.current.concat(page.messages.filter((m) => m.seq > last))
+        const incoming = page.messages.filter((m) => m.seq > last)
+        if (incoming.length) saved.current = saved.current.concat(incoming)
+        if (!after || !page.more || !incoming.length) break
       }
       return { ...page, messages: saved.current }
     }, [id, base, api]),
     2600,
+    true,
+    !!exit,
   )
   const length = value?.messages.length
   const changed = !!(
@@ -1351,6 +1407,11 @@ function Conversation({
                 <article key={m.seq} className={own ? 'sent' : ''} data-source={source}>
                   <small>
                     {sender} · {timestamp(m.at)}
+                    {m.text && <button type="button" disabled={busy} onClick={() => {
+                      const text = '> ' + Array.from(m.text).slice(0,120).join('').replace(/\s+/g,' ') + '\n' + draft
+                      if (text.length > 2000 || new TextEncoder().encode(text).length > 6000) return notify('引用后消息过长',true)
+                      write(text)
+                    }}>引用</button>}
                     {own && m.seq <= value.thread.peer_seen && <CheckCheck aria-label="已读" />}
                   </small>
                   <div className="bubble">
@@ -1385,6 +1446,7 @@ function Conversation({
                 key: serial,
                 round: exit ? round : undefined,
                 image,
+                text_file: media?.type === 'text/plain' || undefined,
                 reply: source?.id,
                 reply_revision: source?.revision,
               })
@@ -1433,11 +1495,11 @@ function Conversation({
               ) : (
                 <label className="uploader">
                   <ImagePlus />
-                  添加图片
+                  添加图片或文本
                   <input
                     aria-label="添加图片"
                     type="file"
-                    accept="image/jpeg,image/png"
+                    accept="image/jpeg,image/png,text/plain"
                     disabled={busy}
                     onChange={(e) => attach(e.target.files?.[0])}
                   />
@@ -1449,7 +1511,7 @@ function Conversation({
               </button>
             </footer>
             <small>
-              {media && media.size > 524288 ? '图片太大，请重新选择。' : 'PNG 或 JPEG，最大 512 KB'}
+              {media && media.size > 524288 ? '附件太大，请重新选择。' : 'PNG、JPEG 或 TXT，最大 512 KB，请先移除密码和密钥'}
             </small>
           </form>
         </div>

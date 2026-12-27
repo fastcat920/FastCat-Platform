@@ -82,9 +82,13 @@ func TestDeskVPNDiagnosis(t *testing.T) {
 	must(t, user.Do(ctx, "GET", "/v1/support/status", nil, &second))
 	expect(t, first.RefreshID != "" && first.RefreshID == second.RefreshID && first.RefreshUntil == second.RefreshUntil, "refresh replay replaced pending grant")
 	expect(t, other.Do(ctx, "POST", "/v1/support/consent", api.Consent{Thread: th.ID, Owner: staff.ID, Scope: "refresh", Seconds: 300}, nil) != nil, "device took over a pending grant")
+	must(t, consent("diagnose", 300))
+	expect(t, diagnose("device_limit", false).RefreshState == "等待设备确认", "pending")
 	ack := api.Code{Code: first.RefreshID}
 	expect(t, other.Do(ctx, "POST", "/v1/support/refreshed", ack, nil) != nil, "wrong device acknowledged")
 	must(t, user.Do(ctx, "POST", "/v1/support/refreshed", ack, nil))
+	expect(t, diagnose("device_limit", false).RefreshState == "设备已确认刷新", "ack")
+	must(t, consent("diagnose", 0))
 	expect(t, user.Do(ctx, "POST", "/v1/support/refreshed", ack, nil) != nil && seat.Do(ctx, "POST", base+"refresh", nil, nil) != nil, "grant reused")
 	noticeExec(t, f, "UPDATE notification_duty SET capabilities='{}' WHERE staff_id=$1", staff.ID)
 	expect(t, consent("diagnose", 300) != nil && consent("refresh", 300) != nil, "seat without diagnosis accepted credentials")

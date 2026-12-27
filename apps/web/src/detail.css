@@ -1,13 +1,6 @@
 .adminShell dialog.sidePanel.detailPanel {
-  width: min(var(--detail-width, 640px), 100vw);
   font-size: 14px;
   scroll-padding-block: 72px;
-}
-.detailPanel.compactDetail {
-  --detail-width: 480px;
-}
-.detailPanel.largeDetail {
-  --detail-width: 800px;
 }
 .adminShell dialog.detailPanel > .modal {
   display: flex;

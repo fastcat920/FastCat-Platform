@@ -28,7 +28,7 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
         showPage {
             gravity = Gravity.CENTER
             slot(
-                ImageView(context).apply { setImageResource(R.drawable.cat) },
+                ImageView(context).apply { setImageResource(R.drawable.fastcat_logo) },
                 dp(60),
                 dp(60),
                 top = 20,

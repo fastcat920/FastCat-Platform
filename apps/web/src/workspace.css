@@ -41,7 +41,7 @@
   ) {
   min-width: 0;
 }
-.adminShell :is(.viewHeading, .recordStep, .resultTotals, .previewPane > header) {
+.adminShell :is(.viewHeading, .recordStep, .previewPane > header) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -97,11 +97,6 @@
   flex: 1 1 190px;
 }
 .adminShell .finder > :is(span, small) {
-  color: var(--quiet);
-  font-variant-numeric: tabular-nums;
-}
-.adminShell .resultTotals {
-  padding: 8px 0;
   color: var(--quiet);
   font-variant-numeric: tabular-nums;
 }
@@ -245,8 +240,11 @@
   gap: 24px;
   grid-template-columns: 155px minmax(0, 1fr) minmax(0, 1fr);
 }
+:root {
+  --admin-drawer-width: min(640px, 100vw);
+}
 dialog.sidePanel {
-  width: min(640px, 100vw);
+  width: var(--admin-drawer-width);
   height: 100dvh;
   max-height: 100dvh;
   max-width: 100vw;
@@ -304,9 +302,6 @@ html:has(.adminShell dialog[open], .adminShell .cloudResources[data-drawer-open]
   .adminShell dialog.sidePanel > .modal > header > h2 {
     font-size: 16px;
   }
-}
-.adminShell dialog.wideModal {
-  width: min(1010px, 100vw);
 }
 .adminShell .previewPane {
   background: var(--faint);

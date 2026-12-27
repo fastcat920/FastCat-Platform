@@ -60,6 +60,9 @@ func (s *Server) rateDeskRound(q *request) (any, error) {
 }
 
 type deskMetrics struct {
+	AIClosed             int64   `json:"aiClosed"`
+	AIOnly               int64   `json:"aiOnly"`
+	P90                  int64   `json:"p90"`
 	Limits               int64   `json:"limits"`
 	Misses               int64   `json:"misses"`
 	Failures             int64   `json:"failures"`
@@ -99,13 +102,16 @@ const deskStatsQuery = `WITH totals AS (
  coalesce(round(avg(first_human-started) FILTER(WHERE first_human>0 AND first_human>=started),1),0)::float8 AS seconds,
  count(*) FILTER(WHERE rating>0) AS rated,
  coalesce(round(avg(nullif(rating,0)),2),0)::float8 AS stars,
- count(*) FILTER(WHERE rating>=4) AS satisfied
+ count(*) FILTER(WHERE rating>=4) AS satisfied,
+ count(*) FILTER(WHERE ended>0 AND first_ai>0 AND handoff<>'linked') AS ai_closed,
+ count(*) FILTER(WHERE ended>0 AND first_ai>0 AND first_human=0 AND handoff='') AS ai_only,
+ coalesce(percentile_disc(0.9) WITHIN GROUP (ORDER BY first_human-started) FILTER(WHERE first_human>0 AND first_human>=started),0) AS p90
  FROM support_rounds r WHERE started BETWEEN $1 AND $2
  GROUP BY GROUPING SETS ((),(r.seat))
  HAVING grouping(r.seat)=1 OR r.seat<>''
 )
 SELECT coalesce(t.seat,''),coalesce(s.name,''),t.requested,t.takeovers,t.failures,t.misses,t.limits,t.total,t.closed,t.human,t.ai,t.transfer,t.ai_transfer,
- t.replies,t.seconds,t.rated,t.stars,t.satisfied
+ t.replies,t.seconds,t.rated,t.stars,t.satisfied,t.ai_closed,t.ai_only,t.p90
  FROM totals t LEFT JOIN staff s ON s.id=t.seat ORDER BY t.total DESC,s.name,t.seat`
 
 func (s *Server) deskStats(q *request) (any, error) {
@@ -128,7 +134,7 @@ func (s *Server) deskStats(q *request) (any, error) {
 	seats := []deskMetrics{}
 	for rows.Next() {
 		var m deskMetrics
-		if err := rows.Scan(&m.ID, &m.Name, &m.Requested, &m.Takeovers, &m.Failures, &m.Misses, &m.Limits, &m.Total, &m.Closed, &m.Human, &m.AI, &m.Handoff, &m.AIHandoff, &m.FirstReplies, &m.FirstResponseSeconds, &m.Rated, &m.AverageRating, &m.Satisfied); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.Requested, &m.Takeovers, &m.Failures, &m.Misses, &m.Limits, &m.Total, &m.Closed, &m.Human, &m.AI, &m.Handoff, &m.AIHandoff, &m.FirstReplies, &m.FirstResponseSeconds, &m.Rated, &m.AverageRating, &m.Satisfied, &m.AIClosed, &m.AIOnly, &m.P90); err != nil {
 			return nil, err
 		}
 		m.Open = m.Total - m.Closed

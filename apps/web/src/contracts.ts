@@ -450,6 +450,7 @@ export interface RouteApproval {
   digest: string
 }
 export interface RouteJob {
+  node_no: number
   id: string
   state: string
   reason: string
@@ -984,6 +985,7 @@ export interface ReleasePreview {
   digest: string
 }
 export interface MemberInfo {
+  pending_review: boolean
   member_no: number
   is_admin: boolean
   is_staff: boolean
@@ -1466,6 +1468,7 @@ export interface Staff {
   enabled: boolean
   roles: string[]
   revision: number
+  pending_review: boolean
 }
 export interface StaffAuth {
   staff: Staff
@@ -1494,6 +1497,11 @@ export interface Audit {
   reason?: string
 }
 export interface Thread {
+  subject?: string
+  progress?: string
+  priority: number
+  due?: number
+  desk_revision?: number
   rating?: number
   can_rate?: boolean
   state: string
@@ -1544,6 +1552,7 @@ export interface DraftRequest {
   revision: number
 }
 export interface Suggestion {
+  score?: number
   id: string
   kind: string
   title: string
@@ -1580,6 +1589,7 @@ export interface Consent {
   owner?: string
 }
 export interface ServiceReport {
+  refresh_state?: string
   plan: string
   expires: number
   quota: number

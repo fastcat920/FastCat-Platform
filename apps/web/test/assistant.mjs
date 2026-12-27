@@ -293,7 +293,8 @@ try {
   await panel.getByLabel('选择智能体').waitFor()
   await panel.getByLabel('问题摘要').fill('注册赠送')
   await click(panel, '生成草稿')
-  await panel.getByText('请在七天内使用赠送套餐。').waitFor()
+  await panel.getByLabel('编辑回复').waitFor()
+  assert.equal(await panel.getByLabel('编辑回复').inputValue(), '请在七天内使用赠送套餐。')
   await shot(p, 'draft')
   await click(panel, '追加到草稿')
   assert.equal(

@@ -24,6 +24,7 @@ export async function supportPage(pages, handle) {
     const u = new URL(req.url())
     if (u.origin !== origin) return route.abort()
     const p = u.pathname
+    if (p === '/v1/admin/support/events' || p === '/v1/support/events') return route.abort()
     const ok = (json, status = 200) => route.fulfill({ json, status })
     if (p === '/' || p === '/mark.svg' || /^\/assets\/[\w.-]+$/.test(p))
       return route.fulfill({

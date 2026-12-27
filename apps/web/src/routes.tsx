@@ -1,5 +1,5 @@
 import { DetailSections } from './detail'
-import { DeliveryPreview } from './delivery-preview'
+
 import { usePageState } from './page-state'
 import { DirectNodes } from './direct-node'
 import { NodeDirectory, pendingGroups, pendingFolder } from './node-directory'
@@ -237,11 +237,6 @@ export function RouteList({
   const access = useLoad<AccessData>(can('permissions') ? '/v1/admin/access-groups' : null)
   const [adding, setAdding] = useState(false)
   const [summary, setSummary] = useState(false)
-  const [preview, showPreview] = usePageState<{ id?: string; name?: string } | null>(
-    'delivery',
-    target.filter === 'delivery' ? {} : null,
-  )
-  const allowedPreview = can('members') && can('settings')
   const totals = useLoad<EntryTraffic[]>('/v1/admin/routes/traffic')
   const [id, choose] = usePageState('machine', target.filter === 'machine' ? target.account || '' : '')
   const [badOnly, problems] = usePageState('routes-badOnly', false)
@@ -329,7 +324,7 @@ export function RouteList({
       (!badOnly ||
         (j.state === 'active' && current(j)?.enabled && (!current(j)?.available || live.degraded(j)))) &&
       [
-        j.plan.line,
+        String(j.node_no),
         current(j)?.name,
         ...(access.data?.groups.filter((g) => g.lines.includes(j.plan.line)).map((g) => g.name) || []),
         j.plan.input.name,
@@ -363,7 +358,7 @@ export function RouteList({
         </button>
       )}
       <button onClick={() => visit('lines', { filter: 'forwards' })}>独立转发</button>
-      {allowedPreview && <button onClick={() => showPreview({})}>下发预览</button>}
+
       <button onClick={() => setSummary(true)}>节点统计</button>
       {list.some((j) => j.state === 'active') && (
         <button onClick={() => toggleBatch(true)}>批量调整</button>
@@ -387,13 +382,6 @@ export function RouteList({
             list.some((j) => j.state === 'active' && j.plan.line === l.id),
           )}
           close={() => toggleGroups(undefined)}
-        />
-      )}
-      {allowedPreview && preview && (
-        <DeliveryPreview
-          initial={target.member ? String(target.member) : ''}
-          line={preview.id ? { id: preview.id, name: preview.name || preview.id } : undefined}
-          close={() => showPreview(null)}
         />
       )}
       {summary && (
@@ -467,7 +455,7 @@ export function RouteList({
             groups={access.data?.groups || []}
           />
         )}
-        <ListFilter>
+        <ListFilter result={matches && '共 ' + matches.length + ' 个'}>
           {' '}
           <div className="machineSearch lineSearch">
             <GroupFilter kind="节点" groups={folders.data || []} value={group} onChange={byGroup} />
@@ -585,6 +573,7 @@ export function RouteList({
                   )
                 },
               ],
+              ['节点ID', (j) => j.node_no],
               [
                 '节点',
                 (j) => (
@@ -705,11 +694,6 @@ export function RouteList({
                         <button onClick={() => abort(j)}>取消部署</button>
                       ) : (
                         <div className="poolTokens">
-                          {allowedPreview && l && (
-                            <button onClick={() => showPreview({ id: l.id, name: l.name })}>
-                              按用户预览
-                            </button>
-                          )}
                           <Diagnose job={j} name={l?.name} enabled={!!l?.enabled && !changing} />
                           <button
                             disabled={blocked || !l}

@@ -2,7 +2,9 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -157,6 +159,33 @@ func (s *Server) aiTest(q *request) (any, error) {
 // Checking a thread is separate from composing the prompt. Only the explicit
 // question and scoped knowledge are inputs. Never copy support_messages.
 func (s *Server) aiGenerate(q *request) (any, error) {
+	if q.r.Pattern != "POST /v1/admin/support/ai/draft" || q.r.Header.Get("Accept") != "application/x-ndjson" {
+		return s.generateAnswer(q, nil)
+	}
+	started := false
+	send := func(frame any) error {
+		if !started {
+			q.w.Header().Set("Content-Type", "application/x-ndjson")
+			q.w.Header().Set("X-Accel-Buffering", "no")
+			started = true
+		}
+		if e := json.NewEncoder(q.w).Encode(frame); e != nil {
+			return e
+		}
+		return http.NewResponseController(q.w).Flush()
+	}
+	result, err := s.generateAnswer(q, func(chunk string) error { return send(map[string]string{"delta": chunk}) })
+	if err != nil {
+		if !started {
+			return nil, err
+		}
+		_ = send(map[string]string{"error": "ai_failed"})
+		return nil, nil
+	}
+	_ = send(map[string]any{"answer": result})
+	return nil, nil
+}
+func (s *Server) generateAnswer(q *request, emit func(string) error) (any, error) {
 	var in struct {
 		Agent, Question, Thread string
 		Simulation              bool
@@ -226,6 +255,47 @@ func (s *Server) aiGenerate(q *request) (any, error) {
 			}
 			size += len(txt)
 			history = append(history, txt)
+		}
+	}
+	if draft && a.Business {
+		intent := deskIntent(in.Question)
+		if intent != "" {
+			verifyAccess := func() error {
+				if intent != "versions" && intent != "store" {
+					if !q.seatCan("diagnose") || intent == "order" && !q.seatCan("orders") {
+						return forbidden
+					}
+					if e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+						t, e := threadFor(q, tx, in.Thread)
+						if e != nil {
+							return e
+						}
+						if !t.Mine || t.DiagnoseUntil <= time.Now().Unix() {
+							return forbidden
+						}
+						var account string
+						var until int64
+						if tx.QueryRow(q, "SELECT account_id FROM support_threads WHERE id=$1", in.Thread).Scan(&account) != nil || tx.QueryRow(q, validPermission, in.Thread, q.staff.ID, "diagnose", time.Now().Unix(), account).Scan(&until) != nil {
+							return forbidden
+						}
+						return nil
+					}); e != nil {
+						return e
+					}
+				}
+				return check()
+			}
+			if e := verifyAccess(); e != nil {
+				return nil, e
+			}
+			text, e := s.businessReply(q, in.Thread, intent)
+			if e != nil {
+				return nil, e
+			}
+			if e = verifyAccess(); e != nil {
+				return nil, e
+			}
+			return api.AIAnswer{Text: text, Model: "面板只读查询", Sources: []api.KnowledgeMatch{}}, nil
 		}
 	}
 	if in.Simulation && !draft && deskIntent(in.Question) != "" {
@@ -318,9 +388,26 @@ func (s *Server) aiGenerate(q *request) (any, error) {
 			call, stop = context.WithTimeout(ctx, 8*time.Second)
 		}
 		start := time.Now()
+		sent := false
+		if emit != nil {
+			var lastCheck time.Time
+			c.Emit = func(chunk string) error {
+				if time.Since(lastCheck) > 300*time.Millisecond {
+					if err := check(); err != nil {
+						return err
+					}
+					lastCheck = time.Now()
+				}
+				sent = true
+				return emit(chunk)
+			}
+		}
 		answer, used, err := c.Complete(call, system, references+"问题\n"+strings.TrimSpace(in.Question))
 		stop()
 		s.aiLog(q, c, purpose, start, used, err)
+		if sent && err != nil {
+			return nil, aiFailed
+		}
 		if err != nil {
 			last = aiFailed
 			continue

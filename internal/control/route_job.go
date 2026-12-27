@@ -54,7 +54,7 @@ func (s *Server) routeApply(q *request) (any, error) {
 		if _, e := tx.Exec(q, "SELECT pg_advisory_xact_lock(hashtextextended($1,6221))", v.Input.Key); e != nil {
 			return e
 		}
-		e := tx.QueryRow(q, jobSQL+" WHERE id=$1", v.Input.Key).Scan(&result.ID, &result.State, &result.Reason, &result.Created, &result.Plan, &result.Report)
+		e := tx.QueryRow(q, jobSQL+" WHERE id=$1", v.Input.Key).Scan(&result.NodeNo, &result.ID, &result.State, &result.Reason, &result.Created, &result.Plan, &result.Report)
 		if e == nil {
 			if result.Plan.Digest != v.Digest {
 				return conflict
@@ -78,7 +78,12 @@ func (s *Server) routeApply(q *request) (any, error) {
 }
 func stageRoute(q *request, tx pgx.Tx, b *routeBuild) (api.RouteJob, error) {
 	result := api.RouteJob{ID: b.plan.Input.Key, Plan: b.plan, State: "pending"}
-	err := tx.QueryRow(q, `INSERT INTO route_jobs(id,line_id,plan,state,actor) VALUES($1,$2,$3,'pending',$4) RETURNING extract(epoch from created)::bigint`, result.ID, b.plan.Line, b.plan, q.staff.ID).Scan(&result.Created)
+	var err error
+	result.NodeNo, err = nodeNumber(q, tx, b.plan.Line)
+	if err != nil {
+		return result, err
+	}
+	err = tx.QueryRow(q, `INSERT INTO route_jobs(id,line_id,plan,state,actor) VALUES($1,$2,$3,'pending',$4) RETURNING extract(epoch from created)::bigint`, result.ID, b.plan.Line, b.plan, q.staff.ID).Scan(&result.Created)
 	if err != nil {
 		return result, err
 	}
@@ -109,7 +114,7 @@ func stageRoute(q *request, tx pgx.Tx, b *routeBuild) (api.RouteJob, error) {
 	return result, nil
 }
 
-const jobSQL = `SELECT id,state,reason,extract(epoch from created)::bigint,plan,report FROM route_jobs`
+const jobSQL = `SELECT (SELECT node_no FROM node_numbers n WHERE n.line_id=route_jobs.line_id),id,state,reason,extract(epoch from created)::bigint,plan,report FROM route_jobs`
 
 func (s *Server) routeJobs(q *request) (any, error) {
 	rows, e := s.DB.Query(q, jobSQL+` WHERE state IN ('pending','active') OR id IN (SELECT id FROM route_jobs WHERE state NOT IN ('pending','active') ORDER BY created DESC LIMIT 50) ORDER BY created DESC`)

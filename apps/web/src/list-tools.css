@@ -1,7 +1,14 @@
 .adminShell .listFilter {
   margin-block: 8px 14px;
 }
-.adminShell .listFilter:has(.currentFilters),
+.adminShell .filterResult {
+  color: var(--quiet);
+  font-size: 14px;
+  white-space: nowrap;
+  margin-inline: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.adminShell .listFilter,
 .currentFilters {
   display: flex;
   align-items: center;
@@ -38,9 +45,6 @@
 .listFilter > button span {
   color: var(--primary);
   font-weight: 600;
-}
-.adminShell .filterDrawer {
-  width: min(420px, 100vw);
 }
 .adminShell
   .filterDrawer
@@ -155,8 +159,10 @@
   z-index: 1;
   width: 96px;
   min-width: 96px;
-  box-shadow: -6px 0 8px -7px #11224255;
   text-align: center;
+}
+.adminShell .recordGrid[data-more-right] .pinned {
+  box-shadow: -6px 0 8px -7px rgb(0 0 0 / 35%);
 }
 .adminShell .recordGrid td.pinned {
   background: var(--surface);
@@ -166,9 +172,6 @@
 }
 .adminShell .recordGrid .pinned .rowOptions {
   margin: auto;
-}
-.adminShell dialog.sidePanel:has(.conditionsForm) {
-  width: min(440px, 100vw);
 }
 .adminShell .conditionsForm {
   display: flex;

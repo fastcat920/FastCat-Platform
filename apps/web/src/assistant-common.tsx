@@ -116,8 +116,8 @@ export function RemoveAI({ kind, item, close }: Closing & Removal) {
 export function useAIFilter(label: string) {
   const [keyword, set] = useState('')
   const [status, choose] = useState('')
-  const filter = (
-    <ListFilter>
+  const filter = (count: number) => (
+    <ListFilter result={'共 ' + count + ' 条'}>
       <div className="stack">
         <label>
           {label}

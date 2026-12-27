@@ -7,7 +7,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func nodeNumber(q *request, tx pgx.Tx, line string) (int64, error) {
+	var n int64
+	err := tx.QueryRow(q, `SELECT node_no FROM node_numbers WHERE line_id=$1`, line).Scan(&n)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(q, `INSERT INTO node_numbers(line_id) VALUES($1) RETURNING node_no`, line).Scan(&n)
+	}
+	return n, err
+}
+
 type nodeDraft struct {
+	NodeNo  int64    `json:"node_no"`
 	Host    string   `json:"host"`
 	Name    string   `json:"name"`
 	Address string   `json:"address"`
@@ -36,6 +46,11 @@ func (s *Server) saveNodeDraft(q *request) (any, error) {
 		if e := lockPlan(q, tx); e != nil {
 			return e
 		}
+		var err error
+		d.NodeNo, err = nodeNumber(q, tx, d.Line)
+		if err != nil {
+			return err
+		}
 		tag, e := tx.Exec(q, `INSERT INTO node_drafts(host,job,actor,config)
  SELECT $1,$2,$3,$4 WHERE (SELECT count(*) FROM plans WHERE id=ANY($5::text[]) AND id<>'未开通')=cardinality($5::text[])
  AND (SELECT count(*) FROM access_groups WHERE id=ANY($6::text[]))=cardinality($6::text[])
@@ -51,7 +66,7 @@ func (s *Server) saveNodeDraft(q *request) (any, error) {
 	return d, err
 }
 func (s *Server) nodeDrafts(q *request) (any, error) {
-	rows, e := s.DB.Query(q, `SELECT d.config, m.id IS NOT NULL, coalesce(j.reason,d.failure) FROM node_drafts d LEFT JOIN machines m ON m.id=d.host LEFT JOIN route_jobs j ON j.id=d.job WHERE j.state IS DISTINCT FROM 'pending' ORDER BY d.host`)
+	rows, e := s.DB.Query(q, `SELECT d.config || jsonb_build_object('node_no',n.node_no), m.id IS NOT NULL, coalesce(j.reason,d.failure) FROM node_drafts d JOIN node_numbers n ON n.line_id=(d.config->>'line') LEFT JOIN machines m ON m.id=d.host LEFT JOIN route_jobs j ON j.id=d.job WHERE j.state IS DISTINCT FROM 'pending' ORDER BY d.host`)
 	if e != nil {
 		return nil, e
 	}

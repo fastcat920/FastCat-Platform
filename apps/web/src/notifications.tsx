@@ -182,7 +182,7 @@ function MobilePush() {
         </div>
       }
     >
-      <ListFilter>
+      <ListFilter result={items && '共 ' + items.length + ' 条'}>
         <label>
           通道状态
           <select value={filter} onChange={(e) => select(e.target.value)}>

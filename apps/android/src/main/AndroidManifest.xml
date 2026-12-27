@@ -8,7 +8,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <application android:allowBackup="false" android:usesCleartextTraffic="false"
-        android:label="FastCat" android:icon="@drawable/cat" android:theme="@style/FastCat">
+        android:label="FastCat" android:icon="@drawable/fastcat_logo" android:theme="@style/FastCat">
         <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false"/>
         <meta-data android:name="firebase_analytics_collection_enabled" android:value="false"/>
         <service android:name=".AccountMessagingService" android:exported="false">

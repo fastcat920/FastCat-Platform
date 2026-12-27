@@ -1,0 +1,175 @@
+.guideReading {
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.guideReading .step-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  margin: 1.6em 0 0.7em;
+  font-weight: 650;
+}
+.guideReading .step-header:first-child {
+  margin-top: 0;
+}
+.guideReading .step-number {
+  display: grid;
+  place-items: center;
+  min-width: 2em;
+  height: 2em;
+  border-radius: 50%;
+  background: #4466b3;
+  color: white;
+}
+.guideReading .official-link {
+  text-align: center;
+  margin: 1em 0;
+}
+.guideReading a.official-btn {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  padding: 5px 20px;
+  border-radius: 30px;
+  background: #4466b3;
+  color: white;
+  text-decoration: none;
+  font-weight: 600;
+}
+.guideReading pre,
+.guideReading table {
+  max-width: 100%;
+  overflow: auto;
+}
+.guideReading p {
+  margin: 0.6em 0;
+}
+.guideReading table {
+  display: block;
+}
+.guideReading :is(th, td) {
+  padding: 6px;
+  border: 1px solid var(--border);
+}
+.guideReading blockquote {
+  margin: 8px 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--primary);
+}
+.guideEditor .richBox {
+  display: flex;
+  flex-direction: column;
+  height: min(500px, 70dvh);
+}
+.guidePanes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-height: 0;
+  flex: 1;
+}
+.guidePanes > * {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.guidePanes .guideResult {
+  border-left: 1px solid var(--border);
+  padding: 14px;
+  font-size: 14px;
+}
+.adminShell .guidePanes textarea.guideSource {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  resize: none;
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  padding: 14px;
+  font:
+    14px/1.7 ui-monospace,
+    monospace;
+  overflow-wrap: anywhere;
+  outline-offset: -2px;
+}
+.guidePanes .ProseMirror {
+  max-height: none;
+  height: 100%;
+}
+.adminShell .guideEditor .richTools .expandGuide {
+  margin-left: auto;
+}
+.adminShell dialog.sidePanel:has(.guideExpanded) {
+  width: 100vw;
+  border-radius: 0;
+  overflow: hidden;
+}
+.guideExpanded .richBox {
+  position: fixed;
+  inset: 0;
+  height: 100dvh;
+  z-index: 100;
+  border-radius: 0;
+}
+@media (max-width: 560px) {
+  .guidePanes {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+  }
+  .guidePanes .guideResult {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+}
+
+.adminShell .recordGrid button.docTitle {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+.guideCategory {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.guideCategory strong {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.adminShell button.guideGrip {
+  cursor: grab;
+  border: none;
+  padding: 4px;
+  background: transparent;
+  color: var(--quiet);
+}
+.docGroup h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin: 18px 0 10px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.docGroup h3 small {
+  font-weight: 400;
+  color: var(--quiet);
+  white-space: nowrap;
+}
+.adminShell .guideDrop {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.adminShell .guideDrop button.guideGrip {
+  background: var(--bg2);
+  color: var(--primary);
+}

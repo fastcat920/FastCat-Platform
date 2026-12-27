@@ -390,7 +390,15 @@ fun MainActivity.records(kind: String) {
         sheet(title) {
             if (kind == "content") btn(tr("全部公告")) { announcements() }
             if (items.isEmpty()) txt(tr("暂无记录"), 15, hint, 16)
+            var previousCategory: String? = null
             items.forEach { v ->
+                if (kind == "content") {
+                    val category = v.optString("category")
+                    if (category != previousCategory) {
+                        txt(category.ifBlank { tr("指南") }, 18, bold = true)
+                        previousCategory = category
+                    }
+                }
                 panel {
                     when (kind) {
                         "orders" -> {

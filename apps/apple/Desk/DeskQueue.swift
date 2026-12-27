@@ -16,13 +16,17 @@ struct DeskQuery: Hashable {
 }
 
 private enum DeskFilter: String, CaseIterable {
-  case open, waiting, mine, ai, overdue, unread, member, guest, closed, all
+  case open, waiting, mine, urgent, follow, customer, resolved, ai, overdue, unread, member, guest, closed, all
 
   var title: String {
     switch self {
     case .open: tr("进行中")
     case .waiting: tr("待接待")
     case .mine: tr("我的会话")
+    case .urgent: tr("紧急")
+    case .follow: tr("待跟进")
+    case .customer: tr("待用户回复")
+    case .resolved: tr("已解决")
     case .ai: tr("AI 接待中")
     case .overdue: tr("超时未回复")
     case .unread: tr("未读")
@@ -153,7 +157,14 @@ private struct DeskRow: View {
   let thread: Value
   private var state: String {
     if thread["closed"].flag { return tr("已结束") }
-    if thread["mine"].flag { return tr("正在接待") }
+    if thread["mine"].flag {
+      switch thread["progress"].string {
+      case "customer": return tr("待用户回复")
+      case "follow": return tr("待跟进")
+      case "resolved": return tr("已解决")
+      default: return tr("正在接待")
+      }
+    }
     if thread["assigned"].flag { return tr("接待坐席 {0}", thread["owner"].string) }
     if thread["state"].string == "ai" { return tr("AI 接待中") }
     return tr("等待接单")
@@ -165,6 +176,15 @@ private struct DeskRow: View {
       VStack(alignment: .leading, spacing: 6) {
         Text(thread["label"].string).font(.headline).foregroundStyle(.primary)
         Text(state).font(.subheadline).foregroundStyle(.secondary)
+        if !thread["subject"].string.isEmpty {
+          Text(thread["subject"].string).lineLimit(1).font(.subheadline)
+        }
+        if thread["priority"].int >= 2 {
+          Text(thread["priority"].int == 3 ? tr("紧急") : tr("重要")).foregroundStyle(.orange).font(.caption.bold())
+        }
+        if thread["due"].int > 0 && !thread["closed"].flag {
+          Label(Date(timeIntervalSince1970: Double(thread["due"].int)).formatted(), systemImage: "clock").font(.caption)
+        }
         let waiting = thread["waiting_since"].int
         if waiting > 0 {
           HStack {

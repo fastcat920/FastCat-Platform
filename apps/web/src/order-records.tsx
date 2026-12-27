@@ -286,17 +286,8 @@ export function OrderRecords() {
           </div>
         }
       >
-        {result && (
-          <div className="resultTotals">
-            <span>
-              共 <strong>{result.total}</strong> 笔
-            </span>
-            <span>
-              已完成订单实付 <strong>{money(result.paid)}</strong>
-            </span>
-          </div>
-        )}
         <FieldFilter
+          result={result && '共 ' + result.total + ' 笔'}
           fields={fields}
           initial={conditions}
           apply={(rows) => {

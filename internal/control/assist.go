@@ -64,7 +64,7 @@ func (s *Server) consent(q *request) (any, error) {
 		now := time.Now().Unix()
 		tag, e := tx.Exec(q, `INSERT INTO support_permissions AS p(thread_id,staff_id,scope,expires,session_digest)
    VALUES($1,$2,$3,$4,$5) ON CONFLICT(thread_id,scope) DO UPDATE SET staff_id=excluded.staff_id,
-   expires=excluded.expires,session_digest=excluded.session_digest,request_id=NULL
+   expires=excluded.expires,session_digest=excluded.session_digest,request_id=NULL,refresh_ack=0
    WHERE p.expires<=$6 OR p.staff_id<>excluded.staff_id`, t.ID, t.OwnerID, in.Scope, now+in.Seconds, q.token, now)
 		if e != nil {
 			return e
@@ -78,6 +78,11 @@ func (s *Server) consent(q *request) (any, error) {
 				return conflict
 			}
 			return nil
+		}
+		if in.Scope == "refresh" {
+			if _, e = tx.Exec(q, "UPDATE support_permissions SET refresh_ack=0 WHERE thread_id=$1 AND scope='diagnose'", t.ID); e != nil {
+				return e
+			}
 		}
 		return consentLog(q, tx, "allow "+in.Scope, t.ID)
 	})
@@ -101,6 +106,9 @@ func (s *Server) refreshed(q *request) (any, error) {
 			return forbidden
 		}
 		if e != nil {
+			return e
+		}
+		if _, e = tx.Exec(q, "UPDATE support_permissions SET refresh_ack=$3 WHERE thread_id=$1 AND session_digest=$2 AND scope='diagnose' AND expires>$3", thread, q.token, time.Now().Unix()); e != nil {
 			return e
 		}
 		return consentLog(q, tx, "refresh applied", thread)
@@ -216,7 +224,12 @@ func (s *Server) operateChat(q *request, op string) (any, error) {
 		}
 		switch op {
 		case "diagnose":
-			result, e = s.serviceReport(q, tx, account, now, until)
+			r, err := s.serviceReport(q, tx, account, now, until)
+			if err != nil {
+				return err
+			}
+			e = tx.QueryRow(q, `SELECT CASE WHEN p.refresh_ack>0 THEN '设备已确认刷新' WHEN a.expires<=$2 THEN '刷新授权已过期' WHEN a.request_id IS NOT NULL THEN '等待设备确认' WHEN a.expires IS NOT NULL THEN '已授权刷新' ELSE '当前设备未授权刷新' END FROM support_permissions p LEFT JOIN support_permissions a ON a.thread_id=p.thread_id AND a.staff_id=p.staff_id AND a.session_digest=p.session_digest AND a.scope='refresh' WHERE p.thread_id=$1 AND p.scope='diagnose'`, thread, now).Scan(&r.RefreshState)
+			result = r
 			return e
 		case "refresh":
 			// Fixed command with no caller-controlled destination or script. Retries

@@ -91,7 +91,7 @@ func TestEmployeeAdministrativeBoundary(t *testing.T) {
 	var count int
 	for method, subjects := range map[string][]string{
 		"GET":  {"settings", "staff", "audit", "network", "cloud-hosts", "orders/sample/history", "alerts/sample", "tasks/sample", "support/ai/impact/model/sample", "notifications", "releases", "content/guides/sample/references"},
-		"POST": {"settings", "audit/search", "orders/search", "refunds/search", "ledger", "withdrawals/search", "withdrawals/sample/payment", "campaigns/search", "marketing/trial", "gift-batches/history", "coupon-templates/impact", "members/sample/rights", "plans/switch", "access-groups", "network/preview", "cloud-hosts/sample", "tasks/search", "alerts/search", "egress/sample/simulate", "notifications/channel-summary", "notifications/simulate", "notifications/templates", "notifications/history", "support/ai/usage", "releases/history", "releases/compare", "content/guides/search", "site/history/intro/zh", "cloud-references"},
+		"POST": {"settings", "audit/search", "orders/search", "refunds/search", "ledger", "withdrawals/search", "withdrawals/sample/payment", "campaigns/search", "marketing/trial", "gift-batches/history", "coupon-templates/impact", "members/sample/rights", "plans/switch", "access-groups", "cloud-hosts/sample", "tasks/search", "alerts/search", "egress/sample/simulate", "notifications/channel-summary", "notifications/simulate", "notifications/templates", "notifications/history", "support/ai/usage", "releases/history", "releases/compare", "content/guides/search", "site/history/intro/zh", "cloud-references"},
 	} {
 		for _, subject := range subjects {
 			var body any

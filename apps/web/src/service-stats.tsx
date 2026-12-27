@@ -16,6 +16,9 @@ type Metrics = {
   ai: number
   handoff: number
   aiHandoff: number
+  aiClosed: number
+  aiOnly: number
+  p90: number
   firstReplies: number
   firstResponseSeconds: number
   rated: number
@@ -94,6 +97,14 @@ function Overview({ summary: s, start, end }: ServiceReport) {
           <dd>{s.ai}</dd>
         </div>
         <div>
+          <dt>AI 独立结案率</dt>
+          <dd>{s.aiClosed ? (100*s.aiOnly/s.aiClosed).toFixed(1)+'%' : '—'}</dd>
+        </div>
+        <div>
+          <dt>人工首响 P90</dt>
+          <dd>{s.firstReplies && s.p90 != null ? s.p90+' 秒' : '—'}</dd>
+        </div>
+        <div>
           <dt>转人工</dt>
           <dd>{s.handoff}</dd>
         </div>
@@ -119,6 +130,7 @@ function Overview({ summary: s, start, end }: ServiceReport) {
       )}
       <details className="serviceDefinitions">
         <summary>统计口径</summary>
+        <p>AI 独立结案率按 AI 回复过的已结束会话中，无转交且无人工回复的比例计算，排除合并会话。人工首响 P90 表示有人工回复的会话中，至少 90% 从开始到首次人工回复的耗时不超过该值。</p>
         <p>
           每轮咨询计为一次会话。AI 和人工都回复过的会话会同时计入两项。转人工包括用户直接申请人工、AI
           转交及人工接管。

@@ -103,7 +103,12 @@ export function Permissions() {
         <small>
           在套餐和节点的编辑界面选择权限组。同组套餐共享该组节点，解除所有关联后可删除权限组。
         </small>
-        <FieldFilter fields={fields} initial={criteria} apply={filter} />
+        <FieldFilter
+          result={shown && '共 ' + shown.length + ' 个'}
+          fields={fields}
+          initial={criteria}
+          apply={filter}
+        />
         {!shown.length ? (
           <Empty>暂无匹配的权限组</Empty>
         ) : (

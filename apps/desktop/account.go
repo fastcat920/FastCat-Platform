@@ -345,11 +345,20 @@ func (a *app) records(op string) (page, error) {
 			return p, e
 		}
 		p.button(tr("全部公告"), "noticeAnnouncements")
+		var previous string
 		for _, v := range docs {
 			if v.Kind == "notice" {
 				continue
 			}
-			p.heading(v.Title)
+			category := v.Category
+			if category == "" {
+				category = tr("指南")
+			}
+			if previous != category {
+				p.heading(category)
+				previous = category
+			}
+			p.label(v.Title)
 			p.label(v.Body)
 			p.note(date(v.Updated))
 		}

@@ -108,13 +108,14 @@ struct SheetView: View {
     } else if rows.isEmpty {
       Text(tr("暂无记录")).foregroundStyle(.secondary)
     } else {
-      ForEach(Array(rows.enumerated()), id: \.offset) { _, item in
+      ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
         switch page {
         case .help:
+          let category = item["category"].string
+          if index == 0 || rows[index - 1]["category"].string != category {
+            Text(category.isEmpty ? tr("指南") : category).font(.headline)
+          }
           Block {
-            Text(item["kind"].string == "notice" ? tr("公告") : tr("指南")).font(.caption)
-              .foregroundStyle(
-                .secondary)
             Text(item["title"].string).font(.headline)
             Text(item["body"].string)
             Text(item["updated"].date).font(.footnote).foregroundStyle(.secondary)

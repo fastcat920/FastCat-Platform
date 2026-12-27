@@ -94,6 +94,8 @@ type publicSignup struct {
 }
 
 type Engine struct {
+	draftStream                                       *draftRun
+	chatFeed                                          *chatFeed
 	restoring                                         *restoreAttempt
 	macFeed                                           *localInstaller
 	panelBase                                         string
@@ -261,6 +263,8 @@ func (m *Engine) stop() {
 func (m *Engine) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.stopChatFeed()
+	m.stopDraft()
 	m.stop()
 	m.stopLocalInstaller()
 	m.transfer.Stop()
@@ -268,6 +272,8 @@ func (m *Engine) Close() {
 	m.c.HTTP.CloseIdleConnections()
 }
 func (m *Engine) clear() {
+	m.stopChatFeed()
+	m.stopDraft()
 	m.stop()
 	m.cancelRestart()
 	m.c.Token = ""
@@ -303,6 +309,15 @@ func encode(data any, e error) string {
 	return string(b)
 }
 func (m *Engine) Invoke(op, body string) string {
+	if op == "chatWait" {
+		return m.chatWait()
+	}
+	if op == "chatStop" {
+		m.mu.Lock()
+		m.stopChatFeed()
+		m.mu.Unlock()
+		return "true"
+	}
 	if len(body) > 768<<10 || len(body) > 65536 && op != "supportSend" && op != "avatar" {
 		return encode(nil, invalid)
 	}
@@ -438,6 +453,9 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 		return m.status(), nil
 	}
 	if m.options.Desk {
+		if op == "draftStart" || op == "draftNext" || op == "draftCancel" {
+			return m.draftEvent(op, b)
+		}
 		return m.desk(ctx, op, b, a.ID, a.Email, a.Password)
 	}
 	if strings.HasPrefix(op, "support") || op == "content" {

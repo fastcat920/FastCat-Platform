@@ -26,7 +26,7 @@ const topics = {
   visitor: '新咨询',
   reply: '客服回复',
   test: '渠道测试',
- certificate: '证书提醒',
+  certificate: '证书提醒',
   external: '云告警',
   other: '其他通知',
 }
@@ -145,6 +145,7 @@ function LegacyHistory() {
   return (
     <>
       <FieldFilter
+        result={data && '本页 ' + Math.min(50, items.length) + ' 条'}
         fields={fields}
         apply={(conditions) => {
           set([0])

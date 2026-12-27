@@ -8,7 +8,7 @@ import { installCommand } from './enrollment'
 type Draft = {
   name: string
   host: string
-  line: string
+  node_no: number
   address: string
   port: number
   rate_bp: number
@@ -59,7 +59,7 @@ export function DirectNodes({
       name: d.name,
       address: d.address,
       region: '',
-      note: '节点 ' + d.line,
+      note: '节点 ' + d.node_no,
     })
     set(installCommand(origin, hash, ticket.token, d.address))
   }
@@ -72,7 +72,7 @@ export function DirectNodes({
           items={data}
           rowKey={(e) => e.draft.host}
           columns={[
-            ['节点ID', (e) => e.draft.line],
+            ['节点ID', (e) => e.draft.node_no],
             ['节点', (e) => e.draft.name],
             ['地址', (e) => e.draft.address + ':' + e.draft.port],
             ['状态', (e) => (e.failure ? '部署失败 · ' + e.failure : e.bound ? '等待部署' : '待安装')],
@@ -183,7 +183,7 @@ export function DirectNodes({
         >
           <div className="stack">
             <strong>
-              {selected.name} · {selected.line}
+              {selected.name} · {selected.node_no}
             </strong>
             <small>
               {selected.address} · UDP {selected.port}

@@ -102,10 +102,12 @@ export function RowActions({
 
 export function ListFilter({
   children,
+  result,
   onOpen,
   onApply,
 }: {
   children: ReactNode
+  result?: string
   onOpen?: () => void
   onApply?: () => void
 }) {
@@ -144,6 +146,11 @@ export function ListFilter({
         <Filter size={15} />
         过滤器{count > 0 && <span>{count}</span>}
       </button>
+      {result && (
+        <span className="filterResult" role="status">
+          {result}
+        </span>
+      )}
     </div>
   )
   return (

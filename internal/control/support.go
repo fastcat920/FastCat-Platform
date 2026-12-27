@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"errors"
 	"fastcat.local/platform/internal/media"
+	"unicode/utf8"
 
 	"net/http"
 	"slices"
@@ -27,6 +28,7 @@ func (s *Server) supportRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/support/consent", s.wrap(s.consent, "user"))
 	m.HandleFunc("POST /v1/support/refreshed", s.wrap(s.refreshed, "device"))
 	for prefix, scope := range map[string]string{"/v1/support/": "chat", "/v1/admin/support/": "admin"} {
+		m.HandleFunc("GET "+prefix+"events", s.wrap(s.deskStream, scope))
 		m.HandleFunc("POST "+prefix+"messages", s.wrap(s.messages, scope))
 		m.HandleFunc("POST "+prefix+"send", s.wrap(s.sendMessage, scope))
 		m.HandleFunc("POST "+prefix+"read", s.wrap(s.readMessages, scope))
@@ -95,7 +97,7 @@ const threadSQL = `SELECT t.id,t.account_id IS NOT NULL,coalesce(a.email,''),coa
  coalesce(d.expires,0),coalesce(x.expires,0),coalesce(x.request_id,''),coalesce(x.session_digest,''),t.round_no,t.channel,
  CASE WHEN t.closed THEN 'closed' WHEN t.assigned IS NOT NULL THEN 'human' WHEN t.ai_active THEN 'ai' WHEN t.latest>0 THEN 'waiting' ELSE 'new' END,
  coalesce((SELECT waiting_since FROM notification_waiting WHERE thread_id=t.id),0),
- coalesce(r.rating,0),coalesce(` + deskRateable + `,false)
+ coalesce(r.rating,0),coalesce(` + deskRateable + `,false),t.desk_subject,t.desk_priority,t.desk_due,t.desk_progress,t.desk_revision
  FROM support_threads t LEFT JOIN accounts a ON t.account_id=a.id LEFT JOIN staff f ON f.id=t.assigned
  LEFT JOIN support_rounds r ON NOT $1 AND t.closed AND r.thread_id=t.id AND r.round_no=t.round_no
  LEFT JOIN support_permissions d ON t.id=d.thread_id AND d.scope='diagnose' AND d.staff_id=t.assigned AND d.expires>$2
@@ -104,9 +106,16 @@ const threadSQL = `SELECT t.id,t.account_id IS NOT NULL,coalesce(a.email,''),coa
 func readThread(r pgx.Row, q *request) (api.Thread, error) {
 	var v api.Thread
 	var mail, owner, session string
-	e := r.Scan(&v.ID, &v.Member, &mail, &owner, &v.Owner, &v.Closed, &v.Latest, &v.Seen, &v.PeerSeen, &v.Unread, &v.DiagnoseUntil, &v.RefreshUntil, &v.RefreshID, &session, &v.Round, &v.Channel, &v.State, &v.WaitingSince, &v.Rating, &v.CanRate)
+	e := r.Scan(&v.ID, &v.Member, &mail, &owner, &v.Owner, &v.Closed, &v.Latest, &v.Seen, &v.PeerSeen, &v.Unread, &v.DiagnoseUntil, &v.RefreshUntil, &v.RefreshID, &session, &v.Round, &v.Channel, &v.State, &v.WaitingSince, &v.Rating, &v.CanRate, &v.Subject, &v.Priority, &v.Due, &v.Progress, &v.DeskRevision)
 	if e != nil {
 		return v, e
+	}
+	if q.staff.ID == "" {
+		v.Subject = ""
+		v.Priority = 0
+		v.Due = 0
+		v.Progress = ""
+		v.DeskRevision = 0
 	}
 	v.Assigned = owner != ""
 	v.OwnerID = owner
@@ -275,6 +284,7 @@ func (s *Server) photo(q *request) (any, error) {
 func (s *Server) sendMessage(q *request) (any, error) {
 	var in struct {
 		api.ChatPost
+		TextFile      bool   `json:"text_file,omitempty"`
 		Reply         string `json:"reply,omitempty"`
 		ReplyRevision int64  `json:"reply_revision,omitempty"`
 	}
@@ -336,7 +346,12 @@ func (s *Server) sendMessage(q *request) (any, error) {
 			if recent >= 30 {
 				return api.Error{Code: "retry_later"}
 			}
-			if pic, e = media.Photo(in.Image); e != nil {
+			if in.TextFile {
+				if !validChatLog(in.Image) {
+					return bad
+				}
+				pic = api.ChatPhoto{Type: "text/plain", Image: in.Image}
+			} else if pic, e = media.Photo(in.Image); e != nil {
 				return e
 			}
 			file = id()
@@ -369,7 +384,7 @@ func (s *Server) sendMessage(q *request) (any, error) {
 				return e
 			}
 		}
-		if _, e = tx.Exec(q, "UPDATE support_threads SET latest=$1,closed=false WHERE id=$2", now, t.ID); e != nil {
+		if _, e = tx.Exec(q, "UPDATE support_threads SET latest=$1,closed=false,desk_progress=CASE WHEN $3 THEN desk_progress ELSE 'active' END,desk_due=CASE WHEN $3 THEN desk_due ELSE 0 END,desk_revision=desk_revision+1 WHERE id=$2", now, t.ID, staff); e != nil {
 			return e
 		}
 		_, e = tx.Exec(q, "INSERT INTO notices(id,topic,ref,audience,created) VALUES($1,'message',$2,$3,$4)", id(), strconv.FormatInt(v.Seq, 10), recipient, now)
@@ -382,4 +397,16 @@ func (s *Server) sendMessage(q *request) (any, error) {
 		return recordReception(q, tx, t, now)
 	})
 	return v, e
+}
+
+func validChatLog(b []byte) bool {
+	if len(b) == 0 || len(b) > 524288 || !utf8.Valid(b) {
+		return false
+	}
+	for _, v := range b {
+		if v < 32 && v != 9 && v != 10 && v != 13 {
+			return false
+		}
+	}
+	return true
 }

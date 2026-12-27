@@ -130,29 +130,6 @@
   min-width: 54px;
 }
 
-.adminShell .tableNav {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  margin: 6px 0 10px;
-  font-size: 12px;
-  color: var(--quiet);
-}
-.adminShell .tableNav button {
-  min-height: 34px;
-  padding: 5px 7px;
-  font-size: 13px;
-}
-.adminShell .tableNav .rowMode {
-  margin-right: auto;
-  color: var(--primary);
-}
-.adminShell .tableNav span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .adminShell .recordGrid:focus-visible {
   outline-offset: -2px;
 }

@@ -49,6 +49,7 @@ var seatSchema string
 var deskPresenceSchema string
 
 type Server struct {
+	events  deskEvents
 	Push    mobilepush.Sender
 	GTMZone string
 	// Restrict deployment credentials to initial administrator provisioning.
@@ -321,6 +322,10 @@ func (s *Server) wrap(fn reply, scope string) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		limit := int64(64 << 10)
+		// Bound request memory independently of guide text length.
+		if r.Pattern == "POST /v1/admin/content" || r.Pattern == "POST /v1/admin/support/check-links" {
+			limit = 16 << 20
+		}
 		if r.Pattern == "POST /v1/admin/push/{id}/save" {
 			limit = 160 << 10
 		}

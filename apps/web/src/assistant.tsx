@@ -47,7 +47,7 @@ export function Assistants() {
         </div>
       }
     >
-      {filter}
+      {filter(agents.length)}
       {!data.agents.length ? (
         <div className="aiEmpty">
           <Bot />

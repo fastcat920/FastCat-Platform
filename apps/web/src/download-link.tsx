@@ -10,7 +10,7 @@ export function DownloadLink({
 }: {
   body: string
   change: (body: string) => void
-  limit: number
+  limit?: number
   plain?: boolean
 }) {
   const { data } = useLoad<WebDownload[]>(
@@ -28,7 +28,7 @@ export function DownloadLink({
           const link = e.target.value
           if (!link) return
           const next = body ? body + '\n\n' + link : link
-          if (next.length > limit) {
+          if (limit !== undefined && next.length > limit) {
             notify('插入后将超出正文长度限制', true)
             return
           }

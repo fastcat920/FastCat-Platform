@@ -59,11 +59,13 @@ export function FieldFilter({
   fields,
   initial = [],
   apply,
+  result,
   disabled = false,
 }: {
   fields: Fields
   initial?: Condition[]
   apply: (rows: Condition[]) => Promise<void> | void
+  result?: string
   disabled?: boolean
 }) {
   const slot = useContext(FilterSlot)
@@ -110,6 +112,11 @@ export function FieldFilter({
         <Filter size={15} />
         过滤器{saved.length > 0 && <span>{saved.length}</span>}
       </button>
+      {result && (
+        <span className="filterResult" role="status">
+          {result}
+        </span>
+      )}
       {saved.length > 0 && (
         <div className="currentFilters">
           <span title={summary}>{summary}</span>

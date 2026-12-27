@@ -105,9 +105,6 @@
   justify-content: flex-end;
   gap: 8px;
 }
-.annEdit .annFooter > :first-child {
-  margin-right: auto;
-}
 .annEdit [role='alert'] {
   color: light-dark(#b42318, #ffaaa3);
 }

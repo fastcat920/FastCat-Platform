@@ -478,7 +478,6 @@ function Reviews() {
   const {
     data: rows,
     message,
-    total,
     filter,
     pages,
     filtered,
@@ -501,7 +500,7 @@ function Reviews() {
     ],
   )
   return (
-    <Card title="退款复核" extra={<small>共 {total ?? '—'} 条</small>}>
+    <Card title="退款复核">
       {filter}
       <small>待复核优先。只登记渠道退款回执，不向支付渠道发起退款。</small>
       {message ??
@@ -605,7 +604,7 @@ export function BatchHistory() {
   })
   const batches = history.data
   return (
-    <Card title="发放批次" extra={<span className="caption">共 {history.total ?? '—'} 批</span>}>
+    <Card title="发放批次">
       {history.filter}
       {history.message ??
         (batches?.length ? (

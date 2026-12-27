@@ -199,3 +199,26 @@ func TestNoticeDeskNativeAssignment(t *testing.T) {
 	expect(t, len(mock.payloads) == 1, "handoff must not replay a queued reply")
 	noticeCount(t, f, "SELECT count(*) FROM notification_deliveries WHERE channel='push' AND code='CONVERSATION_CHANGED'", 1)
 }
+
+func TestNoticeDeskFollowOnce(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	ctx := t.Context()
+	a, staff := f.staffAccount(t, "followseat", "support")
+	must(t, a.Do(ctx, "POST", "/v1/admin/support/duty", map[string]any{"mode": "on", "start": 540, "end": 1080, "capacity": 1, "autoAssign": false, "revision": 0}, nil))
+	guest := f.guestClient(t)
+	var th api.Thread
+	must(t, guest.Do(ctx, "POST", "/v1/support/open", nil, &th))
+	must(t, guest.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: th.ID, Key: "one", Text: "hello"}, nil))
+	must(t, a.Do(ctx, "POST", "/v1/admin/support/"+th.ID+"/claim", nil, nil))
+	now := time.Now().Unix() + 1
+	noticeExec(t, f, "UPDATE support_threads SET desk_progress='follow',desk_due=$2 WHERE id=$1", th.ID, now)
+	for _, d := range []int64{-1, 0, 1} {
+		must(t, f.svc.ScanDeskNotices(ctx, now+d))
+		noticeDrain(t, f, now+d)
+		n := 1
+		if d < 0 {
+			n = 0
+		}
+		noticeCount(t, f, "SELECT count(*) FROM notification_messages m JOIN notification_events e ON e.id=m.event_id WHERE e.kind='desk.follow' AND m.recipient=$1", n, staff.ID)
+	}
+}

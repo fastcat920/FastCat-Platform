@@ -451,6 +451,7 @@ function MachineList({
       >
         {overview && <FleetOverview items={items} issues={items.filter(trouble).length} />}
         <ListFilter
+          result={matches && '共 ' + matches.length + ' 台'}
           onOpen={() => editFilter(current)}
           onApply={() => {
             if (JSON.stringify(current) !== JSON.stringify(draft) && (!keep || retry)) clearPicks()

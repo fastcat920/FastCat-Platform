@@ -91,7 +91,7 @@ struct DeskPreview: View {
           }
           return
         }
-        do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
+        await model.api.waitForChat(fallback: 6)
       }
     }
   }

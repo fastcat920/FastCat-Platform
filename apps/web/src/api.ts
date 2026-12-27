@@ -194,16 +194,7 @@ export class API {
     const result = await this.request<{ expires: number }>('/v1/admin/session/renew', {})
     if (id && this.session.id === id) await this.session.extend(result.expires)
   }
-  async request<T>(
-    path: string,
-    data?: unknown,
-    method = data === undefined ? 'GET' : 'POST',
-    verifying = false,
-  ): Promise<T> {
-    if (!/^\/v1\/[a-zA-Z0-9_/-]+$/.test(path)) throw new Fault('invalid_input')
-    const headers = new Headers({ Accept: 'application/json' })
-    const body = data === undefined ? '' : JSON.stringify(data)
-    if (data !== undefined) headers.set('Content-Type', 'application/json')
+  private async sign(headers: Headers, method: string, path: string, body: string) {
     const token = this.token
     if (token) headers.set('Authorization', 'Bearer ' + token)
     // Logout clears the instance immediately. Keep the original request
@@ -222,6 +213,91 @@ export class API {
       headers.set('X-FCP-Nonce', nonce)
       headers.set('X-FCP-Proof', der(new Uint8Array(raw)))
     }
+  }
+  async chatEvents(admin: boolean, signal: AbortSignal, notify: () => void) {
+    const path = admin ? '/v1/admin/support/events' : '/v1/support/events'
+    const headers = new Headers({ Accept: 'text/event-stream' })
+    await this.sign(headers, 'GET', path, '')
+    const response = await fetch(path, {
+      headers,
+      signal,
+      cache: 'no-store',
+      mode: 'same-origin',
+      redirect: 'error',
+      credentials: 'omit',
+    })
+    if (
+      !response.ok ||
+      !response.body ||
+      !response.headers.get('content-type')?.startsWith('text/event-stream')
+    )
+      throw new Error('offline')
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    let pending = ''
+    try {
+      while (!signal.aborted) {
+        const { done, value } = await reader.read()
+        if (done) return
+        pending += value
+        const frames = pending.split('\n\n')
+        pending = frames.pop() || ''
+        if (frames.includes('data: sync')) notify()
+      }
+    } finally {
+      await reader.cancel()
+    }
+  }
+  async draftStream<T>(input: unknown, signal: AbortSignal, onText: (text: string) => void): Promise<T> {
+    const path = '/v1/admin/support/ai/draft'
+    const headers = new Headers({ Accept: 'application/x-ndjson', 'Content-Type': 'application/json' })
+    const body = JSON.stringify(input)
+    await this.sign(headers, 'POST', path, body)
+    const res = await fetch(path, {
+      method: 'POST',
+      headers,
+      body,
+      signal,
+      cache: 'no-store',
+      mode: 'same-origin',
+      redirect: 'error',
+      credentials: 'omit',
+    })
+    if (!res.ok) throw new Fault((await res.json()).code || 'failed')
+    if (!res.headers.get('content-type')?.startsWith('application/x-ndjson')) return res.json()
+    const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
+    let pending = '',
+      text = ''
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) throw new Fault('failed')
+        const lines = (pending + value).split('\n')
+        pending = lines.pop() || ''
+        for (const line of lines) {
+          if (!line.trim()) continue
+          const event = JSON.parse(line)
+          if (event.error) throw new Fault(event.error)
+          if (event.answer) return event.answer
+          if (event.delta) text += event.delta
+        }
+        onText(text)
+      }
+    } finally {
+      await reader.cancel()
+    }
+  }
+  async request<T>(
+    path: string,
+    data?: unknown,
+    method = data === undefined ? 'GET' : 'POST',
+    verifying = false,
+  ): Promise<T> {
+    if (!/^\/v1\/[a-zA-Z0-9_/-]+$/.test(path)) throw new Fault('invalid_input')
+    const headers = new Headers({ Accept: 'application/json' })
+    const body = data === undefined ? '' : JSON.stringify(data)
+    if (data !== undefined) headers.set('Content-Type', 'application/json')
+    const token = this.token
+    await this.sign(headers, method, path, body)
     const response = await fetch(path, {
       method,
       headers,
