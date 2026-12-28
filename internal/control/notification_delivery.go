@@ -167,7 +167,7 @@ func (s *Server) sendNotice(ctx context.Context, j noticeJob, now int64) noticeR
 			return skipNotice("STALE_EVENT")
 		}
 	}
-	prefs, _, err := noticePrefs(ctx, s.DB, j.uid)
+	prefs, _, err := noticePrefs(ctx, s.DB, preferenceOwner(j.uid, j.audience))
 	if err != nil {
 		return retryNotice("DB")
 	}
@@ -187,7 +187,7 @@ func (s *Server) sendNotice(ctx context.Context, j noticeJob, now int64) noticeR
 	if due := noticeDue(now, rule, prefs); due > now {
 		return noticeResult{"deferred", "QUIET_HOURS", due - now}
 	}
-	if j.mode == "unread" && j.read > 0 {
+	if (j.mode == "unread" || j.mode == "priority" && j.audience == "user") && j.read > 0 {
 		return skipNotice("READ")
 	}
 	if j.mode != "parallel" {
@@ -213,7 +213,7 @@ func (s *Server) sendNotice(ctx context.Context, j noticeJob, now int64) noticeR
 		}
 		n = fillNotice(n, noticeCatalog[j.kind], j.fields)
 	}
-	if j.mode == "unread" || isAnn(j.kind, j.fields) {
+	if j.mode == "unread" || j.mode == "priority" && j.audience == "user" || isAnn(j.kind, j.fields) {
 		var read bool
 		if err := s.DB.QueryRow(ctx, "SELECT read_at>0 FROM notification_messages WHERE id=$1", j.mid).Scan(&read); err != nil {
 			return retryNotice("DB")
@@ -297,7 +297,7 @@ func (s *Server) noticePush(ctx context.Context, j noticeJob, now int64) noticeR
 		m.Notice = "You have a new message"
 	}
 	if err = s.DB.QueryRow(ctx, `SELECT count(*) FROM notification_messages WHERE recipient=$1 AND audience=$2 AND visible AND read_at=0 AND
- ann_inbox(recipient,coalesce((SELECT s.device_id FROM sessions s JOIN push_devices p ON p.session_digest=s.digest WHERE p.binding=$3),''),resource,ann_round)`, j.uid, j.audience, j.endpoint).Scan(&m.Unread); err != nil {
+ ann_inbox(recipient,coalesce((SELECT s.device_id FROM sessions s JOIN push_devices p ON p.session_digest=s.digest WHERE p.binding=$3),''),resource,ann_round,$4)`, j.uid, j.audience, j.endpoint, now).Scan(&m.Unread); err != nil {
 		return retryNotice("DB")
 	}
 	if !s.markTransmitting(ctx, j) {

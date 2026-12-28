@@ -58,3 +58,4 @@ struct RewardHistory: View {
     }
   }
 }
+

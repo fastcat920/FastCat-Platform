@@ -1,0 +1,65 @@
+include:
+  - project.yml
+targets:
+  FastCatMac:
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) FCP_SYSTEM_TUNNEL"
+    info:
+      properties:
+        FCPTeam: "$(DEVELOPMENT_TEAM)"
+        NSSystemExtensionUsageDescription: 使用 FastCat 网络扩展接管系统流量。
+    entitlements:
+      path: Generated/MacDirect.entitlements
+      properties:
+        com.apple.developer.system-extension.install: true
+        com.apple.security.application-groups: ["group.com.fastcat.platform.rules"]
+        com.apple.developer.networking.networkextension: [packet-tunnel-provider-systemextension]
+    dependencies:
+      - sdk: SystemExtensions.framework
+      - sdk: NetworkExtension.framework
+      - target: MacSystemTunnel
+        embed: true
+        codeSign: true
+  MacSystemTunnel:
+    type: system-extension
+    productName: com.fastcat.platform.mac.PacketTunnel
+    platform: macOS
+    deploymentTarget: "13.0"
+    sources:
+      - path: Shared
+        excludes: [Identity.swift]
+      - Tunnel
+      - SystemTunnel
+      - path: ../../design/i18n/client.en.json
+        buildPhase: resources
+      - path: client.json
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.mac.PacketTunnel
+        PRODUCT_NAME: com.fastcat.platform.mac.PacketTunnel
+        PRODUCT_MODULE_NAME: MacSystemTunnel
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) FCP_MAC_TUNNEL FCP_SYSTEM_TUNNEL"
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES
+    info:
+      path: Generated/MacSystemTunnel-Info.plist
+      properties:
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        FCPTeam: "$(DEVELOPMENT_TEAM)"
+        NSSystemExtensionUsageDescription: 提供 FastCat 系统 VPN。
+        NetworkExtension:
+          NEMachServiceName: "$(DEVELOPMENT_TEAM).com.fastcat.platform.mac.PacketTunnel"
+          NEProviderClasses:
+            com.apple.networkextension.packet-tunnel: MacSystemTunnel.PacketTunnelProvider
+    entitlements:
+      path: Generated/MacSystemTunnel.entitlements
+      properties:
+        com.apple.security.application-groups: ["group.com.fastcat.platform.rules"]
+        com.apple.developer.networking.networkextension: [packet-tunnel-provider-systemextension]
+    dependencies:
+      - sdk: NetworkExtension.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework

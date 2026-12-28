@@ -76,12 +76,11 @@ func (c *Connection) PollNetwork(ctx context.Context, force bool) error {
 }
 
 func (c *Connection) watchNetwork(ctx context.Context) {
-	wait := NetworkInterval
+	timer := time.NewTimer(NetworkInterval)
+	defer timer.Stop()
 	for {
-		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return
 		case <-timer.C:
 		}
@@ -93,10 +92,11 @@ func (c *Connection) watchNetwork(ctx context.Context) {
 		}
 		// Resume checks can shift the next deadline. When the API is down
 		// or recovery is in progress do not spin on a stale timestamp.
-		wait = time.Until(c.snapshot.at.Add(NetworkInterval))
+		wait := time.Until(c.snapshot.at.Add(NetworkInterval))
 		if wait <= 0 {
 			wait = NetworkInterval
 		}
 		c.mu.Unlock()
+		timer.Reset(wait)
 	}
 }

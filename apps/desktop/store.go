@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"fastcat.local/platform/api"
@@ -26,6 +27,7 @@ func statusLabel(s string) string {
 }
 func (a *app) store() page {
 	p := a.frame(tr(fcStore))
+	a.announcementBanner(&p)
 	p.shortcut = item{kind: "button", text: tr("优惠券"), id: "coupons"}
 	p.button(tr(fcOrders), "orders")
 	seen := false
@@ -48,7 +50,13 @@ func (a *app) store() page {
 		}
 		buy := a.showEstimate(&p, v)
 		p.label(fmt.Sprintf(tr("%s / 月    ·    %d 台设备"), size(v.Quota), v.Devices))
-		p.note(v.Description)
+		if runs := a.overview.PlanText[v.Plan]; len(runs) != 0 {
+			var text strings.Builder
+			for _, r := range runs {
+				text.WriteString(r.Text)
+			}
+			p.rows = append(p.rows, item{kind: "planText", text: text.String(), runs: runs})
+		}
 		if buy {
 			p.primary(tr("立即购买"), "purchase:"+v.Plan)
 		}
@@ -60,7 +68,6 @@ func (a *app) store() page {
 }
 func (a *app) coupons() page {
 	p := a.frame(tr("优惠券"))
-	p.primary(tr("领取优惠券"), "claimCoupon")
 	for _, c := range a.overview.Coupons {
 		status := yn(c.State == "pending", tr("待生效"), statusLabel(c.State))
 		value := "−" + money(c.Discount.Value)
@@ -80,6 +87,9 @@ func (a *app) coupons() page {
 		if c.State == "available" {
 			if len(c.Options) > 0 {
 				for _, option := range c.Options {
+					if option.Months <= 0 {
+						continue
+					}
 					p.button(tr("去使用   ·   ")+a.planName(option.Plan)+" · "+cycle(option.Months), "applyCoupon:"+c.ID+":"+strconv.Itoa(option.Months)+":"+option.Plan)
 				}
 				continue

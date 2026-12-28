@@ -67,6 +67,9 @@ func (s *Server) articleCategories(q *request) (any, error) {
 			statement = "INSERT INTO guide_categories(name,position) SELECT $1,coalesce(max(position),0)+1 FROM guide_categories ON CONFLICT DO NOTHING"
 		}
 		_, err := s.DB.Exec(q, statement, name)
+		if err == nil && !guide {
+			_, _ = s.DB.Exec(q, "SELECT pg_notify('fcp_chat','replies')")
+		}
 		return true, err
 	}
 	if guide {
@@ -94,12 +97,12 @@ func (s *Server) articles(q *request) (any, error) {
 		return nil, bad
 	}
 	cols := articleFields + ",''"
-	filter := "kind IN ('notice','guide') AND published AND starts<=extract(epoch from now()) AND audience IN ('all','" + scope + "')"
+	filter := "kind IN ('notice','guide') AND published AND starts<=$2 AND audience IN ('all','" + scope + "')"
 	// Older clients can fetch public, unrestricted articles only.
 	if scope == "web" {
-		filter += " OR (kind='notice' AND ann_live AND ann_policy->>'site'='true' AND starts<=extract(epoch FROM now()) AND (ann_ends=0 OR ann_ends>extract(epoch FROM now())))"
+		filter += " OR (kind='notice' AND ann_live AND ann_policy->>'site'='true' AND starts<=$2 AND (ann_ends=0 OR ann_ends>$2))"
 	} else {
-		filter += " OR (kind='notice' AND ann_live AND ann_policy->>'site'='true' AND ann_policy->>'app'='true' AND jsonb_array_length(ann_policy->'platforms')=0 AND starts<=extract(epoch FROM now()) AND (ann_ends=0 OR ann_ends>extract(epoch FROM now())))"
+		filter += " OR (kind='notice' AND ann_live AND ann_policy->>'site'='true' AND ann_policy->>'app'='true' AND jsonb_array_length(ann_policy->'platforms')=0 AND starts<=$2 AND (ann_ends=0 OR ann_ends>$2))"
 	}
 	if q.staff.ID != "" {
 		cols = articleFields + ",coalesce((SELECT name FROM article_edits e JOIN staff s ON s.id=e.actor WHERE e.id=articles.id AND e.revision=articles.revision),'')"
@@ -125,7 +128,11 @@ func (s *Server) articles(q *request) (any, error) {
 	if q.staff.ID == "" || q.r.Pattern == "GET /v1/admin/content/guide" {
 		order = "(kind='notice') DESC,ann_pinned DESC,(SELECT position FROM guide_categories c WHERE c.name=articles.category) NULLS LAST,guide_position NULLS LAST,guide_no,updated DESC,id"
 	}
-	rows, e := s.DB.Query(q, "SELECT "+cols+" FROM articles WHERE ("+filter+") AND NOT ann_deleted AND (private_owner='' OR private_owner=$1) ORDER BY "+order, q.staff.ID)
+	args := []any{q.staff.ID}
+	if q.staff.ID == "" && q.r.Pattern != "GET /v1/admin/support/replies" {
+		args = append(args, time.Now().Unix())
+	}
+	rows, e := s.DB.Query(q, "SELECT "+cols+" FROM articles WHERE ("+filter+") AND NOT ann_deleted AND (private_owner='' OR private_owner=$1) ORDER BY "+order, args...)
 	if e != nil {
 		return nil, e
 	}
@@ -251,6 +258,11 @@ func (s *Server) editArticle(q *request) (any, error) {
 		v.Revision++
 		if _, e := tx.Exec(q, "INSERT INTO article_edits(id,revision,data,actor) VALUES($1,$2,$3,$4)", v.ID, v.Revision, v, q.staff.ID); e != nil {
 			return e
+		}
+		if v.Kind == "reply" {
+			if _, err := tx.Exec(q, "SELECT pg_notify('fcp_chat','replies')"); err != nil {
+				return err
+			}
 		}
 		op := v.Kind
 		if v.Kind == "guide" && v.Published {

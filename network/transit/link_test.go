@@ -109,3 +109,54 @@ func BenchmarkFlowBuffer(b *testing.B) {
 		s.Release()
 	}
 }
+
+func TestConnectedPacketReader(t *testing.T) {
+	peer, e := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer peer.Close()
+	c, e := net.DialUDP("udp4", nil, peer.LocalAddr().(*net.UDPAddr))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	r := NewReader(c, true)
+	defer r.Release()
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for _, n := range []int{1, 1537, 8192, 20} {
+		b := bytes.Repeat([]byte{byte(n)}, n)
+		if _, e := peer.WriteToUDP(b, c.LocalAddr().(*net.UDPAddr)); e != nil {
+			t.Fatal(e)
+		}
+		got, e := r.Read()
+		if e != nil || !bytes.Equal(b, got) {
+			t.Fatal(n, len(got), e)
+		}
+	}
+	c.SetReadDeadline(time.Now().Add(10 * time.Millisecond))
+	if _, e = r.Read(); e == nil {
+		t.Fatal("missed deadline")
+	}
+}
+
+func TestStreamReaderGrowth(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	a.SetDeadline(time.Now().Add(3 * time.Second))
+	r := NewReader(a, false)
+	defer r.Release()
+	data := bytes.Repeat([]byte("sample"), 16000)
+	go b.Write(data)
+	for offset := 0; offset < len(data); {
+		chunk, e := r.Read()
+		if e != nil || len(chunk) == 0 || !bytes.Equal(chunk, data[offset:offset+len(chunk)]) {
+			t.Fatal(offset, e)
+		}
+		if offset > 0 && len(r.scratch.data) != 32<<10 {
+			t.Fatal("missing growth")
+		}
+		offset += len(chunk)
+	}
+}

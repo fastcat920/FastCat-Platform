@@ -140,11 +140,11 @@ func (s *Server) dispatchDeskQueue(ctx context.Context, now int64, policy deskPo
 		rows, err := tx.Query(ctx, `WITH free AS MATERIALIZED (
  SELECT d.staff_id FROM notification_duty d WHERE notification_available(d.staff_id,$1))
  SELECT t.id,coalesce(t.assigned,''),CASE WHEN t.assigned IS NULL THEN '排队补派'
- WHEN NOT notification_on_duty(t.assigned,$1) THEN '离线转派' ELSE '超时转派' END
+ WHEN NOT notification_servicing(t.assigned,$1) THEN '离线转派' ELSE '超时转派' END
  FROM notification_waiting w JOIN support_threads t ON t.id=w.thread_id
  WHERE w.waiting_since<=$1 AND `+liveDeskThread+`
  AND (t.assigned IS NULL OR greatest(w.waiting_since,t.moved_at)<=$1::bigint-
- CASE WHEN notification_on_duty(t.assigned,$1) THEN $2::bigint ELSE $3::bigint END)
+ CASE WHEN notification_servicing(t.assigned,$1) THEN $2::bigint ELSE $3::bigint END)
  AND EXISTS(SELECT FROM free f WHERE f.staff_id IS DISTINCT FROM t.assigned
  AND (f.staff_id<>t.last_seat OR t.moved_at<=$1::bigint-60))
  ORDER BY w.waiting_since,w.first_seq LIMIT 100 FOR UPDATE OF t SKIP LOCKED`, now, policy.FirstResponseSeconds, policy.OfflineSeconds)

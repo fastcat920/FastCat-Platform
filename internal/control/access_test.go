@@ -8,6 +8,43 @@ import (
 	"time"
 )
 
+func TestDeviceSummary(t *testing.T) {
+	ctx := t.Context()
+	f := newFixture(t, time.Minute)
+	phone, pc := f.device(t), f.device(t)
+	phone.Platform = "ios"
+	pc.Platform, pc.Version, pc.Build = "windows", "0.2.0", 13
+	_, err := phone.Login(ctx, mail, pass, "Phone")
+	must(t, err)
+	session, err := pc.Login(ctx, mail, pass, "Laptop")
+	must(t, err)
+	must(t, pc.Do(ctx, "POST", "/v1/account/notifications/sync", map[string]string{"platform": "windows"}, nil))
+	var devices []api.Device
+	load := func() {
+		t.Helper()
+		devices = nil // Decode each response into fresh records, including omitted optional fields.
+		must(t, phone.Do(ctx, "GET", "/v1/devices", nil, &devices))
+		expect(t, len(devices) == 2 && devices[0].Current && devices[0].Platform == "ios" && !devices[1].Current && devices[1].ID == session.Device, "wrong device order or count")
+	}
+	load()
+	d := devices[1]
+	expect(t, d.SessionState == "active" && d.Platform == "windows" && d.Version == "0.2.0" && d.Build == 13 && d.LastSeen > 0, "missing device metadata")
+	must(t, pc.Do(ctx, "POST", "/v1/auth/logout", nil, nil))
+	load()
+	expect(t, devices[1].SessionState == "signed_out", "sign-out did not preserve registration")
+	_, err = pc.Login(ctx, mail, pass, "Laptop")
+	must(t, err)
+	load()
+	expect(t, devices[1].Version == "" && devices[1].Build == 0 && devices[1].SessionState == "active", "stale version after re-login")
+	_, err = f.db.Exec(ctx, "UPDATE sessions SET expires=0 WHERE device_id=$1 AND NOT revoked", session.Device)
+	must(t, err)
+	load()
+	expect(t, devices[1].SessionState == "expired", "missing expired session")
+	must(t, phone.Do(ctx, "DELETE", "/v1/devices/"+session.Device, nil, nil))
+	must(t, phone.Do(ctx, "GET", "/v1/devices", nil, &devices))
+	expect(t, len(devices) == 1 && devices[0].Current, "revoked device still counted")
+}
+
 func TestWebAndQR(t *testing.T) {
 	ctx := t.Context()
 	f := newFixture(t, time.Minute)

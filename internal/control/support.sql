@@ -83,3 +83,6 @@ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='support_images'::regcla
 ALTER TABLE support_images DROP CONSTRAINT IF EXISTS support_images_mime_check;
 ALTER TABLE support_images ADD CONSTRAINT chat_attachment_mime CHECK(mime IN ('image/jpeg','image/png','text/plain'));
 END IF; END $$;
+
+-- Keep only a reference, never a second copy of the original message.
+ALTER TABLE support_messages ADD COLUMN IF NOT EXISTS reply_to bigint;

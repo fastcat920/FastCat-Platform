@@ -2,6 +2,7 @@ package control
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"fastcat.local/platform/api"
@@ -11,6 +12,60 @@ import (
 func consentLog(q *request, tx pgx.Tx, action, thread string) error {
 	_, e := tx.Exec(q, "INSERT INTO audit_events(id,actor,role,action,target,outcome) VALUES($1,$2,'member',$3,$4,'ok')", id(), q.account, action, thread)
 	return e
+}
+
+// Recognize the final line of the existing web and native desk templates.
+// Free-form messages, quotes and model output cannot approve an action.
+func assistanceTemplate(text string) string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	switch lines[len(lines)-1] {
+	case "为排查问题，请在会话中授权客服诊断。授权 5 分钟，可随时撤销。",
+		"为排查问题，请在会话中授权客服查看诊断。授权 5 分钟，可随时撤销。",
+		"To help us troubleshoot, please allow diagnostics in this chat. Access lasts five minutes and you can revoke it at any time.":
+		return "diagnose"
+	case "为排查问题，请在会话中授权客服刷新线路。授权 5 分钟，可随时撤销。",
+		"Please allow one server list refresh on this device within five minutes. You can revoke access at any time.":
+		return "refresh"
+	}
+	return ""
+}
+
+// One explicit, read-only self-check. Do not put reports in the model context,
+// conversation history, or the human seat's reusable permissions.
+func (s *Server) selfCheck(q *request) (any, error) {
+	var in struct {
+		Thread string `json:"thread"`
+		Round  int64  `json:"round"`
+	}
+	if q.decode(&in) != nil || in.Thread == "" {
+		return nil, bad
+	}
+	if !s.throttle(q.r, "self-check-"+q.account, 10) {
+		return nil, api.Error{Code: "retry_later"}
+	}
+	var result map[string]string
+	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		t, err := threadFor(q, tx, in.Thread)
+		if err != nil {
+			return err
+		}
+		if t.Round != in.Round || !t.Member || (t.State != "ai" && t.State != "new") {
+			return conflict
+		}
+		now := time.Now().Unix()
+		report, err := s.serviceReport(q, tx, q.account, now, now+30)
+		if err != nil {
+			return err
+		}
+		reply := report.Reply
+		switch report.Issue {
+		case "no_authorized_line", "disabled_lines", "temporarily_unavailable":
+			reply = "请转人工客服核实节点授权和服务状态，无需重新安装客户端。"
+		}
+		result = map[string]string{"finding": report.Finding, "reply": reply}
+		return consentLog(q, tx, "self-check", t.ID)
+	})
+	return result, err
 }
 
 func (s *Server) consent(q *request) (any, error) {
@@ -40,6 +95,9 @@ func (s *Server) consent(q *request) (any, error) {
 		t, e := threadFor(q, tx, in.Thread)
 		if e != nil {
 			return e
+		}
+		if in.Round != 0 && t.Round != in.Round {
+			return conflict
 		}
 		if in.Seconds == 0 {
 			if _, e = tx.Exec(q, "DELETE FROM support_permissions WHERE thread_id=$1 AND scope=$2", t.ID, in.Scope); e != nil {

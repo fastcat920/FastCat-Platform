@@ -54,21 +54,33 @@ func openAdapter() (io.ReadWriteCloser, error) {
 	if dev == 0 {
 		return nil, e
 	}
+	port, e := startAdapter(dev)
+	if e != nil {
+		closeAdapter.Call(dev)
+	}
+	return port, e
+}
+func startAdapter(dev uintptr) (io.ReadWriteCloser, error) {
+	for _, f := range []*windows.LazyProc{startSession, endSession, readyEvent, receive, release, allocate, submit, copyMem} {
+		if f.Find() != nil {
+			return nil, ErrUnavailable
+		}
+	}
 	session, _, e := startSession.Call(dev, 4<<20)
 	if session == 0 {
-		closeAdapter.Call(dev)
+
 		return nil, e
 	}
 	ready, _, e := readyEvent.Call(session)
 	if ready == 0 {
 		endSession.Call(session)
-		closeAdapter.Call(dev)
+
 		return nil, e
 	}
 	stop, e := windows.CreateEvent(nil, 1, 0, nil)
 	if e != nil {
 		endSession.Call(session)
-		closeAdapter.Call(dev)
+
 		return nil, e
 	}
 	return &ring{dev: dev, session: session, stop: stop, ready: windows.Handle(ready)}, nil

@@ -26,6 +26,8 @@ func TestNoticeDeskShiftAndEscalation(t *testing.T) {
 	}
 	set(a, "on", false, 0)
 	set(b, "off", false, 0)
+	busy, busyStaff := f.staffAccount(t, "busy-other", "support")
+	set(busy, "busy", true, 0)
 	send := func(key string) {
 		t.Helper()
 		must(t, guest.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: th.ID, Key: key, Text: "sensitive body"}, nil))
@@ -40,6 +42,7 @@ func TestNoticeDeskShiftAndEscalation(t *testing.T) {
 	}
 	count(staff.ID, "desk.new", 1)
 	count(other.ID, "desk.new", 0)
+	count(busyStaff.ID, "desk.new", 0)
 	var feed json.RawMessage
 	must(t, a.Do(ctx, "GET", "/v1/admin/inbox", nil, &feed))
 	expect(t, !strings.Contains(string(feed), "sensitive"), "private conversation leaked")
@@ -54,6 +57,7 @@ func TestNoticeDeskShiftAndEscalation(t *testing.T) {
 	count(staff.ID, "desk.timeout", 0)
 	scan(first + 180)
 	count(staff.ID, "desk.timeout", 1)
+	count(busyStaff.ID, "desk.timeout", 0)
 	set(a, "off", false, 1)
 	scan(first + 310)
 	count(admin.ID, "desk.offline", 1)
@@ -122,8 +126,11 @@ func TestNoticeDeskPresenceAndHandoff(t *testing.T) {
 	noticeCount(t, f, "SELECT count(*) FROM push_jobs", 0)
 	var seq int64
 	must(t, f.db.QueryRow(ctx, "SELECT max(seq) FROM support_messages").Scan(&seq))
+	noticeExec(t, f, `INSERT INTO notification_deliveries(message_id,channel,endpoint,position,mode,state,due,updated)
+SELECT id,'push','delayed-test',3,'parallel','queued',$2,$2 FROM notification_messages WHERE resource=$1 AND audience='user'`, th.ID, now+600)
 	must(t, member.Do(ctx, "POST", "/v1/support/read", api.ChatRead{Thread: th.ID, Seq: seq}, nil))
 	noticeCount(t, f, "SELECT count(*) FROM notification_messages WHERE resource=$1 AND audience='user' AND read_at>0", 1, th.ID)
+	noticeCount(t, f, "SELECT count(*) FROM notification_deliveries WHERE endpoint='delayed-test' AND state='skipped' AND code='READ'", 1)
 	noticeDrain(t, f, now+15)
 	expect(t, m.sent.Load() == 1, "held reply notified after read")
 	view["visible"] = true
@@ -171,6 +178,7 @@ func TestNoticeDeskNativeAssignment(t *testing.T) {
 	now := time.Now().Unix() + 1
 	send("start")
 	must(t, first.Do(ctx, "POST", "/v1/admin/support/"+th.ID+"/claim", nil, nil))
+	must(t, first.Do(ctx, "POST", "/v1/admin/support/duty", M{"mode": "busy", "revision": 1, "capacity": 2}, nil))
 	send("followup")
 	noticeDrain(t, f, now)
 	expect(t, len(mock.payloads) == 1 && strings.Contains(mock.payloads[0], "notification") && !strings.Contains(mock.payloads[0], "private chat") && !strings.Contains(mock.payloads[0], th.ID), "staff notification must be generic and assigned once")
@@ -220,5 +228,16 @@ func TestNoticeDeskFollowOnce(t *testing.T) {
 			n = 0
 		}
 		noticeCount(t, f, "SELECT count(*) FROM notification_messages m JOIN notification_events e ON e.id=m.event_id WHERE e.kind='desk.follow' AND m.recipient=$1", n, staff.ID)
+	}
+}
+
+func TestNoticeDeskBusy(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	a, s := f.staffAccount(t, "busy-seat", "support")
+	for i, mode := range []string{"on", "busy", "off", "on"} {
+		must(t, a.Do(t.Context(), "POST", "/v1/admin/support/duty", map[string]any{"mode": mode, "capacity": 3, "autoAssign": true, "revision": i}, nil))
+		var active, available, receiving, servicing bool
+		must(t, f.db.QueryRow(t.Context(), "SELECT notification_on_duty($1,$2),notification_available($1,$2),notification_desk_receiving($1,$2),notification_servicing($1,$2)", s.ID, time.Now().Unix()).Scan(&active, &available, &receiving, &servicing))
+		expect(t, active == (mode == "on") && available == active && receiving == (mode != "off") && servicing == receiving, "wrong availability for %s", mode)
 	}
 }

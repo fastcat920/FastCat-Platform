@@ -16,10 +16,10 @@ func recentNotice(ctx context.Context, tx pgx.Tx, e noticeEvent, uid string, sin
 
 	return recent, err
 }
-func noticeBindings(ctx context.Context, tx pgx.Tx, uid, audience string, now int64) ([]string, error) {
-	rows, err := tx.Query(ctx, `SELECT binding FROM push_devices d WHERE enabled AND last_seen>$3::bigint-2592000 AND (
+func noticeBindings(ctx context.Context, tx pgx.Tx, uid, audience string, now int64, mode string) ([]string, error) {
+	rows, err := tx.Query(ctx, `SELECT endpoint FROM (SELECT binding AS endpoint,last_seen,platform FROM push_devices d WHERE enabled AND last_seen>$3::bigint-2592000 AND (
  ($2='user' AND channel<>'staff_apns' AND (d.owner=$1 OR EXISTS(SELECT FROM support_threads t WHERE t.id=d.owner AND t.account_id=$1))) OR
- ($2<>'user' AND channel='staff_apns' AND EXISTS(SELECT FROM staff s WHERE d.owner=s.id AND s.account_id=$1))) UNION ALL SELECT endpoint FROM notification_clients WHERE $2='user' AND account_id=$1 AND last_seen>$3-90`, uid, audience, now)
+ ($2<>'user' AND channel='staff_apns' AND EXISTS(SELECT FROM staff s WHERE d.owner=s.id AND s.account_id=$1))) UNION ALL SELECT endpoint,last_seen,'' AS platform FROM notification_clients WHERE $2='user' AND account_id=$1 AND last_seen>$3-90) devices ORDER BY (platform='tvos'),last_seen DESC,(platform IN ('ios','android')) DESC,endpoint LIMIT CASE WHEN $2='user' AND $4::text<>'parallel' THEN 1 END`, uid, audience, now, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -115,13 +115,17 @@ func (s *Server) noticeSimulation(q *request) (any, error) {
 			out.Reason = "不在规则指定的接收人内"
 			return nil
 		}
-		p, _, e := noticePrefs(q, tx, uid)
+		p, _, e := noticePrefs(q, tx, preferenceOwner(uid, spec.Audience))
 		if e != nil {
 			return e
 		}
 		if slices.Contains(p.Muted, v.Kind) {
-			out.Reason = "接收人已关闭此类通知"
-			return nil
+			if retainServiceRecord(v.Kind) && slices.Contains(r.Channels, "inbox") {
+				r.Channels = []string{"inbox"}
+			} else {
+				out.Reason = "接收人已关闭此类通知"
+				return nil
+			}
 		}
 		if r.Cooldown > 0 {
 			recent, e := recentNotice(q, tx, event, uid, now-r.Cooldown)
@@ -161,7 +165,7 @@ func (s *Server) noticeSimulation(q *request) (any, error) {
 						return e
 					}
 				case "push":
-					endpoints, e := noticeBindings(q, tx, uid, spec.Audience, now)
+					endpoints, e := noticeBindings(q, tx, uid, spec.Audience, now, r.Mode)
 					if e != nil {
 						return e
 					}

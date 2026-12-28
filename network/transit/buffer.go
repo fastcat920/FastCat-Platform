@@ -21,9 +21,10 @@ func newPool(size int) *sync.Pool {
 }
 
 var (
-	streams   = newPool(32 << 10)
-	datagrams = newPool(65535)
-	frames    = newPool(1536)
+	smallStreams = newPool(8 << 10)
+	streams      = newPool(32 << 10)
+	datagrams    = newPool(65535)
+	frames       = newPool(1536)
 )
 
 func Borrow(packets, framed bool) *Scratch {
@@ -39,30 +40,65 @@ func Borrow(packets, framed bool) *Scratch {
 func (b *Scratch) Release()      { b.pool.Put(b) }
 func (b *Scratch) Bytes() []byte { return b.data }
 
-// Reader recognizes only framed UDP links, never a raw datagram socket.
+// Reader distinguishes framed links, connected UDP sockets and byte streams.
 type Reader struct {
+	lease   protocol.FrameLease
 	scratch *Scratch
 	source  net.Conn
 	framed  bool
+	grow    bool
+	socket  func() (*Scratch, int, error)
 }
 
 func NewReader(src net.Conn, packets bool) Reader {
 	frame, ok := src.(PacketConn)
 	if packets && ok {
-		return Reader{Borrow(true, true), frame.Conn, true}
+		return Reader{scratch: Borrow(true, true), source: frame.Conn, framed: true}
 	}
-	return Reader{Borrow(packets, false), src, false}
+	if udp, ok := src.(*net.UDPConn); ok && packets && udp.RemoteAddr() != nil {
+		if read := socketReader(udp); read != nil {
+			return Reader{socket: read}
+		}
+	}
+	if !packets {
+		return Reader{scratch: smallStreams.Get().(*Scratch), source: src}
+	}
+	return Reader{scratch: Borrow(true, false), source: src}
 }
-func (r Reader) Release() { r.scratch.Release() }
-func (r Reader) Read() ([]byte, error) {
+func (r *Reader) Release() {
+	r.lease.Release()
+	if r.scratch != nil {
+		r.scratch.Release()
+		r.scratch = nil
+	}
+}
+
+// Read returns a view valid until the next Read or Release.
+func (r *Reader) Read() ([]byte, error) {
+	if r.socket != nil {
+		r.Release()
+		b, n, e := r.socket()
+		r.scratch = b
+		if e != nil {
+			return nil, e
+		}
+		return b.data[:n], nil
+	}
+	// Grow only after the previous slice has been consumed.
+	if r.grow {
+		r.Release()
+		r.scratch = Borrow(false, false)
+		r.grow = false
+	}
 	buf := r.scratch.data
 	if r.framed {
-		data, err := protocol.ReadSizedPacket(r.source, buf)
+		data, err := r.lease.Read(r.source, buf)
 		if err != nil {
 			return nil, err
 		}
 		return data, nil
 	}
 	n, err := r.source.Read(buf)
+	r.grow = n == len(buf) && r.scratch.pool == smallStreams
 	return buf[:n], err
 }

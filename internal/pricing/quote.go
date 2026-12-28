@@ -141,9 +141,7 @@ func price(s Status, product api.CatalogItem, cart api.Cart, now int64, issue bo
 			return api.Quote{}, Unavailable
 		}
 	case "reset":
-		if !current || cart.Months != 0 || s.Expires <= now {
-			return api.Quote{}, Unavailable
-		}
+		return api.Quote{}, Unavailable
 	default:
 		return api.Quote{}, Invalid
 	}

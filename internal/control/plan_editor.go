@@ -29,6 +29,7 @@ func (s *Server) savePlan(q *request) (any, error) {
 	if !shortName.MatchString(p.ID) || p.ID == "未开通" || p.Name == "" || len(p.Name) > 160 || p.Quota <= 0 || p.Devices < 1 || p.Devices > 200 || c.Plan != p.ID || c.Prices == nil {
 		return nil, bad
 	}
+	subscriptionPrices(&c)
 	if len(c.Prices) == 0 {
 		if c.Visible || c.Renewable || c.Level < 0 || c.Level > 9999 || len(c.Description) > 4096 {
 			return nil, bad
@@ -143,6 +144,7 @@ func (s *Server) planSwitch(q *request) (any, error) {
 		if version != v.Version {
 			return conflict
 		}
+		subscriptionPrices(&product)
 		if *v.Enabled {
 			if !pricing.ProductValid(product) {
 				return bad

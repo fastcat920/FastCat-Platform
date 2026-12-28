@@ -50,6 +50,7 @@ export const titles = {
   cloudConfig: '自定义文件分发',
   noticeRules: '通知规则',
   noticeTemplates: '消息模板',
+  noticeBroadcast: '群发消息',
   noticeHistory: '发送记录',
   tgbot: '通知渠道',
   push: '推送',
@@ -98,11 +99,11 @@ const areas: [Screen, PageKey[]][] = [
   ],
   [
     ['消息通知', Bell],
-    ['noticeRules', 'tgbot', 'noticeTemplates', 'noticeHistory', 'push', 'mail'],
+    ['noticeRules', 'tgbot', 'noticeTemplates', 'noticeBroadcast', 'noticeHistory', 'push', 'mail'],
   ],
   [
     ['在线客服', Headset],
-    ['desk', 'seats', 'reception', 'serviceStats', 'replies', 'assistant', 'knowledge', 'models'],
+    ['desk', 'replies', 'seats', 'reception', 'serviceStats', 'assistant', 'knowledge', 'models'],
   ],
   [
     ['内容与发布', BookOpen],

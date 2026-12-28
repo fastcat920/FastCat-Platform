@@ -84,7 +84,7 @@ func (a *announcement) normalize() bool {
 	if p.Platforms == nil {
 		p.Platforms = []string{}
 	}
-	if !p.validateTarget() || !p.validateDelivery() || !slices.Contains([]string{"normal", "important", "urgent", "marketing"}, p.Level) ||
+	if !p.validateTarget() || !p.validateDelivery() || !slices.Contains([]string{"normal", "important", "urgent", "maintenance", "marketing"}, p.Level) ||
 		(!p.Site && !p.Member && !p.App) || (!p.App && len(p.Platforms) > 0) || !uniqueValues(p.Platforms) {
 		return false
 	}

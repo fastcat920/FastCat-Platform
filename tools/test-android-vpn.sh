@@ -22,10 +22,15 @@ bash tools/android.sh :osprobe:assembleDebug "$@"
 adb install -r apps/android/osprobe/build/outputs/apk/debug/osprobe-debug.apk
 run_probe down
 bash tools/test-native-android.sh fresh
+# Exercise the normal launcher after the scripted account setup. The lab
+# activity may still own a receipt dialog or be finishing its last screen.
+adb shell am force-stop "$app"
+adb shell am start -W -n "$app/com.fastcat.platform.fastcat.MainActivity" >/dev/null
 # Stop our own test VPN even if the probe times out.
 trap 'adb shell am force-stop "$app" >/dev/null' EXIT
 python3 tools/android-lab-ui.py lines
 python3 tools/android-lab-ui.py connect
+python3 tools/android-lab-ui.py modes
 python3 tools/android-lab-ui.py lines
 run_probe up
 adb exec-out screencap -p >build/ui/android-vpn-connected.png

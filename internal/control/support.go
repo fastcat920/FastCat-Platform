@@ -25,6 +25,7 @@ func (s *Server) supportRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/support/link", s.wrap(s.linkThread, "user"))
 	m.HandleFunc("POST /v1/support/open", s.wrap(s.openThread, "chat"))
 	m.HandleFunc("GET /v1/support/status", s.wrap(s.threadStatus, "chat"))
+	m.HandleFunc("POST /v1/support/self-check", s.wrap(s.selfCheck, "user"))
 	m.HandleFunc("POST /v1/support/consent", s.wrap(s.consent, "user"))
 	m.HandleFunc("POST /v1/support/refreshed", s.wrap(s.refreshed, "device"))
 	for prefix, scope := range map[string]string{"/v1/support/": "chat", "/v1/admin/support/": "admin"} {
@@ -93,20 +94,22 @@ func (s *Server) linkThread(q *request) (any, error) {
 
 const threadSQL = `SELECT t.id,t.account_id IS NOT NULL,coalesce(a.email,''),coalesce(t.assigned,''),coalesce(f.name,''),t.closed,t.latest,
  t.member_seen,t.staff_seen,
- (SELECT count(*) FROM support_messages m WHERE m.thread_id=t.id AND m.from_staff<>$1 AND m.seq>CASE WHEN $1 THEN t.staff_seen ELSE t.member_seen END),
+ (SELECT count(*) FROM support_messages m WHERE m.thread_id=t.id AND m.from_staff<>$1 AND (NOT $1 OR m.round_no=t.round_no) AND m.seq>CASE WHEN $1 THEN t.staff_seen ELSE t.member_seen END),
  coalesce(d.expires,0),coalesce(x.expires,0),coalesce(x.request_id,''),coalesce(x.session_digest,''),t.round_no,t.channel,
  CASE WHEN t.closed THEN 'closed' WHEN t.assigned IS NOT NULL THEN 'human' WHEN t.ai_active THEN 'ai' WHEN t.latest>0 THEN 'waiting' ELSE 'new' END,
  coalesce((SELECT waiting_since FROM notification_waiting WHERE thread_id=t.id),0),
- coalesce(r.rating,0),coalesce(` + deskRateable + `,false),t.desk_subject,t.desk_priority,t.desk_due,t.desk_progress,t.desk_revision
+ coalesce(r.rating,0),coalesce(` + deskRateable + `,false),t.desk_subject,t.desk_priority,t.desk_due,t.desk_progress,t.desk_revision,coalesce(r.desk_note,''),CASE WHEN $1 THEN a.avatar
+ WHEN NOT t.closed AND f.enabled THEN (SELECT avatar FROM accounts WHERE id=f.account_id AND closed_at=0) END
  FROM support_threads t LEFT JOIN accounts a ON t.account_id=a.id LEFT JOIN staff f ON f.id=t.assigned
- LEFT JOIN support_rounds r ON NOT $1 AND t.closed AND r.thread_id=t.id AND r.round_no=t.round_no
+ LEFT JOIN support_rounds r ON r.thread_id=t.id AND r.round_no=t.round_no
  LEFT JOIN support_permissions d ON t.id=d.thread_id AND d.scope='diagnose' AND d.staff_id=t.assigned AND d.expires>$2
  LEFT JOIN support_permissions x ON t.id=x.thread_id AND x.scope='refresh' AND x.staff_id=t.assigned AND x.expires>$2 `
 
 func readThread(r pgx.Row, q *request) (api.Thread, error) {
 	var v api.Thread
 	var mail, owner, session string
-	e := r.Scan(&v.ID, &v.Member, &mail, &owner, &v.Owner, &v.Closed, &v.Latest, &v.Seen, &v.PeerSeen, &v.Unread, &v.DiagnoseUntil, &v.RefreshUntil, &v.RefreshID, &session, &v.Round, &v.Channel, &v.State, &v.WaitingSince, &v.Rating, &v.CanRate, &v.Subject, &v.Priority, &v.Due, &v.Progress, &v.DeskRevision)
+	var avatar []byte
+	e := r.Scan(&v.ID, &v.Member, &mail, &owner, &v.Owner, &v.Closed, &v.Latest, &v.Seen, &v.PeerSeen, &v.Unread, &v.DiagnoseUntil, &v.RefreshUntil, &v.RefreshID, &session, &v.Round, &v.Channel, &v.State, &v.WaitingSince, &v.Rating, &v.CanRate, &v.Subject, &v.Priority, &v.Due, &v.Progress, &v.DeskRevision, &v.Note, &avatar)
 	if e != nil {
 		return v, e
 	}
@@ -117,16 +120,23 @@ func readThread(r pgx.Row, q *request) (api.Thread, error) {
 		v.Progress = ""
 		v.DeskRevision = 0
 	}
+	if q.staff.ID == "" || q.staff.ID != owner || v.Closed {
+		v.Note = ""
+	}
 	v.Assigned = owner != ""
 	v.OwnerID = owner
+	if q.staff.ID == "" && v.Assigned && !v.Closed {
+		v.OwnerAvatar = avatar
+	}
 	v.Label = "访客 · " + v.ID[:min(6, len(v.ID))]
 	if v.Member {
 		v.Label = "会员 · " + v.ID[:min(6, len(v.ID))]
-		if q.staff.ID != "" && owner == q.staff.ID && q.seatCan("profile") {
-			first, domain, _ := strings.Cut(mail, "@")
-			if len(first) > 0 {
-				v.Label = string([]rune(first)[0]) + "***@" + domain
-			}
+		if q.staff.ID == "" && q.account != "" && mail != "" {
+			v.Label, _, _ = strings.Cut(mail, "@")
+		}
+		if q.staff.ID != "" && (owner == q.staff.ID || q.staff.HasRole("manager")) && q.seatCan("profile") && mail != "" {
+			v.Label = mail
+			v.Avatar = avatar
 		}
 	}
 	if q.staff.ID != "" {
@@ -194,6 +204,87 @@ func (s *Server) queue(q *request) (any, error) {
 const messageFields = `CASE WHEN NOT from_staff THEN 'user' WHEN actor='desk/ai' THEN 'ai' WHEN actor='desk/system' THEN 'system' ELSE 'human' END,
  CASE WHEN from_staff AND actor NOT IN ('desk/ai','desk/system') THEN actor ELSE '' END,round_no,seq,from_staff,sender,body,created,coalesce(file_id,'')`
 
+// Resolve only authorized messages in this page. Fetch each staff photo once,
+// even on a page containing many replies from one agent.
+func chatPresentation(q *request, tx pgx.Tx, page *api.ChatPage) error {
+	if len(page.Messages) == 0 {
+		return nil
+	}
+	// Use the same permission-filtered identity for historical messages
+	// and their previews. Never store the account email in the transcript.
+	display, _, _ := strings.Cut(page.Thread.Label, "@")
+	ids := make([]int64, 0, len(page.Messages))
+	for i, m := range page.Messages {
+		ids = append(ids, m.Seq)
+		if !m.Staff {
+			page.Messages[i].Name = display
+		}
+	}
+	staff := q.staff.ID != ""
+	actor := q.account
+	if staff {
+		actor = q.staff.ID
+	} else if q.visitor != "" {
+		actor = "guest-" + q.visitor
+	}
+	rows, err := tx.Query(q, `WITH visible AS (
+ SELECT seq,actor,from_staff,op_key,reply_to,round_no,min(seq) OVER(PARTITION BY actor,from_staff) AS ref
+ FROM support_messages WHERE thread_id=$1 AND seq=ANY($2::bigint[])
+ )
+ SELECT v.seq, CASE WHEN v.from_staff AND v.actor NOT IN ('desk/ai','desk/system') THEN v.ref ELSE 0 END,
+ CASE WHEN v.from_staff=$3 AND v.actor=$4 THEN v.op_key ELSE '' END,a.avatar,
+ coalesce(o.seq,0),coalesce(o.sender,''),coalesce(left(o.body,160),''),
+ coalesce(o.from_staff,false),coalesce(o.actor='desk/ai',false)
+ FROM visible v
+ LEFT JOIN support_messages o ON o.seq=v.reply_to AND o.thread_id=$1 AND o.round_no=v.round_no
+ LEFT JOIN staff s ON v.from_staff AND v.seq=v.ref AND s.id=v.actor
+ LEFT JOIN accounts a ON a.id=s.account_id AND a.closed_at=0`, page.Thread.ID, ids, staff, actor)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	page.Portraits = map[string][]byte{}
+	page.Speakers = map[string]string{}
+	page.OwnKeys = map[string]string{}
+	for rows.Next() {
+		var seq, ref int64
+		var op string
+		var photo []byte
+		var original api.ChatMessage
+		var ai bool
+		if err := rows.Scan(&seq, &ref, &op, &photo, &original.Seq, &original.Name, &original.Text, &original.Staff, &ai); err != nil {
+			return err
+		}
+		k := strconv.FormatInt(seq, 10)
+		if original.Seq > 0 {
+			if page.Quotes == nil {
+				page.Quotes = make(map[string]api.ChatMessage)
+			}
+			original.Source = "user"
+			if ai {
+				original.Source = "ai"
+			} else if original.Staff {
+				original.Source = "human"
+			} else {
+				original.Name = display
+			}
+			original.Text = strings.Join(strings.Fields(original.Text), " ")
+			page.Quotes[k] = original
+		}
+		if op != "" {
+			page.OwnKeys[k] = op
+		}
+		if ref > 0 {
+			key := strconv.FormatInt(ref, 10)
+			page.Speakers[k] = key
+			if len(photo) > 0 {
+				page.Portraits[key] = photo
+			}
+		}
+	}
+	return rows.Err()
+}
+
 func (s *Server) messages(q *request) (any, error) {
 	var seek api.ChatCursor
 	if q.decode(&seek) != nil || seek.After < 0 || seek.Before < 0 || seek.Before > 0 && seek.After > 0 {
@@ -220,7 +311,17 @@ func (s *Server) messages(q *request) (any, error) {
 		}
 		if q.staff.ID == "" {
 			for i := range v.Messages {
-				v.Messages[i].Actor = ""
+				m := &v.Messages[i]
+				// Only a fresh request by the current seat can suggest a prompt.
+				// A suggestion never grants permission.
+				if seek.Before == 0 && v.Thread.Member && v.Thread.Assigned && !v.Thread.Closed &&
+					m.Source == "human" && m.Actor == v.Thread.OwnerID && m.Round == v.Thread.Round &&
+					m.Seq > v.Thread.Seen && m.Seq > v.AssistanceSeq && m.At >= time.Now().Unix()-300 {
+					if scope := assistanceTemplate(m.Text); scope != "" {
+						v.Assistance, v.AssistanceSeq = scope, m.Seq
+					}
+				}
+				m.Actor = ""
 			}
 		}
 		if len(v.Messages) > 60 {
@@ -230,7 +331,7 @@ func (s *Server) messages(q *request) (any, error) {
 		if seek.After == 0 {
 			slices.Reverse(v.Messages)
 		}
-		return nil
+		return chatPresentation(q, tx, &v)
 	})
 	return v, e
 }
@@ -374,8 +475,26 @@ func (s *Server) sendMessage(q *request) (any, error) {
 				return e
 			}
 		}
-		e = tx.QueryRow(q, `INSERT INTO support_messages(thread_id,actor,from_staff,sender,body,op_key,fingerprint,created,file_id,round_no)
-  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING `+messageFields, t.ID, sender, staff, name, strings.TrimSpace(in.Text), in.Key, fingerprint, now, file, t.Round).Scan(&v.Source, &v.Actor, &v.Round, &v.Seq, &v.Staff, &v.Name, &v.Text, &v.At, &v.File)
+		if in.ReplyTo != 0 {
+			if in.ReplyTo < 0 || in.Round != t.Round {
+				return conflict
+			}
+			var valid bool
+			if e = tx.QueryRow(q, `SELECT EXISTS(SELECT FROM support_messages
+				WHERE thread_id=$1 AND round_no=$2 AND seq=$3 AND actor<>'desk/system')`,
+				t.ID, t.Round, in.ReplyTo).Scan(&valid); e != nil {
+				return e
+			}
+			if !valid {
+				return conflict
+			}
+		}
+		var env any
+		if !staff {
+			env = messageEnvironment(q)
+		}
+		e = tx.QueryRow(q, `INSERT INTO support_messages(thread_id,actor,from_staff,sender,body,op_key,fingerprint,created,file_id,round_no,desk_environment,reply_to)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULLIF($12::bigint,0)) RETURNING `+messageFields, t.ID, sender, staff, name, strings.TrimSpace(in.Text), in.Key, fingerprint, now, file, t.Round, env, in.ReplyTo).Scan(&v.Source, &v.Actor, &v.Round, &v.Seq, &v.Staff, &v.Name, &v.Text, &v.At, &v.File)
 		if e != nil {
 			return e
 		}

@@ -26,6 +26,10 @@ let summaries = 0,
   handbacks = 0
 let collection
 const sent = []
+const own_keys = {}
+const portraits = {
+  4: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+}
 const { page, browser, login, origin, button, field, failures } = await supportPage(
   ['desk', 'knowledge', 'assistant'],
   (p, req, ok, unhandled) => {
@@ -38,8 +42,8 @@ const { page, browser, login, origin, button, field, failures } = await supportP
         capabilities: ['ai'],
       })
     if (p === '/v1/admin/support/queue') {
-      const view = req.postDataJSON().view
-      const items = view === 'open' || view === thread.state ? [thread] : []
+      const view = req.postDataJSON().scope
+      const items = (view === 'mine' && thread.mine) || view === thread.state ? [thread] : []
       return ok({ items, total: items.length, counts: { open: 1, [thread.state]: 1 } })
     }
     if (p === '/v1/admin/support/t1/preview') return ok({ thread, messages: history, more: false })
@@ -75,12 +79,34 @@ const { page, browser, login, origin, button, field, failures } = await supportP
     if (p === '/v1/support/open') return ok(thread)
     if (p === '/v1/support/send') {
       sent.push(req.postDataJSON())
+      if (sent.length === 2) return ok({ code: 'unavailable' }, 503)
+      if (sent.length === 3) {
+        const m = {
+          seq: 7,
+          source: 'user',
+          name: '访客',
+          staff: false,
+          at: 7,
+          round: 1,
+          text: sent[2].text,
+        }
+        history.push(m)
+        own_keys[7] = sent[2].key
+        return ok(m)
+      }
       thread.state = 'waiting'
       return ok({ ok: true })
     }
     if (p === '/v1/admin/support/messages' || p === '/v1/support/messages') {
       const { after } = req.postDataJSON()
-      return ok({ thread, messages: history.filter((m) => m.seq > after), more: false })
+      return ok({
+        thread,
+        portraits,
+        speakers: { 4: '4' },
+        own_keys,
+        messages: history.filter((m) => m.seq > after),
+        more: false,
+      })
     }
     if (p === '/v1/admin/support/presence' || p === '/v1/support/presence') return ok({ ok: true })
     return unhandled()
@@ -90,12 +116,13 @@ const drawer = (name) => page.getByRole('dialog', { name, exact: true })
 const draft = page.getByLabel('消息', { exact: true })
 try {
   await login('desk')
+  await button('AI 接待').click()
   await button('预览会话').waitFor()
   assert.ok(await button('接待下一位').isDisabled())
-  await field('会话分类').selectOption('waiting')
+  await button('待接待').click()
   await page.getByText('当前没有待处理的会话').waitFor()
   assert.equal(await button('预览会话').count(), 0)
-  await field('会话分类').selectOption('ai')
+  await button('AI 接待').click()
   await button('预览会话').click()
   await button('人工接管').click()
   await button('交回 AI').waitFor()
@@ -103,8 +130,12 @@ try {
   assert.equal(await feed.locator('.sent').count(), 1)
   await feed.locator('.sent').getByText('已排查').waitFor()
   await feed.getByText(/同事 · 小明/).waitFor()
-  await feed.getByText(/^系统 · /).waitFor()
-  await feed.getByText(/^AI 助手 · /).waitFor()
+  await feed.locator('article[data-source="system"]').getByText('欢迎咨询').waitFor()
+  await feed.getByText('AI 助手', { exact: true }).waitFor()
+  await feed.locator('.sent time').getByLabel('已发送').waitFor()
+  assert.equal(await feed.locator('.chatDay').count(), 1)
+  assert.equal(await feed.locator('time').count(), 5)
+  assert.equal(await feed.locator('article:not(.sent) time [role=img]').count(), 0)
 
   await draft.fill('保留的回复草稿')
   await button('会话摘要').click()
@@ -126,6 +157,7 @@ try {
     .waitFor()
   await button('确认交回').click()
   await drawer('交回 AI').waitFor({ state: 'hidden' })
+  await button('AI 接待').click()
   await button('预览会话').click()
   await button('人工接管').click()
   await button('会话摘要').click()
@@ -153,7 +185,16 @@ try {
   Object.assign(thread, { state: 'ai', mine: false, assigned: false, owner_id: '', owner: '' })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto(origin + '/?guest#/login')
+  thread.peer_seen = 1
+  history[0].at -= 86400
+  history.push({ ...history.at(-1), seq: 6, at: 6, text: '后续回复' })
   await button('访客咨询').click()
+  await feed.locator('.sent time').getByLabel('已读').waitFor()
+  assert.equal(await feed.locator('.chatDay').count(), 2)
+  assert.equal(await feed.locator('article[data-grouped=true]').count(), 1)
+  assert.equal(await feed.locator('article[data-grouped=true] small').count(), 0)
+  assert.ok(await feed.evaluate((el) => el.scrollWidth <= el.clientWidth))
+  if (process.env.FCP_CHAT_SHOT) await feed.screenshot({ path: process.env.FCP_CHAT_SHOT })
   await button('套餐信息').click()
   assert.equal(await draft.inputValue(), '套餐信息')
   assert.equal(await button('套餐信息').count(), 0)
@@ -166,6 +207,22 @@ try {
   assert.equal(sent[0].text, '转人工')
   assert.equal(sent[0].thread, thread.id)
   assert.equal(sent[0].round, thread.round)
+  await feed.locator('img[alt="客服头像"]').first().waitFor()
+  await draft.fill('你好')
+  await draft.evaluate((el) => el.setSelectionRange(1, 1))
+  await button('表情').click()
+  await button('😀').click()
+  assert.equal(await draft.inputValue(), '你😀好')
+  await feed.getByText('请检查网络').click()
+  assert.equal(await page.getByRole('group', { name: '选择表情' }).count(), 0)
+  await draft.focus()
+  await feed.getByText('请检查网络').click()
+  assert.equal(await draft.evaluate((el) => document.activeElement === el), false)
+  await button('发送').click()
+  await button('重试发送').click()
+  await feed.locator('.sent:not([data-source="pending"])').getByText('你😀好').waitFor()
+  assert.equal(sent[1].key, sent[2].key)
+  assert.equal(await feed.getByText('你😀好').count(), 1)
   assert.deepEqual(failures, [])
   console.log('Web AI takeover, summary, handback, knowledge and customer handoff passed')
 } catch (e) {

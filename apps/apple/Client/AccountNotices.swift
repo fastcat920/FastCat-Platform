@@ -74,9 +74,13 @@ extension InboxModel {
         guard generation == sessionGeneration, signedIn, !Task.isCancelled else { return }
         unifiedRewards = delta["rewards"].flag
         if announcementVersion != delta["announcementVersion"].string {
-          announcement = delta["announcement"]
+          let headline = delta["announcement"]
+          announcement = ["urgent", "important", "maintenance"].contains(headline["level"].string)
+            ? headline : .none
+          storeAnnouncement = delta["storeAnnouncement"]
           announcementVersion = delta["announcementVersion"].string
         }
+        unreadByTab = delta["unreadByTab"]
         noticeUnread = delta["unread"].int
         noticeLatest = delta["latest"].int
         if pushOptIn { bridge.badge(noticeUnread) }
@@ -95,7 +99,32 @@ extension InboxModel {
 extension Value {
   fileprivate var noticeId: Int { self["id"].int }
 }
+#if !FCP_DESK
+  enum InboxTab { case all, messages, announcements }
+
+  struct MessageCenter: View {
+    @EnvironmentObject private var model: Member
+    var body: some View {
+      VStack(spacing: 0) {
+        Picker(tr("消息中心"), selection: $model.inboxTab) {
+          Text(tr("全部")).tag(InboxTab.all)
+          Text(tr("消息")).tag(InboxTab.messages)
+          Text(tr("公告")).tag(InboxTab.announcements)
+        }
+        .pickerStyle(.segmented)
+        .padding()
+        if model.inboxTab == .announcements {
+          AnnouncementView(id: "")
+        } else {
+          AccountNotices(messagesOnly: model.inboxTab == .messages).id(model.inboxTab)
+        }
+      }
+    }
+  }
+#endif
+
 struct AccountNotices: View {
+  var messagesOnly = true
   @EnvironmentObject private var model: InboxModel
   @State private var rows: [Value] = []
   @State private var loading = false
@@ -108,21 +137,22 @@ struct AccountNotices: View {
     rows.filter { $0["read"].int == 0 && !readIDs.contains($0.noticeId) }
   }
   var body: some View {
-    Group {
-      Block {
-        Action(title: tr("通知偏好"), icon: "bell.badge") { model.sheet = .noticeSettings }
-        #if FCP_DESK
+    InboxPage {
+      #if FCP_DESK
+        Block {
+          Action(title: tr("通知偏好"), icon: "bell.badge") { model.sheet = .noticeSettings }
           Action(title: tr("值班设置"), icon: "clock") { model.sheet = .duty }
-        #else
-          Action(title: tr("全部公告"), icon: "megaphone") { model.sheet = .announcements }
-          if !model.unifiedRewards && !model.snapshot["marketing"]["items"].items.isEmpty {
+        }
+      #else
+        if !model.unifiedRewards && !model.snapshot["marketing"]["items"].items.isEmpty {
+          Block {
             Action(
               title: tr("旧版权益消息"), icon: "gift",
               value: model.offerUnread > 0 ? tr("{0} 条未读", model.offerUnread) : ""
             ) { model.sheet = .news }
           }
-        #endif
-      }
+        }
+      #endif
       HStack {
         Button(unseenOnly ? tr("全部消息") : tr("未读消息")) { unseenOnly.toggle() }
         Spacer()
@@ -130,6 +160,9 @@ struct AccountNotices: View {
           Button(tr("本页标为已读")) { Task { await read(unread) } }.disabled(loading)
         }
       }
+      #if os(iOS)
+        .buttonStyle(.borderless)
+      #endif
       if failed || pendingRefresh {
         Button(failed ? tr("重试") : tr("刷新消息")) { Task { await load(false) } }
       }
@@ -140,7 +173,9 @@ struct AccountNotices: View {
         let seen = item["read"].int > 0 || readIDs.contains(item.noticeId)
         Block {
           Action(
-            title: item["title"].string, icon: seen ? "envelope.open" : "envelope.fill",
+            title: item["title"].string,
+            icon: item["destination"].string == "announcement"
+              ? (seen ? "megaphone" : "megaphone.fill") : (seen ? "envelope.open" : "envelope.fill"),
             value: item["created"].date
           ) { Task { await read([item], destination: item["destination"].string) } }
           .accessibilityValue(seen ? tr("已读") : tr("未读")).disabled(loading)
@@ -166,11 +201,15 @@ struct AccountNotices: View {
     let generation = model.sessionGeneration
     do {
       let cursor = append ? rows.last?.noticeId ?? 0 : 0
-      let page = try await model.api.call("noticePage", ["before": .number(cursor)])
+      var query: Fields = ["before": .number(cursor)]
+      #if !FCP_DESK
+        query["messagesOnly"] = .bool(messagesOnly)
+      #endif
+      let page = try await model.api.call("noticePage", query)
       guard !Task.isCancelled, generation == model.sessionGeneration, model.sheet == .notices else {
         return
       }
-      let items = page["items"].items
+      let items = page["items"].items.filter { !messagesOnly || $0["destination"].string != "announcement" }
       if !append {
         rows = []
         readIDs = []
@@ -179,6 +218,7 @@ struct AccountNotices: View {
       rows += items
       #if !FCP_DESK
         model.unifiedRewards = page["rewards"].flag
+        model.unreadByTab = page["unreadByTab"]
       #endif
       model.noticeUnread = page["unread"].int
       more = items.count == 50
@@ -251,24 +291,82 @@ struct AccountNotices: View {
     switch article["level"].string {
     case "urgent": tr("紧急公告")
     case "important": tr("重要公告")
-    default: tr("公告")
+    case "maintenance": tr("节点维护")
+    case "marketing": tr("优惠活动")
+    default: tr("普通公告")
     }
   }
 
   struct AnnouncementBanner: View {
     @EnvironmentObject private var model: Member
     @Environment(\.scenePhase) private var phase
+    var store = false
     @State private var prompt = false
-    var body: some View {
-      let news = model.announcement
-      if !news.id.isEmpty && (news["ends"].int == 0 || news["ends"].int > Int(Date().timeIntervalSince1970)) {
-        Block {
-          Action(title: bulletinHeading(news) + " · " + news["title"].string, icon: "megaphone.fill") {
-            model.openAnnouncement(news.id)
-          }.foregroundStyle(Color.accentColor)
+    @State private var closing = false
+
+    private func dismiss(_ item: Value) async {
+      let generation = model.sessionGeneration
+      closing = true
+      defer { closing = false }
+      do {
+        _ = try await model.api.call("noticeArticleRead", [
+          "id": item["id"], "round": item["round"], "revision": item["revision"], "dismiss": true
+        ])
+        guard generation == model.sessionGeneration else { return }
+        let current = store ? model.storeAnnouncement : model.announcement
+        if current.id == item.id && current["round"].int == item["round"].int {
+          if store { model.storeAnnouncement = .none } else { model.announcement = .none }
         }
-        .task(id: phase == .active && model.tab == 0 && model.sheet == nil ? news.id + String(news["revision"].int) : "") {
-          guard phase == .active, model.tab == 0, model.sheet == nil else { return }
+        await model.syncNotices()
+      } catch {
+        if generation == model.sessionGeneration { model.handle(error) }
+      }
+    }
+
+    var body: some View {
+      let news = store ? model.storeAnnouncement : model.announcement
+      let urgent = news["level"].string == "urgent"
+      let active = phase == .active && model.tab == (store ? 1 : 0) && model.sheet == nil
+      let key = news.id + "/" + String(news["round"].int) + "/" + String(news["revision"].int)
+      if !news.id.isEmpty && (news["ends"].int == 0 || news["ends"].int > Int(Date().timeIntervalSince1970)) {
+        HStack(spacing: 4) {
+          Button {
+            model.openAnnouncement(news.id)
+          } label: {
+            HStack(spacing: 8) {
+              Image(systemName: urgent ? "exclamationmark.triangle.fill" : store ? "tag.fill" : "megaphone.fill")
+              Text(news["title"].string).lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+              Image(systemName: "chevron.right").font(.caption)
+            }
+            .frame(minHeight: 44).contentShape(Rectangle())
+          }
+          .accessibilityLabel(bulletinHeading(news) + " · " + news["title"].string)
+          Button {
+            Task { await dismiss(news) }
+          } label: {
+            Image(systemName: "xmark").font(.subheadline)
+              .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+          }
+          .disabled(closing)
+          .accessibilityLabel(tr("收起公告"))
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(urgent ? Color.red : Color.accentColor)
+        #if os(tvOS)
+          .buttonStyle(.card)
+        #else
+          .buttonStyle(.plain)
+          .padding(.leading, 14)
+          .background((urgent ? Color.red : Color.accentColor).opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+          #if os(iOS)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
+          #endif
+        #endif
+        .id(key)
+        .task(id: active ? key : "") {
+          guard active else { return }
           let generation = model.sessionGeneration
           while !Task.isCancelled && generation == model.sessionGeneration {
             do {
@@ -278,7 +376,7 @@ struct AccountNotices: View {
               guard !Task.isCancelled, generation == model.sessionGeneration else { return }
               let retry = verdict["retry"].int
               if retry <= 0 {
-                prompt = verdict["prompt"].flag
+                prompt = urgent && verdict["prompt"].flag
                 return
               }
               let wait = max(1, retry - Int(Date().timeIntervalSince1970))
@@ -301,7 +399,7 @@ struct AccountNotices: View {
     @State private var failed = false
     @State private var readError = false
     var body: some View {
-      Group {
+      ToolForm {
         if failed {
           Button(tr("重试")) { Task { await load() } }
         } else if let rows {
@@ -312,7 +410,7 @@ struct AccountNotices: View {
             Block {
               if id.isEmpty {
                 Action(title: item["title"].string, icon: item["read"].int == 0 ? "envelope.fill" : "envelope.open",
-                  value: item["starts"].date) { model.openAnnouncement(item.id) }
+                  value: bulletinHeading(item) + " · " + item["starts"].date) { model.openAnnouncement(item.id) }
               } else {
                 Text(item["title"].string).font(.title2.bold())
                 Text(bulletinHeading(item) + " · " + item["starts"].date).font(.footnote).foregroundStyle(.secondary)
@@ -324,8 +422,12 @@ struct AccountNotices: View {
         } else {
           ProgressView()
         }
-        if !id.isEmpty { Button(tr("全部公告")) { model.sheet = .announcements } }
-        Button(tr("返回消息中心")) { model.sheet = .notices }
+        if !id.isEmpty {
+          Button(tr("全部公告")) {
+            model.inboxTab = .announcements
+            model.sheet = .notices
+          }
+        }
       }.task(id: id.isEmpty ? model.announcementVersion : id) { await load() }
     }
     private func load() async {
@@ -340,7 +442,15 @@ struct AccountNotices: View {
         if !id.isEmpty, let item = response.items.first, item["opened"].int == 0 {
           do {
             try await model.acknowledgeAnnouncement(item)
-            if generation == model.sessionGeneration { await model.syncNotices() }
+            if generation == model.sessionGeneration {
+              if model.announcement.id == item.id && model.announcement["round"].int == item["round"].int {
+                model.announcement = .none
+              }
+              if model.storeAnnouncement.id == item.id && model.storeAnnouncement["round"].int == item["round"].int {
+                model.storeAnnouncement = .none
+              }
+              await model.syncNotices()
+            }
           } catch { readError = item["read"].int == 0 }
         }
       } catch {

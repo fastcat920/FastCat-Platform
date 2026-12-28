@@ -309,12 +309,14 @@ func (n *Node) pipe(ctx context.Context, c *quic.Conn, s *quic.Stream, g api.Cla
 		lease := transit.Borrow(network == "udp", true)
 		defer lease.Release()
 		scratch := lease.Bytes()
+		var frames protocol.FrameLease
+		defer frames.Release()
 		for {
 			b := scratch
 			var size int
 			var err error
 			if network == "udp" {
-				b, err = protocol.ReadSizedPacket(s, scratch)
+				b, err = frames.Read(s, scratch)
 				if err == nil {
 					size = len(b)
 				}

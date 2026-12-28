@@ -143,9 +143,20 @@ try {
     await member.getByRole('button', { name: /^查看消息/ }).click()
   }
   await drawer.locator('.inboxMessage').filter({ hasText: '订单支付成功' }).first().waitFor()
+  const homeBadge = member.locator('nav button').nth(0).locator('.memberUnread')
+  const profileBadge = member.locator('nav button').nth(3).locator('.memberUnread')
+  await profileBadge.waitFor()
+  await homeBadge.waitFor()
+  assert.equal(await homeBadge.textContent(), await member.locator('button:has(.lucide-bell) .memberUnread').first().textContent())
+  const profileBefore = Number(await profileBadge.textContent())
+  assert.ok(profileBefore > 0)
   await shot(member, 'inbox')
   await drawer.locator('.inboxMessage').filter({ hasText: '订单支付成功' }).first().click()
   await text(member, '已支付')
+  await member.waitForFunction(
+    (n) => Number(document.querySelectorAll('nav button')[3]?.querySelector('.memberUnread')?.textContent || 0) === n - 1,
+    profileBefore,
+  )
   await button(member, '我的').click()
   await button(member, '设备与账户').click()
   await text(member, '外部提醒')

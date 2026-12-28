@@ -11,6 +11,7 @@ import (
 // Shared by the six native hosts. Only a redacted display list is cached,
 // in memory, and only for the currently authenticated engine.
 type networkCache struct {
+	routing *api.ClientRouting
 	view    api.Network
 	base    string
 	checked time.Time
@@ -28,7 +29,13 @@ func (m *Engine) rememberNetwork(n api.Network, full bool) {
 	// The overview does not contain physical endpoints. A differing
 	// active version bypasses the display cache in checkNetwork.
 	cache := displayNetwork(n)
-	m.networkCache = networkCache{view: cache, base: m.c.Base, checked: time.Now()}
+	var hints *api.ClientRouting
+	if n.Routing != nil {
+		hints = &api.ClientRouting{Default: n.Routing.Default, DisableCustom: n.Routing.DisableCustom}
+	} else if m.networkCache.base == m.c.Base && m.networkCache.view.Version == n.Version {
+		hints = m.networkCache.routing
+	}
+	m.networkCache = networkCache{routing: hints, view: cache, base: m.c.Base, checked: time.Now()}
 	m.sess.reconcile(cache)
 }
 

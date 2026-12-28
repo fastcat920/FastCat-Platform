@@ -14,7 +14,6 @@ export const orderTypes = {
   new: '新购',
   renew: '续费',
   change: '变更',
-  reset: '重置流量',
 }
 export const discountText = (d: Discount) =>
   d.type === 'percent'
@@ -149,7 +148,7 @@ function Trial({ close }: { close: () => void }) {
           const result = await api
             .request<TrialPrice>('/v1/admin/marketing/trial', {
               email,
-              cart: { plan, action: months ? 'purchase' : 'reset', months, coupon },
+              cart: { plan, action: 'purchase', months, coupon },
             })
             .catch((e) => {
               clear()
@@ -198,7 +197,7 @@ function Trial({ close }: { close: () => void }) {
             >
               {selected?.prices.map((x) => (
                 <option key={x.months} value={x.months}>
-                  {x.months ? cycle(x.months) : '重置流量'} · {money(x.amount)}
+                  {cycle(x.months)} · {money(x.amount)}
                 </option>
               ))}
             </select>
@@ -271,7 +270,7 @@ export function readScope(f: FormData) {
     minimum: cents(field(f, 'minimum')),
   }
 }
-export function ScopeFields({ value, reset = true }: { value?: OfferScope; reset?: boolean }) {
+export function ScopeFields({ value }: { value?: OfferScope }) {
   const { data, message } = useLoad<CatalogItem[]>('/v1/admin/catalog')
   const cycles = [
     ...new Set([
@@ -279,7 +278,7 @@ export function ScopeFields({ value, reset = true }: { value?: OfferScope; reset
       ...(data || []).flatMap((p) => (p.prices || []).map((x) => x.months)),
     ]),
   ]
-    .filter((n) => reset || n > 0)
+    .filter((n) => n > 0)
     .sort((a, b) => a - b)
   const plans = new Map(data?.filter((p) => p.prices?.length).map((p) => [p.plan, p.name]))
   for (const id of value?.plans || []) {
@@ -317,7 +316,7 @@ export function ScopeFields({ value, reset = true }: { value?: OfferScope; reset
                 value={n}
                 defaultChecked={value?.periods?.includes(n)}
               />
-              {n ? cycle(n) : '重置流量'}
+              {cycle(n)}
             </label>
           ))}
         </div>
@@ -325,19 +324,12 @@ export function ScopeFields({ value, reset = true }: { value?: OfferScope; reset
       <div>
         <strong>订单类型</strong>
         <div className="marketChoices">
-          {Object.entries(orderTypes)
-            .filter(([k]) => reset || k !== 'reset')
-            .map(([k, title]) => (
-              <label className="check" key={k}>
-                <input
-                  type="checkbox"
-                  name="kinds"
-                  value={k}
-                  defaultChecked={value?.kinds?.includes(k)}
-                />
-                {title}
-              </label>
-            ))}
+          {Object.entries(orderTypes).map(([k, title]) => (
+            <label className="check" key={k}>
+              <input type="checkbox" name="kinds" value={k} defaultChecked={value?.kinds?.includes(k)} />
+              {title}
+            </label>
+          ))}
         </div>
       </div>
       <label>
@@ -360,7 +352,7 @@ export function scopeText(v: OfferScope, plans?: CatalogItem[]) {
     v.plans?.length
       ? v.plans.map((id) => plans?.find((x) => x.plan === id)?.name || id).join('、')
       : '全部套餐',
-    v.periods?.map((n) => (n ? cycle(n) : '重置流量')).join('、'),
+    v.periods?.map((n) => cycle(n)).join('、'),
     v.kinds?.map((k) => orderTypes[k as keyof typeof orderTypes]).join('、'),
   ]
     .filter(Boolean)

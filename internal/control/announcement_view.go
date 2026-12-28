@@ -34,9 +34,10 @@ func (s *Server) announcementView(q *request) (any, error) {
 			return err
 		}
 		var read, prompted int64
+		var dismissed bool
 		err = tx.QueryRow(q, `INSERT INTO announcement_receipts(article,round,account_id,received,shown) VALUES($1,$2,$3,$4,$4)
- ON CONFLICT(article,round,account_id) DO UPDATE SET shown=CASE WHEN announcement_receipts.shown=0 THEN excluded.shown ELSE announcement_receipts.shown END RETURNING read_at,prompted`, input.ID, input.Round, q.account, now).Scan(&read, &prompted)
-		if err != nil || read != 0 || prompted != 0 || policy.Level != "urgent" || policy.Silent || policy.Device == "inbox" {
+ ON CONFLICT(article,round,account_id) DO UPDATE SET shown=CASE WHEN announcement_receipts.shown=0 THEN excluded.shown ELSE announcement_receipts.shown END RETURNING read_at,prompted,dismissed`, input.ID, input.Round, q.account, now).Scan(&read, &prompted, &dismissed)
+		if err != nil || dismissed || read != 0 || prompted != 0 || policy.Level != "urgent" || policy.Silent || policy.Device == "inbox" {
 			return err
 		}
 		const kind = "announcement.urgent"

@@ -32,7 +32,7 @@ func Example(n int) (cutover.Export, string, error) {
 	if e = png.Encode(&file, img); e != nil {
 		return cutover.Export{}, "", e
 	}
-	product := api.Product{Plan: "silver", Description: "演练套餐", Visible: true, Renewable: true, Advance: true, Prices: []api.Price{{Months: 1, Amount: 1900}, {Months: 12, Amount: 15960}, {Months: 0, Amount: 1200}}}
+	product := api.Product{Plan: "silver", Description: "演练套餐", Visible: true, Renewable: true, Advance: true, Prices: []api.Price{{Months: 1, Amount: 1900}, {Months: 12, Amount: 15960}}}
 	x := cutover.Export{Format: cutover.Format, Batch: "exercise-" + testenv.Random(6), AsOf: now, Currency: "CNY",
 		Plans:     []cutover.Plan{{Old: "previous-1", Item: api.CatalogItem{Product: product, Name: "白银", Devices: 2, Quota: 50 << 30}, Lines: []cutover.Line{{Old: "entry-1", Target: "pair"}}}},
 		Articles:  []api.Article{{ID: "welcome", Kind: "guide", Title: "迁移后登录", Body: "安装新客户端并验证当前设备。", Published: true, Revision: 2, Updated: now - 1200}},

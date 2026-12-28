@@ -25,6 +25,16 @@ func dnsQuery(name string, typ dnsmessage.Type) dnsmessage.Message {
 	}
 }
 
+func TestDNSFamilySetting(t *testing.T) {
+	d := nameTable{noAAAA: true}
+	for _, typ := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
+		wire, e := d.answer(packDNS(t, dnsQuery("sample.example.", typ)))
+		var m dnsmessage.Message
+		if e != nil || m.Unpack(wire) != nil || m.RCode != dnsmessage.RCodeSuccess || (len(m.Answers) == 1) != (typ == dnsmessage.TypeA) {
+			t.Fatal(typ, e, m)
+		}
+	}
+}
 func TestDNSRepeat(t *testing.T) {
 	var d nameTable
 	for i, name := range []string{"MiXeD.example.", "mixed.EXAMPLE."} {

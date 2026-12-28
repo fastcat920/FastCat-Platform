@@ -41,6 +41,8 @@ type Copy = { title: string; body: string }
 type Template = Copy & { kind: string; language: 'zh' | 'en'; channel: Channel; revision: number }
 type Spec = { name: string; audience: Audience; zh: Copy; en: Copy; fields: string[] }
 type Config = {
+  topics?: { label: string; kinds: string[] }[]
+  triggers?: Record<string, string>
   examples: Record<string, string>
   policies: Policy[]
   specs: Record<string, Spec>
@@ -112,10 +114,14 @@ function Rules({ templates, config }: { templates: boolean; config: Config }) {
   const [edit, show] = useState<Dialog>()
   const { busy, run } = useTask()
   const close = () => show(undefined)
+  const [topic, setTopic] = useState('')
+  const topics = config.topics || []
+  const category = (p: Policy) => topics.find((g) => g.kinds.includes(p.kind))?.label || '其他'
   const spec = (p: Policy) => config.specs[p.kind]
   const items = config.policies.filter(
     (p) =>
       spec(p).audience === audience &&
+      (audience !== 'user' || !topic || category(p) === topic) &&
       matches(filter, {
         name: spec(p).name,
         enabled: p.rule.enabled,
@@ -162,8 +168,90 @@ function Rules({ templates, config }: { templates: boolean; config: Config }) {
           </button>
         ))}
       </div>
+      {audience === 'user' && topics.length > 0 && (
+        <div className="operatorActions" role="group" aria-label="通知分类">
+          {['', ...topics.map((g) => g.label)].map((name) => (
+            <button
+              key={name}
+              className={topic === name ? 'primary' : ''}
+              aria-pressed={topic === name}
+              onClick={() => setTopic(name)}
+            >
+              {name || '全部'}
+            </button>
+          ))}
+        </div>
+      )}
       {!items.length ? (
         <Empty>没有匹配的事件</Empty>
+      ) : audience === 'user' && !templates ? (
+        <AdminTable<Policy>
+          label="会员提醒"
+          items={items}
+          rowKey={(p) => p.kind}
+          columns={[
+            [
+              '启用',
+              (p) => (
+                <input
+                  type="checkbox"
+                  role="switch"
+                  className="nodeToggle"
+                  disabled={busy}
+                  checked={p.rule.enabled}
+                  aria-label={spec(p).name + ' 启用'}
+                  onChange={() =>
+                    run(async () => {
+                      await api.request(apiPath + '/rule', {
+                        ...p,
+                        rule: { ...p.rule, enabled: !p.rule.enabled },
+                      })
+                      reload()
+                    })
+                  }
+                />
+              ),
+            ],
+            [
+              '通知事件',
+              (p) => (
+                <>
+                  <strong>{spec(p).name}</strong>
+                  <small className="noticeSummary">{category(p)}</small>
+                </>
+              ),
+            ],
+            ['触发条件', (p) => config.triggers?.[p.kind] || spec(p).name],
+            [
+              '提醒方式',
+              (p) => (
+                <>
+                  {p.rule.channels.every((c) => c === 'inbox') ? '仅站内' : modes[p.rule.mode]}
+                  <small className="noticeSummary">
+                    {p.rule.channels.map((c) => channels[c]).join(' · ')} ·{' '}
+                    {p.revision ? '已配置' : '默认'}
+                  </small>
+                </>
+              ),
+            ],
+            [
+              '操作',
+              (p) => (
+                <>
+                  {(['rule', 'template', 'simulate', 'test'] as const).map((action, i) => (
+                    <button
+                      key={action}
+                      disabled={action === 'test' && !p.rule.enabled}
+                      onClick={() => show({ action, item: p })}
+                    >
+                      {['编辑规则', '消息模板', '模拟发送', '发送测试'][i]}
+                    </button>
+                  ))}
+                </>
+              ),
+            ],
+          ]}
+        />
       ) : templates ? (
         <AdminTable
           label="消息模板"
@@ -406,6 +494,35 @@ function RuleEditor({ config, policy, close }: { config: Config; policy: Policy;
         />
         启用通知
       </label>
+      {spec.audience === 'user' && (
+        <>
+          <strong>套用提醒策略</strong>
+          <div className="operatorActions">
+            <button type="button" onClick={() => patch({ channels: ['inbox'], mode: 'parallel' })}>
+              仅站内
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                patch({ channels: ['inbox', 'push', 'telegram', 'mail'], mode: 'priority' })
+              }
+            >
+              智能提醒
+            </button>
+            <button
+              type="button"
+              onClick={() => patch({ channels: ['inbox', 'push', 'mail'], mode: 'unread', delay: 600 })}
+            >
+              未读补发
+            </button>
+          </div>
+          {config.triggers?.[policy.kind] && <small>{config.triggers[policy.kind]}</small>}
+          {!policy.revision &&
+            ['plan.expiring', 'traffic.low', 'marketing.coupon', 'support.reply'].includes(
+              policy.kind,
+            ) && <small>首次保存后，此事件将使用本页渠道设置，请核对原邮件或推送渠道。</small>}
+        </>
+      )}
       <strong>接收对象</strong>
       {spec.audience === 'user' ? (
         <span>仅事件所属用户</span>

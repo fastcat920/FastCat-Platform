@@ -1,15 +1,40 @@
 package com.fastcat.platform.fastcat
 
-import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.widget.*
 
+private fun Button.withUnread(count: Int, tab: Boolean = false): android.view.View {
+    if (count <= 0) return this
+    val button = this
+    contentDescription = "$text, " + tr("{0} 条未读", count)
+    val bubble = context.label(if (count > 99) "99+" else count.toString(), 11, Color.WHITE, true).apply {
+        importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        gravity = Gravity.CENTER
+        minWidth = context.dp(18)
+        minHeight = context.dp(18)
+        includeFontPadding = false
+        pad(4, 1)
+        background = context.box(Color.rgb(204, 31, 54), 30)
+    }
+    if (!tab) setPaddingRelative(paddingStart, paddingTop, context.dp(16) +
+        bubble.paint.measureText(bubble.text.toString()).toInt().coerceAtLeast(context.dp(10)) + context.dp(8), paddingBottom)
+    return FrameLayout(context).apply {
+        addView(button, FrameLayout.LayoutParams(if (tab) FILL else AUTO, AUTO))
+        addView(bubble, FrameLayout.LayoutParams(AUTO, AUTO, Gravity.END or if (tab) Gravity.TOP else Gravity.CENTER_VERTICAL).apply {
+            marginEnd = context.dp(if (tab) 2 else 8)
+        })
+    }
+}
+
 fun MainActivity.render() = render("", "")
 
 private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
+    if (toolBack != null && logged && !mandatory && tab == 3) return
+    toolBack = null
+    toolResume = null
     host.removeAllViews()
     if (mandatory) {
         showPage {
@@ -86,12 +111,12 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
         pad(20, 10)
         slot(label(if (tab == 0) "FastCat" else tabs[tab], 25, ink, true), 0, AUTO, 1f)
         when {
-            tab == 0 -> slot(action(tr(FCBrand.inbox) + if (inboxUnread > 0) " · $inboxUnread" else "") { accountMessages() }, AUTO)
+            tab == 0 -> slot(action(tr(FCBrand.inbox)) { accountMessages() }.withUnread(inboxUnread), AUTO)
             tab == 1 -> {
                 val count = snapshot.list("coupons").count { it.optString("state") == "available" && !it.optBoolean("blocked") }
                 slot(action(tr("优惠券") + if (count > 0) " · $count" else "") { coupons() }, AUTO)
             }
-            tab == 3 && features.optBoolean("support") -> slot(action(tr(FCBrand.support) + if (unread > 0) " · $unread" else "") { chat() }, AUTO)
+            tab == 3 && features.optBoolean("support") -> slot(action(tr(FCBrand.support)) { chat() }.withUnread(unread), AUTO)
         }
     }
     showPage {
@@ -103,9 +128,11 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
             when (tab) {
                 0 -> {
                     announcementBanner(this)
-                    membership(this, false)
+                    membership(this, showActions = false)
                     val display = connectionDisplay(connected, switching, state.optBoolean("recovering"))
                     val color = if (display == ConnectionDisplay.Connected) good else accent
+                    val captionVisible = display == ConnectionDisplay.Connected || display == ConnectionDisplay.Offline
+                    val diameter = if (resources.configuration.fontScale > 1.15f) 162 else 142
                     val ring =
                         FrameLayout(context).apply {
                             background = box(if (connected && !switching) (color and 0xffffff) or 0x18000000 else tint, 100, (color and 0xffffff) or 0x38000000)
@@ -115,40 +142,47 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
                                     scaleType = ImageView.ScaleType.CENTER
                                     setOnClickListener { toggle() }
                                     contentDescription = if (connected) tr("断开连接") else tr("点击连接")
-                                    setPadding(0, 0, 0, context.dp(24))
+                                    setPadding(0, 0, 0, if (captionVisible) context.dp(30) else 0)
                                     imageTintList =
                                         ColorStateList.valueOf(if (dark) surface else Color.WHITE)
                                     background =
                                         RippleDrawable(
                                             ColorStateList.valueOf(0x33FFFFFF),
-                                            box(color, 80),
+                                            box(color, diameter / 2),
                                             null,
                                         )
                                 }
                             addView(
                                 power,
-                                FrameLayout.LayoutParams(dp(122), dp(122), Gravity.CENTER),
+                                FrameLayout.LayoutParams(dp(diameter), dp(diameter), Gravity.CENTER),
                             )
-                            if (display == ConnectionDisplay.Connected || display == ConnectionDisplay.Offline) {
-                                val caption = Chronometer(context).apply {
-                                    gravity = Gravity.CENTER
-                                    textSize = 14f
-                                    setTextColor(if (dark) surface else Color.WHITE)
-                                    if (display == ConnectionDisplay.Connected) {
+                            if (captionVisible) {
+                                val caption = if (display == ConnectionDisplay.Connected) {
+                                    Chronometer(context).apply {
                                         base = connectionBase
                                         setOnChronometerTickListener {
                                             val seconds = (android.os.SystemClock.elapsedRealtime() - it.base) / 1000
                                             it.text = "%02d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
                                         }
                                         start()
-                                    } else text = tr("点击连接")
+                                    }
+                                } else {
+                                    TextView(context).apply { text = tr("点击连接") }
                                 }
-                                addView(caption, FrameLayout.LayoutParams(dp(106),dp(26),Gravity.CENTER).apply { topMargin = dp(28) })
+                                caption.apply {
+                                    gravity = Gravity.CENTER
+                                    setTextColor(if (dark) surface else Color.WHITE)
+                                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                                    maxLines = 1
+                                    setAutoSizeTextTypeUniformWithConfiguration(11, 16, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                                }
+                                addView(caption, FrameLayout.LayoutParams(dp(diameter - 32), dp(32), Gravity.CENTER).apply {
+                                    topMargin = dp(30)
+                                })
                             }
                         }
-                    slot(ring, dp(154), dp(154), top = 20).apply {
-                        (layoutParams as LinearLayout.LayoutParams).gravity =
-                            Gravity.CENTER_HORIZONTAL
+                    slot(ring, dp(diameter + 36), dp(diameter + 36), top = 20).apply {
+                        (layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL
                     }
                     txt(
                         when (display) {
@@ -163,10 +197,52 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
                         center = true,
                     )
                     if (Core.lab) txt(tr("本地演练 · 仅访问测试服务"), 13, hint, 5, center = true)
+                    val mode = state.optString("route_mode", "rule")
+                    panel {
+                        pad(6)
+                        val segments = RadioGroup(context).apply {
+                            orientation = RadioGroup.HORIZONTAL
+                            background = context.box(context.surface, 12)
+                            pad(3)
+                        }
+                        for ((id, title) in listOf("rule" to tr("规则模式"), "global" to tr("全局模式"))) {
+                            val segment = RadioButton(context).apply {
+                                setId(android.view.View.generateViewId())
+                                buttonDrawable = null
+                                gravity = Gravity.CENTER
+                                text = title
+                                pad(0)
+                                isChecked = mode == id
+                                isEnabled = !switching
+                                setTextColor(if (isChecked) context.accent else context.ink)
+                                background = context.box(if (isChecked) context.card else Color.TRANSPARENT, 10)
+                                setOnClickListener {
+                                    if (mode == id) return@setOnClickListener
+                                    if (busy || switching) {
+                                        render()
+                                        return@setOnClickListener
+                                    }
+                                    for (i in 0 until segments.childCount) segments.getChildAt(i).isEnabled = false
+                                    work(
+                                        { Core.call("toolChange", obj("action" to "mode", "mode" to id)) },
+                                        error = { render(); fail(it) },
+                                    ) {
+                                        state.put("route_mode", it.getString("mode"))
+                                        render()
+                                    }
+                                }
+                            }
+                            segments.addView(segment, RadioGroup.LayoutParams(0, context.dp(48), 1f))
+                        }
+                        slot(segments)
+                    }
                     routeCard(this)
                     featuredOffer(this)
                 }
-                1 -> store(this)
+                1 -> {
+                    announcementBanner(this, true)
+                    store(this)
+                }
                 2 -> invites(this)
                 3 -> {
                     panel {
@@ -188,7 +264,7 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
                                 setOnClickListener { accountDetails() }
                             }
                     }
-                    membership(this, true)
+                    membership(this)
                     txt(tr("我的服务"), 14, hint, 20)
                     panel {
                         menu(
@@ -197,24 +273,13 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
                         ) {
                             devices()
                         }
-                        menu(tr("扫一扫")) {
-                            startActivityForResult(
-                                Intent(this@render, ScanActivity::class.java),
-                                813,
-                            )
-                        }
                         menu(tr("钱包余额"), money(wallet.optLong("balance"))) { walletView() }
                         menu(tr("订单记录")) { records("orders") }
                         menu(tr("兑换礼品卡")) { form("redeem") }
+                        menu(tr("文档")) { documents() }
                     }
                     panel {
-                        menu(tr("工具设置")) {
-                            sheet(tr("工具设置")) {
-                                menu(tr("公告与指南")) { modal?.dismiss(); records("content") }
-                                menu(tr("刷新账户")) { modal?.dismiss(); refresh() }
-                                links(this)
-                            }
-                        }
+                        menu(tr("工具设置")) { tools() }
                     }
                 }
             }
@@ -224,10 +289,8 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
         setBackgroundColor(card)
         tabs.forEachIndexed { i, title ->
             if (hidden(i)) return@forEachIndexed
-            val marker =
-                if (i == 0 && inboxUnread > 0) " · $inboxUnread"
-                else if (i == 3 && unread > 0) " · $unread"
-                else if (i == 3 && remote.optJSONObject("update") != null) " •" else ""
+            val count = tabCounts.forTab(i, inboxUnread, if (features.optBoolean("support")) unread else 0)
+            val marker = if (i == 3 && count == 0 && remote.optJSONObject("update") != null) " •" else ""
             slot(
                 action(title + marker) {
                         if (!busy) {
@@ -251,7 +314,7 @@ private fun MainActivity.render(emailDraft: String, passwordDraft: String) {
                         textSize = 12f
                         minimumHeight = dp(56)
                         pad(2, 6)
-                    },
+                    }.withUnread(count, tab = true),
                 0,
                 AUTO,
                 1f,
@@ -293,24 +356,6 @@ fun MainActivity.links(view: LinearLayout, refreshLanguage: () -> Unit = { rende
             val version = if (update != null) tr(" · 新版 {0}", update.optString("version"))
                 else "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
             menu(tr("检查更新"), version) { checkUpdates(true) }
-            if (logged) {
-                menu(tr("更新设置")) {
-                    sheet(tr("更新设置")) {
-                        slot(Switch(context).apply {
-                            text = tr("仅在非计费网络预下载更新")
-                            isChecked = ApkPrefetch.enabled(context)
-                            setTextColor(context.ink)
-                            minHeight = context.dp(48)
-                            setOnCheckedChangeListener { _, on ->
-                                ApkPrefetch.enable(context, on)
-                                if (on) checkUpdates(false)
-                            }
-                        })
-                        txt(tr("安装前仍需你确认。"), 14, hint, 6)
-                        btn(tr("检查更新")) { modal?.dismiss(); checkUpdates(true) }
-                    }
-                }
-            }
         }
         row {
             listOf(
@@ -343,7 +388,7 @@ private fun MainActivity.accountDetails() {
     }
 }
 
-fun MainActivity.membership(view: LinearLayout, detail: Boolean) {
+fun MainActivity.membership(view: LinearLayout, showActions: Boolean = true) {
     val p = snapshot.list("store").firstOrNull { it.optString("plan") == account.optString("plan") }
     val summary = snapshot.part("summary")
     val expiry = account.optLong("expires")
@@ -351,7 +396,6 @@ fun MainActivity.membership(view: LinearLayout, detail: Boolean) {
     val days = summary.optLong("days", (remaining + 86399) / 86400)
     val active = summary.optBoolean("active", remaining > 0)
     val renew = p != null && summary.optBoolean("renew", active && p.optBoolean("renewable"))
-    val soon = renew && summary.optBoolean("soon", days <= 7)
     fun openStore() {
         tab = 1
         render()
@@ -363,26 +407,10 @@ fun MainActivity.membership(view: LinearLayout, detail: Boolean) {
             if (!remote.optBoolean("hide_store")) btn(tr(FCBrand.plans), true) { openStore() }
             return@panel
         }
-        row {
-            val label = account.optString("plan_name").ifBlank {
-                p?.optString("name") ?: tr("当前套餐")
-            }
-            slot(context.label(label, 18, ink, true), 0, AUTO, 1f)
-            if (!detail && (active || !remote.optBoolean("hide_store"))) {
-                val action = when {
-                    soon -> tr("立即续费")
-                    !active -> tr(FCBrand.plans)
-                    else -> tr("套餐详情")
-                }
-                slot(context.action(action, soon) {
-                    when {
-                        soon && p != null -> purchase(p)
-                        !active -> openStore()
-                        else -> { tab = 3; render() }
-                    }
-                }, AUTO)
-            }
+        val name = account.optString("plan_name").ifBlank {
+            p?.optString("name") ?: tr("当前套餐")
         }
+        txt(name, 18, bold = true)
         val limit = account.optLong("quota")
         val used = account.optLong("used")
         val quota = quotaDisplay(limit, used)
@@ -400,42 +428,30 @@ fun MainActivity.membership(view: LinearLayout, detail: Boolean) {
         txt(tr("{0} 到期", day(expiry)), 14, hint, 7)
         if (active && account.optLong("reset_at") > 0)
             txt(tr("{0} 重置流量", day(account.optLong("reset_at"))), 14, hint, 5)
-        if (!detail) return@panel
-        if (renew && p != null) btn(tr("续费套餐"), true) { purchase(p) }
-        else if (!active || p == null) if (!remote.optBoolean("hide_store")) btn(tr(FCBrand.plans), true) { openStore() }
-        if (p != null && active &&
-            summary.optBoolean("reset", p.list("prices").any { it.optInt("months") == 0 }))
-            btn(tr("重置流量")) { purchase(p, 0) }
-        if (snapshot.optBoolean("can_advance"))
-            btn(tr("提前开启新周期")) {
+        val renewButton = if (showActions && renew && p != null) {
+            context.action(tr("续费套餐"), true) { purchase(p) }
+        } else null
+        val advanceButton = if (showActions && snapshot.optBoolean("can_advance")) {
+            context.action(tr("开启新周期")) {
                 val args = obj("period" to account.optLong("period"), "key" to key())
                 confirm(tr("提前开启新周期？"), tr("当前周期会立即结束，剩余流量不会结转。")) {
                     call("advance", args) { refresh() }
                 }
             }
-    }
-}
-
-fun MainActivity.devices() {
-    call("devices") { response ->
-        sheet(tr("设备管理")) {
-            response.list().forEach { d ->
-                panel {
-                    txt(d.optString("name"), 17, bold = true)
-                    if (d.optBoolean("current")) txt(tr("当前设备"), 14, good, 4)
-                    btn(tr("移除此设备"), danger = true) {
-                        confirm(tr("移除设备？"), tr("该设备将被退出登录并失去连接权限。")) {
-                            call("revoke", obj("id" to d.optString("id"))) {
-                                if (d.optBoolean("current")) closeAccount()
-                                else {
-                                    modal?.dismiss()
-                                    refresh()
-                                }
-                            }
-                        }
-                    }
-                }
+        } else null
+        val config = resources.configuration
+        if (renewButton != null && advanceButton != null && config.screenWidthDp >= 360 && config.fontScale <= 1.15f) {
+            row(top = 12) {
+                slot(renewButton, 0, AUTO, 1f)
+                slot(android.view.View(context), dp(10), 1)
+                slot(advanceButton, 0, AUTO, 1f)
             }
+        } else {
+            if (renewButton != null) slot(renewButton, top = 12)
+            if (advanceButton != null) slot(advanceButton, top = 12)
+        }
+        if (!active && !renew && !remote.optBoolean("hide_store")) {
+            btn(tr(FCBrand.plans), true) { openStore() }
         }
     }
 }

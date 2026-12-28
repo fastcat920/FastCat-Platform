@@ -264,6 +264,8 @@ func freshConversation(ctx context.Context, db channelReader, k, uid string, dat
  WHEN $3='desk.escalation' THEN w.first_seq::text=$4
  WHEN $3='desk.offline' THEN w.first_seq::text=$4 AND NOT EXISTS(SELECT FROM staff u WHERE notification_on_duty(u.id,$1))
  WHEN $3='desk.follow' THEN t.assigned=s.id AND t.desk_progress='follow' AND t.desk_due::text=$4 AND t.round_no::text=$6 AND notification_desk_receiving(s.id,$1)
+ WHEN $3 IN ('desk.timeout','desk.new','desk.handoff') AND t.assigned IS DISTINCT FROM s.id
+ AND EXISTS(SELECT FROM notification_duty WHERE staff_id=s.id AND mode='busy') THEN false
  WHEN $3='desk.timeout' THEN w.first_seq::text=$4 AND notification_desk_receiving(s.id,$1)
  WHEN $3 IN ('desk.new','desk.handoff') THEN t.assigned IS NULL AND t.staff_seen<$4::text::bigint AND notification_desk_receiving(s.id,$1) AND w.first_seq<=$4::text::bigint
  ELSE t.assigned=s.id AND t.staff_seen<$4::text::bigint AND w.first_seq<=$4::text::bigint AND notification_desk_receiving(s.id,$1) END

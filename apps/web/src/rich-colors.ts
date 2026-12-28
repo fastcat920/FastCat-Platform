@@ -20,7 +20,7 @@ export function colorName(tag: string) {
   const name = colorTag.exec(tag)?.[1]
   return name && Object.hasOwn(colors, name) ? name : undefined
 }
-// Only the editor's fixed color tokens become elements. Leave all other HTML to skipHtml.
+// Only accept the editor's predefined colors and paragraph alignments. Leave all other HTML to skipHtml.
 export function richColors() {
   return (root: Root) => {
     function visit(parent: Root | Element) {
@@ -29,6 +29,16 @@ export function richColors() {
       for (const node of parent.children) {
         if (node.type === 'element') visit(node)
         if (node.type === 'raw') {
+          const align = /^<span class="align-(center|right|left)">$/.exec(node.value)?.[1]
+          if (
+            align &&
+            !result.length &&
+            parent.type === 'element' &&
+            /^(p|li|h[1-6])$/.test(parent.tagName)
+          ) {
+            parent.properties['data-align'] = align
+            continue
+          }
           const name = colorName(node.value)
           if (name && !active && node.value === colorTag.exec(node.value)?.[0]) {
             active = {

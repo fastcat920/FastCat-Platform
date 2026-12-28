@@ -159,6 +159,18 @@ class AccountMessagingService : FirebaseMessagingService() {
     }
 }
 
+internal fun MainActivity.applyUnread(value: org.json.JSONObject): Boolean {
+    val totals = value.part("unreadByTab")
+    val tabs = TabCounts(totals.optInt("store"), totals.optInt("invite"), totals.optInt("profile"))
+    val n = value.optInt("unread")
+    val unified = value.optBoolean("rewards")
+    val changed = n != alertUnread || unified != unifiedRewards || tabs != tabCounts
+    tabCounts = tabs
+    unifiedRewards = unified
+    alertUnread = n
+    return changed
+}
+
 fun MainActivity.syncAlerts() {
     if (!foreground || !logged || mandatory || testing || alertPolling) return
     alertPolling=true
@@ -170,12 +182,15 @@ fun MainActivity.syncAlerts() {
             alertPolling=false
             if (!logged||epoch!=alertSession||isDestroyed||isFinishing) return@post
             val value=response.getOrNull() ?: return@post
-            val n=value.optInt("unread")
+            val countsChanged = applyUnread(value)
             val stamp = value.optString("announcementVersion")
             val changed = stamp != announcementVersion
-            announcementVersion = stamp
-            announcement = value.optJSONObject("announcement")
-            if (changed || n!=alertUnread || unifiedRewards!=value.optBoolean("rewards")) {unifiedRewards=value.optBoolean("rewards");alertUnread=n;if(!busy && foreground && modal==null)render()}
+            if (!busy && foreground && modal == null) announcementVersion = stamp
+            announcement = value.optJSONObject("announcement")?.takeIf {
+                it.optString("level") in setOf("important", "urgent", "maintenance")
+            }
+            storeAnnouncement = value.optJSONObject("storeAnnouncement")
+            if ((changed || countsChanged) && !busy && foreground) render()
             value.optJSONArray("alerts")?.let {
                 if(it.length()>0)MobileAlerts.post(applicationContext,it.optLong(it.length()-1))
             }
@@ -197,3 +212,4 @@ fun MainActivity.openAlert() {
         if(target==null) accountMessages() else readMessages(listOf(target),target.optString("destination"))
     }
 }
+

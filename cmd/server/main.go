@@ -205,6 +205,7 @@ func main() {
 		go s.RunNotifications(ctx)
 		go s.RunDeskAI(ctx)
 		go s.RunDownloads(ctx)
+		go s.RunRuleLibrary(ctx)
 		go s.RunDiscovery(ctx)
 		go s.RunReleaseControl(ctx)
 		go s.RunRoutes(ctx)

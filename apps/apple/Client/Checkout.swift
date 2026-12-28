@@ -16,13 +16,15 @@ struct Checkout: View {
   @State private var rendering = false
   private var quote: Value? { quotes[selected] }
   private var applicableCoupons: [Value] {
-    let period = selected == 0 && !model.reset ? (model.checkoutMonths > 0 ? model.checkoutMonths : periods.first ?? 0) : selected
+    let period =
+      selected == 0
+      ? (model.checkoutMonths > 0 ? model.checkoutMonths : periods.first ?? 0) : selected
     return model.snapshot["coupons"].items.filter {
       $0.fits(plan: model.product.planID, months: period) || $0.id == model.coupon
     }
   }
   private var periods: [Int] {
-    if model.reset || model.deposit > 0 { return [0] }
+    if model.deposit > 0 { return [0] }
     let offered = model.product["offer"]["periods"].items
     let terms = offered.isEmpty ? model.product["prices"].items : offered
     return terms.map { $0["months"].int }.filter { $0 > 0 }.sorted()
@@ -30,7 +32,7 @@ struct Checkout: View {
   func cart(_ n: Int) -> Fields {
     if model.deposit > 0 { return ["action": "deposit", "amount": .number(model.deposit)] }
     return [
-      "action": model.reset ? "reset" : "purchase", "plan": model.product["plan"],
+      "action": "purchase", "plan": model.product["plan"],
       "months": .number(n), "coupon": .string(model.coupon),
     ]
   }
@@ -49,7 +51,8 @@ struct Checkout: View {
       try Task.checkCancellation()
       quotes = next
       if next[selected] == nil {
-        selected = next[model.checkoutMonths] == nil ? (next.keys.sorted().first ?? 0) : model.checkoutMonths
+        selected =
+          next[model.checkoutMonths] == nil ? (next.keys.sorted().first ?? 0) : model.checkoutMonths
       }
       if next.isEmpty && !model.coupon.isEmpty && model.coupon != "-" {
         model.coupon = ""
@@ -86,12 +89,16 @@ struct Checkout: View {
         }
         if !model.coupon.isEmpty && model.coupon != "-" && failure.code == "coupon_ineligible" {
           model.coupon = ""
-        } else { await reload() }
-      } else { model.handle(error) }
+        } else {
+          await reload()
+        }
+      } else {
+        model.handle(error)
+      }
     }
   }
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
+    ToolForm {
       if let order = pending {
         OrderView(order: order) {
           model.sheet = nil
@@ -100,26 +107,21 @@ struct Checkout: View {
       } else {
         if model.deposit == 0 {
           Block {
-            Text(model.product.name).font(.headline)
-            Text(tr("{0} / 月", model.product["quota"].bytes)).foregroundStyle(.secondary)
+            DetailRow(model.product.name, value: tr("{0} / 月", model.product["quota"].bytes))
+              .font(.headline)
           }
-          if model.reset {
-            Text(tr("仅重置流量，不延长套餐有效期。"))
-          } else {
+          #if os(iOS)
+            Section {
+              priceRows
+            } header: {
+              Text(tr("选择周期")).textCase(nil)
+            }
+          #else
             Text(tr("选择周期")).foregroundStyle(.secondary)
             LazyVGrid(
               columns: [GridItem(.adaptive(minimum: periodWidth), spacing: 10)], spacing: 10
-            ) {
-              ForEach(periods, id: \.self) { n in
-                if let q = quotes[n] {
-                  PriceButton(months: n, quote: q, selected: selected == n) {
-                    selected = n
-                    key = UUID().uuidString
-                  }
-                }
-              }
-            }
-          }
+            ) { priceRows }
+          #endif
           if !applicableCoupons.isEmpty {
             Picker(tr("优惠券"), selection: $model.coupon) {
               Text(tr("自动选择最优优惠")).tag("")
@@ -145,7 +147,7 @@ struct Checkout: View {
             }
             PlanChangeSummary(quote: q, state: "pending")
             DetailRow(
-              model.deposit > 0 ? tr("充值金额") : model.reset ? tr("重置费用") : tr("套餐原价"),
+              model.deposit > 0 ? tr("充值金额") : tr("套餐原价"),
               value: q["original"].price)
             ForEach(["activity", "member", "coupon", "credit", "balance"], id: \.self) { field in
               if q[field].int > 0 {
@@ -160,14 +162,16 @@ struct Checkout: View {
                 }
               }
             }
-            Divider()
+            #if !os(iOS)
+              Divider()
+            #endif
             DetailRow(tr("还需支付"), value: q["payable"].price).font(.headline)
             Button {
               Task { await submit() }
             } label: {
               Text(busy ? tr("正在提交…") : tr("提交订单")).frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).disabled(
+            .clientPrimaryAction().disabled(
               busy || q["change"]["method"].string == "unverified")
           }
         } else {
@@ -177,6 +181,17 @@ struct Checkout: View {
       }
     }.task(id: model.coupon) { await reload() }
   }
+  private var priceRows: some View {
+    ForEach(periods, id: \.self) { n in
+      if let q = quotes[n] {
+        PriceButton(months: n, quote: q, selected: selected == n) {
+          selected = n
+          key = UUID().uuidString
+        }
+      }
+    }
+  }
+
   private var periodWidth: CGFloat {
     #if os(tvOS)
       350
@@ -193,34 +208,60 @@ struct PriceButton: View {
   let choose: () -> Void
   var body: some View {
     Button(action: choose) {
-      VStack(alignment: .leading, spacing: 5) {
-        HStack {
-          Text(Value.number(months).cycle)
-          Spacer()
-          if quote["discount_bp"].int > 0 {
-            Text(String(format: "−%g%%", Double(quote["discount_bp"].int) / 100)).foregroundStyle(
-              .green
-            ).font(.footnote)
+      #if os(iOS)
+        HStack(spacing: 10) {
+          VStack(alignment: .leading, spacing: 4) {
+            Text(Value.number(months).cycle)
+            if months == 1 && quote["discount_bp"].int > 0 {
+              Text(quote["original"].price).strikethrough().font(.footnote).foregroundStyle(
+                .secondary)
+            } else {
+              Text(tr("{0} / 月", quote["monthly"].price)).font(.footnote).foregroundStyle(
+                .secondary)
+            }
+          }
+          Spacer(minLength: 4)
+          VStack(alignment: .trailing, spacing: 4) {
+            Text(Value.number(quote["final"].int + quote["credit"].int).price).font(.headline)
+            if quote["discount_bp"].int > 0 {
+              Text(String(format: "−%g%%", Double(quote["discount_bp"].int) / 100))
+                .foregroundStyle(.green).font(.footnote)
+            }
+          }
+          Image(systemName: "checkmark").foregroundStyle(.tint)
+            .opacity(selected ? 1 : 0).accessibilityHidden(true)
+        }.contentShape(Rectangle())
+      #else
+        VStack(alignment: .leading, spacing: 5) {
+          HStack {
+            Text(Value.number(months).cycle)
+            Spacer()
+            if quote["discount_bp"].int > 0 {
+              Text(String(format: "−%g%%", Double(quote["discount_bp"].int) / 100)).foregroundStyle(
+                .green
+              ).font(.footnote)
+            }
+          }
+          Text(Value.number(quote["final"].int + quote["credit"].int).price).font(.headline)
+          if months == 1 && quote["discount_bp"].int > 0 {
+            Text(quote["original"].price).strikethrough().font(.footnote).foregroundStyle(
+              .secondary)
+          } else {
+            Text(tr("{0} / 月", quote["monthly"].price)).font(.footnote).foregroundStyle(.secondary)
           }
         }
-        Text(Value.number(quote["final"].int + quote["credit"].int).price).font(.headline)
-        if months == 1 && quote["discount_bp"].int > 0 {
-          Text(quote["original"].price).strikethrough().font(.footnote).foregroundStyle(.secondary)
-        } else {
-          Text(tr("{0} / 月", quote["monthly"].price)).font(.footnote).foregroundStyle(.secondary)
+        .padding(12)
+        .background(
+          selected ? Color.fast.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 16)
+        )
+        .overlay {
+          RoundedRectangle(cornerRadius: 16).stroke(
+            selected ? Color.fast : .secondary.opacity(0.25), lineWidth: selected ? 2 : 1)
         }
-      }
-      .padding(12)
-      .background(
-        selected ? Color.fast.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 16)
-      )
-      .overlay {
-        RoundedRectangle(cornerRadius: 16).stroke(
-          selected ? Color.fast : .secondary.opacity(0.25), lineWidth: selected ? 2 : 1)
-      }
+      #endif
     }
     #if os(iOS)
-      .buttonStyle(.plain)
+      .buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     #endif
   }
 }
@@ -294,9 +335,7 @@ struct OrderView: View {
             Task { await reload() }
           }
         }
-        Button(model.local ? tr("模拟支付") : tr("继续支付")) { Task { await handle("pay") } }.buttonStyle(
-          .borderedProminent
-        ).disabled(busy)
+        Button(model.local ? tr("模拟支付") : tr("继续支付")) { Task { await handle("pay") } }.clientPrimaryAction().disabled(busy)
         Button(tr("取消订单"), role: .destructive) { cancel = true }.disabled(busy)
           .alert(tr("要取消订单吗？"), isPresented: $cancel) {
             Button(tr("保留订单"), role: .cancel) {}
@@ -346,6 +385,9 @@ private struct ReceiptNumber: View {
         } label: {
           Label(copied ? tr("已复制") : tr("复制订单号"), systemImage: copied ? "checkmark" : "doc.on.doc")
         }.labelStyle(.iconOnly)
+          #if os(iOS)
+            .buttonStyle(.borderless)
+          #endif
       #endif
     }
   }
@@ -358,8 +400,12 @@ private struct PlanChangeSummary: View {
   var body: some View {
     let d = quote["change"]
     if quote["kind"].string == "renew" && state == "pending" {
-      Text(quote["reset_on_renew"].flag ? tr("续费后，有效期从原到期日顺延，本期流量立即恢复满额。之后每月仍按原重置日恢复满额。") : tr("续费后，有效期从原到期日顺延，每月仍享有全额套餐流量。本期剩余流量不变，到下个重置日自动恢复满额。"))
-        .foregroundStyle(.secondary)
+      Text(
+        quote["reset_on_renew"].flag
+          ? tr("续费后，有效期从原到期日顺延，本期流量立即恢复满额。之后每月仍按原重置日恢复满额。")
+          : tr("续费后，有效期从原到期日顺延，每月仍享有全额套餐流量。本期剩余流量不变，到下个重置日自动恢复满额。")
+      )
+      .foregroundStyle(.secondary)
     }
     if !d.fields.isEmpty {
       DetailRow(tr("原套餐"), value: d.name + " · " + d["expires"].date)

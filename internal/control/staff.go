@@ -21,7 +21,18 @@ var staffSchema string
 func (s *Server) staffRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/staff/login", s.wrap(s.staffLogin, "login"))
 	m.HandleFunc("POST /v1/admin/session/renew", s.wrap(s.renewStaff, "admin"))
-	m.HandleFunc("GET /v1/admin/me", s.wrap(func(q *request) (any, error) { return q.staff, nil }, "admin"))
+	m.HandleFunc("GET /v1/admin/me", s.wrap(func(q *request) (any, error) {
+		profile := q.staff
+		if profile.ID != "bootstrap" {
+			err := s.DB.QueryRow(q, `SELECT a.avatar FROM staff s
+				LEFT JOIN accounts a ON a.id=s.account_id AND a.closed_at=0
+				WHERE s.id=$1`, profile.ID).Scan(&profile.Avatar)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return profile, nil
+	}, "admin"))
 	m.HandleFunc("POST /v1/admin/logout", s.wrap(s.staffLogout, "admin"))
 	m.HandleFunc("POST /v1/admin/staff", s.wrap(s.addStaff, "admin"))
 	m.HandleFunc("GET /v1/admin/staff", s.wrap(s.listStaff, "admin"))
@@ -243,7 +254,12 @@ func (s *Server) listStaff(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[api.Staff])
+	// Only the authenticated profile includes an avatar.
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (api.Staff, error) {
+		var member api.Staff
+		err := row.Scan(&member.ID, &member.Email, &member.Name, &member.Role, &member.Enabled, &member.Roles, &member.Revision, &member.PendingReview)
+		return member, err
+	})
 }
 
 const staffFields = "id,email,name,role,enabled,array_prepend(role,extra_roles),revision,pending_review"

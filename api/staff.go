@@ -1,6 +1,7 @@
 package api
 
 type Staff struct {
+	Avatar        []byte   `json:"avatar,omitempty"` // Only populated for the authenticated profile.
 	ID            string   `json:"id"`
 	Email         string   `json:"email"`
 	Name          string   `json:"name"`

@@ -36,7 +36,39 @@ import UserNotifications
     }
   }
 
-  @MainActor final class MacDelegate: NSObject, NSApplicationDelegate {
+  @MainActor final class MacDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var status: NSStatusItem?
+    func applicationDidFinishLaunching(_ notification: Notification) {
+      let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+      item.button?.image = NSImage(systemSymbolName:"shield", accessibilityDescription:"FastCat")
+      let menu = NSMenu()
+      menu.delegate = self
+      item.menu = menu
+      status = item
+    }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+      menu.removeAllItems()
+      guard let m = Self.member, m.signedIn else {
+        menu.addItem(withTitle:"FastCat", action:nil, keyEquivalent:"")
+        return
+      }
+      menu.autoenablesItems = false
+      let toggle = menu.addItem(withTitle:m.connected ? tr("断开连接") : tr("连接"), action:#selector(toggleLink), keyEquivalent:"")
+      toggle.target = self
+      toggle.isEnabled = !m.connecting && !m.changingMode && !m.update["required"].flag
+      menu.addItem(.separator())
+      for id in ["rule","global"] {
+        let item = menu.addItem(withTitle:id == "rule" ? tr("规则模式") : tr("全局模式"), action:#selector(setMode(_:)), keyEquivalent:"")
+        item.target = self
+        item.representedObject = id
+        item.state = m.routingMode == id ? .on : .off
+        item.isEnabled = toggle.isEnabled
+      }
+    }
+    @objc private func toggleLink() { Task { await Self.member?.toggle() } }
+    @objc private func setMode(_ item: NSMenuItem) {
+      if let id = item.representedObject as? String { Task { await Self.member?.setRoutingMode(id) } }
+    }
     static weak var member: Member?
     static var inactiveSince: Date?
     func applicationDidResignActive(_ notification: Notification) {
@@ -61,6 +93,9 @@ import UserNotifications
         #if FCP_MAC_TUNNEL
           owner.vpn.disconnect()
         #else
+          #if FCP_SYSTEM_TUNNEL
+            owner.vpn.disconnect()
+          #endif
           _ = try? await owner.api.call(owner.installing ? "updateShutdown" : "disconnect")
         #endif
         sender.reply(toApplicationShouldTerminate: true)

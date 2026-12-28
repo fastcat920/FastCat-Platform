@@ -40,7 +40,7 @@ if [[ "$sdk" == macosx && -e build/apple/$out/libFastCat.a ]]; then
   if [[ "$req" == amd64 ]]; then req=x86_64;fi
   if ! lipo -verify_arch "$req" build/apple/$out/libFastCat.a; then bash tools/terminal-apple.sh macosx;fi
 fi
-if [[ "$out" == macosx && "$(cat build/apple/macosx/update.key 2>/dev/null || true)" != "${FCP_UPDATE_PUBLIC_KEY:-}" ]] || [[ ! -f build/apple/$out/libFastCat.a ]] || [[ -n "$(find sdk api network internal/sysproxy internal/desktopvpn internal/staging internal/strictjson cmd/terminal-apple tools/terminal-apple.sh go.mod go.sum -type f -newer build/apple/$out/libFastCat.a -print -quit)" ]];then
+if [[ "$out" == macosx && "$(cat build/apple/macosx/update.key 2>/dev/null || true)" != "${FCP_UPDATE_PUBLIC_KEY:-}" ]] || [[ ! -f build/apple/$out/libFastCat.a ]] || [[ -n "$(find sdk api network internal/membudget internal/sysproxy internal/desktopvpn internal/staging internal/strictjson cmd/terminal-apple tools/terminal-apple.sh go.mod go.sum -type f -newer build/apple/$out/libFastCat.a -print -quit)" ]];then
  bash tools/terminal-apple.sh "$sdk"
 fi
 if [[ -n "${FCP_LAB_DIR:-}" && "$config" == Debug ]];then
@@ -56,10 +56,15 @@ if [[ "$out" == macosx && -n "${FCP_UPDATE_PUBLIC_KEY:-}" ]]; then
  bash tools/sparkle.sh
  spec=apps/apple/project-update.yml
 fi
+if [[ "${FCP_MAC_SYSTEM:-0}" == 1 ]];then
+  [[ "$out" == macosx ]] || exit 2
+  derived="$derived-system"
+  if [[ "$spec" == apps/apple/project-update.yml ]]; then spec=apps/apple/project-system-update.yml; else spec=apps/apple/project-system.yml;fi
+fi
 xcodegen generate --spec "$spec"
 args=(-project apps/apple/FastCat.xcodeproj -scheme "$scheme" -sdk "$sdk" -destination "generic/platform=$destination" -configuration "$config" -derivedDataPath "$derived" "CURRENT_PROJECT_VERSION=$FCP_BUILD" "MARKETING_VERSION=$FCP_VERSION" ARCHS=arm64)
 if [[ "$sdk" == macosx && "${FCP_MAC_ARCH:-arm64}" == amd64 ]];then args+=(ARCHS=x86_64);fi
-if [[ "$spec" == apps/apple/project-update.yml ]];then args+=("FCP_SPARKLE_PUBLIC_KEY=$FCP_SPARKLE_PUBLIC_KEY");fi
+if [[ "$spec" == *-update.yml ]];then args+=("FCP_SPARKLE_PUBLIC_KEY=$FCP_SPARKLE_PUBLIC_KEY");fi
 # APNs is optional for installations without a push entitlement. Restrict
 # signing changes to the app target, never its PacketTunnel extension.
 if [[ "${FCP_PUSH:-0}" == 1 ]]; then

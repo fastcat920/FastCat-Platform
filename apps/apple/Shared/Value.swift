@@ -1,6 +1,6 @@
 import Foundation
 
-enum Value: Sendable, Codable, ExpressibleByStringLiteral, ExpressibleByIntegerLiteral,
+enum Value: Equatable, Sendable, Codable, ExpressibleByStringLiteral, ExpressibleByIntegerLiteral,
   ExpressibleByBooleanLiteral
 {
   case none
@@ -108,6 +108,7 @@ struct Failure: LocalizedError, Sendable {
       "image_size": tr("请使用不超过 512 KB 的图片"),
       "unauthorized": tr("登录信息无效，请重新登录"), "invalid_input": tr("请检查输入内容"),
       "device_limit": tr("已达到设备上限，请先在网页移除一台设备"), "timeout": tr("连接超时，请重试"),
+      "tunnel_interrupted": tr("VPN 连接已中断，请重新连接。"),
       "no_line": tr("线路暂时不可用，请稍后刷新。"),
       "temporarily_unavailable": tr("线路暂时不可用，请稍后刷新。"),
       "manual_only": tr("当前节点仅支持手动选择，请指定一个节点。"),

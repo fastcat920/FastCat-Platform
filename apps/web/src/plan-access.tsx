@@ -84,7 +84,7 @@ export function PlanListDetails({
               <Empty>尚未设置可售周期</Empty>
             )}
             {plan.prices.map((p) => (
-              <Line key={p.months} label={p.months ? cycle(p.months) : '重置流量'}>
+              <Line key={p.months} label={cycle(p.months)}>
                 {money(p.amount)}
                 {p.campaign && (
                   <small>

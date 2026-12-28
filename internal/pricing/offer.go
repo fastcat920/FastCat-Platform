@@ -81,8 +81,8 @@ func CouponOptions(st Status, item api.CatalogItem, now int64) map[string][]api.
 		user.Coupons = []api.Coupon{c}
 		for _, period := range item.Prices {
 			cart := api.Cart{Plan: item.Plan, Months: period.Months, Coupon: c.ID, Action: "purchase"}
-			if period.Months == 0 {
-				cart.Action = "reset"
+			if period.Months <= 0 {
+				continue
 			}
 			if !CouponAllowed(st, c, cart, period.Amount, now) {
 				continue

@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Bell, Ticket } from 'lucide-react'
-import { key } from './api'
-import { at, Card, cycle, Empty, field, Line, Modal, money, bytes, useLoad, useTask, useApp } from './ui'
+import { Bell } from 'lucide-react'
+import { at, Card, cycle, Empty, Line, Modal, money, bytes, useLoad, useTask, useApp } from './ui'
 import type {
   Bonus,
   Wallet,
@@ -101,46 +100,6 @@ export function Inbox({ feed, go }: { feed?: MarketingInbox; go: (n: number) => 
     </>
   )
 }
-export function ClaimCode() {
-  const { api, notify, reload } = useApp(),
-    { busy, submit } = useTask()
-  const [code, set] = useState(''),
-    [token, next] = useState(key)
-  return (
-    <form
-      className="card claimCode"
-      onSubmit={submit(async (f) => {
-        await api.request('/v1/coupons/claim', { code: field(f, 'code'), key: token })
-        set('')
-        next(key())
-        reload()
-        notify('已领取优惠券')
-      })}
-    >
-      <label>
-        领取优惠券
-        <input
-          name="code"
-          value={code}
-          placeholder="输入优惠码"
-          autoCapitalize="characters"
-          autoComplete="off"
-          maxLength={64}
-          onChange={(e) => {
-            set(e.target.value)
-            next(key())
-          }}
-          disabled={busy}
-          required
-        />
-      </label>
-      <button disabled={!code.trim() || busy} className="primary">
-        <Ticket />
-        领取
-      </button>
-    </form>
-  )
-}
 export function CouponChoices({
   item,
   items,
@@ -152,7 +111,7 @@ export function CouponChoices({
   select: (s: Selection) => void
   close: () => void
 }) {
-  const options = item.options || []
+  const options = item.options?.filter((o) => o.months > 0) || []
   return (
     <Modal title="选择适用套餐" drawer close={close}>
       <div className="stack">
@@ -165,7 +124,7 @@ export function CouponChoices({
                 key={p.plan + '-' + o.months}
                 onClick={() => {
                   close()
-                  select({ product: p, months: o.months, reset: o.months === 0, coupon: item.id })
+                  select({ product: p, months: o.months, coupon: item.id })
                 }}
               >
                 {p.name} · {cycle(o.months)}

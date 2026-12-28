@@ -63,6 +63,20 @@ final class Link: Sendable {
     #else
       let platform = "ios"
     #endif
+    #if !FCP_DESK
+      let manager = FileManager.default
+      var storage = manager.urls(for: .cachesDirectory, in: .userDomainMask).first
+      #if !os(macOS) || FCP_MAC_TUNNEL || FCP_SYSTEM_TUNNEL
+        if let shared = manager.containerURL(
+          forSecurityApplicationGroupIdentifier: "group.com.fastcat.platform.rules"
+        ) {
+          storage = shared.appendingPathComponent("Library/Caches", isDirectory: true)
+        }
+      #endif
+      if let storage {
+        config["rule_dir"] = .string(storage.appendingPathComponent("FastCat/rules", isDirectory: true).path)
+      }
+    #endif
     // Only the app writes reminder state. Store builds never download packages here.
     if create, let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
       config["update_dir"] = .string(
@@ -90,6 +104,9 @@ final class Link: Sendable {
     if let cache = try Vault.read(ownCache) {
       config["remote_cache"] = .string(String(decoding: cache, as: UTF8.self))
     }
+    if create, let data = try Vault.read("tool-profiles-v1") {
+      config["preferences"] = .string(String(decoding: data, as: UTF8.self))
+    }
     let settings = String(decoding: try JSONEncoder().encode(config), as: UTF8.self)
     let key = try Identity(create: create)
     identity = key
@@ -106,6 +123,11 @@ final class Link: Sendable {
   }
   deinit { FCClose(handle) }
   func stop() { FCStop(handle) }
+  func progress() -> Value {
+    guard let raw = FCInvoke(handle, "toolProgress", "{}") else { return .none }
+    defer { free(raw) }
+    return (try? JSONDecoder().decode(Value.self, from: Data(bytes: raw, count: strlen(raw)))) ?? .none
+  }
   func chatSignal(_ op: String) -> Bool {
     guard let raw = FCInvoke(handle, op, "{}") else { return false }
     defer { free(raw) }
@@ -156,6 +178,11 @@ final class Link: Sendable {
       saved = revision
     }
     if ownsSession {
+      if let prefs = FCTools(handle) {
+        defer { free(prefs) }
+        let blob = Data(bytes: prefs, count: strlen(prefs))
+        if !blob.isEmpty, try Vault.read("tool-profiles-v1") != blob { try Vault.save("tool-profiles-v1", blob) }
+      }
       guard let saved = FCSession(handle) else { throw Failure("storage") }
       defer { free(saved) }
       let raw = Data(bytes: saved, count: strlen(saved))
@@ -169,6 +196,25 @@ final class Link: Sendable {
 }
 
 actor API {
+  #if FCP_DESK
+    // One transport reader per foreground session. Buffer one invalidation
+    // per consumer so a signal received during a fetch is never lost.
+    private var subscribers = [UUID: AsyncStream<Void>.Continuation]()
+    func deskEvents() -> AsyncStream<Void> {
+      let id = UUID()
+      return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+        subscribers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+          Task { await self?.removeSubscriber(id) }
+        }
+        continuation.yield(())
+      }
+    }
+    private func removeSubscriber(_ id: UUID) { subscribers[id] = nil }
+    func publishDeskEvent() {
+      for sink in subscribers.values { sink.yield(()) }
+    }
+  #endif
   func waitForChat(fallback: UInt64) async {
     guard let link, !Task.isCancelled else { return }
     let synced = await withTaskCancellationHandler {
@@ -182,6 +228,19 @@ actor API {
     }
     if !synced && !Task.isCancelled {
       try? await Task.sleep(nanoseconds: fallback * 1_000_000_000)
+    }
+  }
+  nonisolated let runningTool = Locked<Link?>(nil)
+  func runDiagnostic(_ op: String, _ data: Fields = [:]) async throws -> Value {
+    if link == nil { link = try Link(create: true) }
+    guard let link else { throw Failure("configuration") }
+    runningTool.withLock { $0 = link }
+    defer { runningTool.withLock { $0 = nil } }
+    return try await withTaskCancellationHandler {
+      try Task.checkCancellation()
+      return try link.run(op, data)
+    } onCancel: {
+      _ = link.chatSignal("stopTool")
     }
   }
   private var link: Link?

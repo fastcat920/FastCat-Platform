@@ -14,16 +14,68 @@ type deskMessage struct {
 	ID, Created, Read, Received              int64
 	Kind, Title, Body, Destination, Resource string
 }
+type noticeTabs struct{ Store, Invite, Profile int }
+type badgeCounts struct {
+	noticeTabs
+	home, chat int
+}
+
+func (a *app) badgeCounts() badgeCounts {
+	if !a.status.Logged {
+		return badgeCounts{}
+	}
+	b := badgeCounts{noticeTabs: a.alerts.tabs, home: a.alerts.unread}
+	if !a.alerts.unified {
+		b.home += a.overview.Marketing.Unread
+	}
+	if a.status.Remote.Features.Support {
+		b.chat = int(a.unread)
+	}
+	return b
+}
+func (b badgeCounts) count(id string) int {
+	switch id {
+	case "home":
+		return max(0, b.home-b.Store-b.Invite-b.Profile)
+	case "inbox":
+		return b.home
+	case "store":
+		return b.Store
+	case "invite":
+		return b.Invite
+	case "profile":
+		return b.Profile + b.chat
+	case "support":
+		return b.chat
+	}
+	return 0
+}
+func badgeText(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if n > 99 {
+		return "99+"
+	}
+	return strconv.Itoa(n)
+}
+func (r item) badged() bool {
+	return r.kind == "nav" || r.kind == "button" && (r.id == "inbox" && r.detail == "" || r.id == "support")
+}
+
 type desktopNotices struct {
+	tabs           noticeTabs
 	retry          time.Time
 	lastID         string
 	shown          int64
 	stamp          string
+	storeBanner    desktopAnnouncement
 	banner         desktopAnnouncement
 	unified        bool
 	ids            []int64
 	unread         int
 	latest, before int64
+	messagesOnly   bool
 	next           time.Time
 	prefs          noticeProfile
 }
@@ -46,11 +98,13 @@ func (a *app) noticeTick(p page) (page, error) {
 	}
 	a.alerts.next = time.Now().Add(15 * time.Second)
 	var r struct {
+		UnreadByTab         noticeTabs
 		Unread              int
 		Rewards             bool
 		Latest              int64
 		Alerts              []int64
 		AnnouncementVersion string
+		StoreAnnouncement   desktopAnnouncement
 		Announcement        desktopAnnouncement
 	}
 	if err := a.call("noticeSync", map[string]any{"platform": a.target.Platform, "local": true}, &r); err != nil {
@@ -62,12 +116,20 @@ func (a *app) noticeTick(p page) (page, error) {
 		}
 		return p, nil
 	}
-	changed := a.alerts.stamp != r.AnnouncementVersion || a.alerts.unified != r.Rewards || a.alerts.unread != r.Unread || a.alerts.latest != r.Latest
-	if r.Announcement.ID != a.alerts.banner.ID || r.Announcement.Revision != a.alerts.banner.Revision {
+	switch r.Announcement.Level {
+	case "urgent", "important", "maintenance":
+	default:
+		r.Announcement = desktopAnnouncement{}
+	}
+	changed := a.alerts.tabs != r.UnreadByTab || a.alerts.stamp != r.AnnouncementVersion || a.alerts.unified != r.Rewards || a.alerts.unread != r.Unread || a.alerts.latest != r.Latest
+	if r.Announcement != a.alerts.banner || r.StoreAnnouncement != a.alerts.storeBanner {
+		changed = true
 		a.alerts.retry = time.Time{}
 	}
 	a.alerts.stamp = r.AnnouncementVersion
+	a.alerts.storeBanner = r.StoreAnnouncement
 	a.alerts.banner = r.Announcement
+	a.alerts.tabs = r.UnreadByTab
 	a.alerts.unified = r.Rewards
 	a.alerts.unread, a.alerts.latest = r.Unread, r.Latest
 	if changed && p.keep {
@@ -77,6 +139,10 @@ func (a *app) noticeTick(p page) (page, error) {
 			if err != nil {
 				return p, err
 			}
+			fresh.notice = p.notice
+			p = fresh
+		case "store":
+			fresh := a.store()
 			fresh.notice = p.notice
 			p = fresh
 		case "profile":
@@ -91,7 +157,7 @@ func (a *app) noticeTick(p page) (page, error) {
 			return a.announcements("")
 		case "inbox":
 			if a.alerts.before == 0 {
-				return a.inbox(0)
+				return a.inbox(0, a.alerts.messagesOnly)
 			}
 		}
 	}
@@ -107,23 +173,16 @@ func (a *app) noticeTick(p page) (page, error) {
 	return p, nil
 }
 func (a *app) noticesButton(p *page) {
-	n := a.alerts.unread
-	if !a.alerts.unified {
-		n += a.overview.Marketing.Unread
-	}
-	label := tr(fcInbox)
-	if n > 0 {
-		label += " · " + strconv.Itoa(n)
-	}
-	p.shortcut = item{kind: "button", text: label, id: "inbox"}
+	p.shortcut = item{kind: "button", text: tr(fcInbox), id: "inbox"}
 }
-func (a *app) deskMessages(before, id int64, read bool) ([]deskMessage, error) {
+func (a *app) deskMessages(before, id int64, read, messagesOnly bool) ([]deskMessage, error) {
 	var feed struct {
-		Items   []deskMessage
-		Unread  int
-		Rewards bool
+		UnreadByTab noticeTabs
+		Items       []deskMessage
+		Unread      int
+		Rewards     bool
 	}
-	if err := a.call("noticePage", map[string]any{"before": before, "message": id}, &feed); err != nil {
+	if err := a.call("noticePage", map[string]any{"before": before, "message": id, "messagesOnly": messagesOnly}, &feed); err != nil {
 		return nil, err
 	}
 	ids := []int64{}
@@ -143,22 +202,43 @@ func (a *app) deskMessages(before, id int64, read bool) ([]deskMessage, error) {
 		}
 		if read {
 			feed.Unread = max(0, feed.Unread-len(ids))
+			for _, m := range feed.Items {
+				if m.Read != 0 || !slices.Contains(ids, m.ID) {
+					continue
+				}
+				b := &feed.UnreadByTab
+				switch m.Destination {
+				case "store", "coupons":
+					b.Store = max(0, b.Store-1)
+				case "invite":
+					b.Invite = max(0, b.Invite-1)
+				case "orders", "devices", "gifts", "wallet", "releases":
+					b.Profile = max(0, b.Profile-1)
+				}
+			}
 		}
 	}
+	a.alerts.tabs = feed.UnreadByTab
 	a.alerts.unified = feed.Rewards
 	a.alerts.unread = feed.Unread
 	return feed.Items, nil
 }
-func (a *app) inbox(before int64) (page, error) {
+func (p *page) inboxTabs(current string) {
+	p.add(yn(current == "inbox", "primary", "button"), tr("全部"), "inbox", "tab-first")
+	p.add(yn(current == "noticeMessages", "primary", "button"), tr("消息"), "noticeMessages", "tab-middle")
+	p.add(yn(current == "noticeAnnouncements", "primary", "button"), tr("公告"), "noticeAnnouncements", "tab-last")
+}
+func (a *app) inbox(before int64, messagesOnly bool) (page, error) {
 	if err := a.ensureAnnouncementVersion(); err != nil {
 		return page{}, err
 	}
-	items, err := a.deskMessages(before, 0, false)
+	items, err := a.deskMessages(before, 0, false, messagesOnly)
 	if err != nil {
 		return page{}, err
 	}
 	a.page = "inbox"
 	a.alerts.before = before
+	a.alerts.messagesOnly = messagesOnly
 	a.alerts.ids = nil
 	for _, m := range items {
 		if m.Read == 0 {
@@ -166,14 +246,13 @@ func (a *app) inbox(before int64) (page, error) {
 		}
 	}
 	p := a.frame(tr("消息中心"))
-	p.heading(tr("未读") + " · " + strconv.Itoa(a.alerts.unread))
-	p.button(tr("全部公告"), "noticeAnnouncements")
-	p.button(tr("通知偏好"), "noticeSettings")
+	tab := yn(messagesOnly, "noticeMessages", "inbox")
+	p.inboxTabs(tab)
 	if v := a.overview.Marketing; !a.alerts.unified && len(v.Items) > 0 {
 		p.button(tr("旧版权益消息")+" · "+strconv.Itoa(v.Unread), "news")
 	}
 	if before > 0 {
-		p.button(tr("查看最新消息"), "inbox")
+		p.button(tr("查看最新消息"), tab)
 	}
 	if slices.ContainsFunc(items, func(m deskMessage) bool { return m.Read == 0 }) {
 		p.primary(tr("本页标为已读"), "noticeMark")
@@ -182,7 +261,7 @@ func (a *app) inbox(before int64) (page, error) {
 		p.note(tr("暂无记录"))
 	}
 	for _, m := range items {
-		p.button(yn(m.Read == 0, "● ", "")+m.Title+" · "+date(m.Created), "notice:"+strconv.FormatInt(m.ID, 10))
+		p.button(yn(m.Read == 0, "● ", "")+yn(m.Destination == "announcement", tr("公告")+" · ", "")+m.Title+" · "+date(m.Created), "notice:"+strconv.FormatInt(m.ID, 10))
 	}
 	if len(items) == 50 {
 		p.button(tr("下一页"), "noticeNext:"+strconv.FormatInt(items[len(items)-1].ID, 10))
@@ -208,12 +287,12 @@ func (a *app) supportNotice(m deskMessage) bool {
 }
 
 func (a *app) viewNotice(id int64, alert bool) (page, error) {
-	items, err := a.deskMessages(0, id, !alert)
+	items, err := a.deskMessages(0, id, !alert, false)
 	if err != nil {
 		return page{}, err
 	}
 	if len(items) != 1 || items[0].ID != id {
-		return a.inbox(0)
+		return a.inbox(0, false)
 	}
 	m := items[0]
 	if a.supportNotice(m) {
@@ -222,7 +301,7 @@ func (a *app) viewNotice(id int64, alert bool) (page, error) {
 		return a.open("support")
 	}
 	if alert {
-		return a.inbox(0)
+		return a.inbox(0, false)
 	}
 	if m.Kind == "client.update" {
 		return a.handle(event{action: "check"})
@@ -250,11 +329,12 @@ type noticeOption struct {
 
 var noticeOptions = []noticeOption{
 	{"客户端推送", []string{"push"}, true}, {"邮件通知", []string{"mail"}, true}, {"Telegram 私聊", []string{"telegram"}, true},
-	{"安全与设备", []string{"account.security", "account.device", "account.revoked", "account.welcome", "account.rights"}, false},
+	{"账号与安全", []string{"account.security", "account.device", "account.revoked", "account.welcome", "account.rights"}, false},
 	{"套餐与流量", []string{"plan.expiring", "plan.expired", "plan.changed", "traffic.low", "traffic.empty", "traffic.reset"}, false},
 	{"订单与支付", []string{"order.paid", "order.refund"}, false}, {"在线客服", []string{"support.reply"}, false},
-	{"公告提醒", []string{"announcement.normal", "announcement.important", "announcement.urgent"}, false},
-	{"权益与活动", []string{"marketing.coupon", "marketing.gift", "marketing.referral", "marketing.promotion", "marketing.expiry", "marketing.update"}, false},
+	{"系统与公告", []string{"announcement.normal", "announcement.important", "announcement.maintenance", "announcement.urgent", "account.broadcast", "client.update"}, false},
+	{"营销推广", []string{"marketing.promotion"}, false},
+	{"奖励与权益", []string{"marketing.coupon", "marketing.gift", "marketing.referral", "marketing.expiry", "marketing.update"}, false},
 }
 
 func (o noticeOption) on(p *noticeProfile) bool {
@@ -306,7 +386,11 @@ func (a *app) noticeSettings() (page, error) {
 		if i == 3 {
 			p.heading(tr("消息类型"))
 		}
-		p.button(tr(o.label)+" · "+yn(o.on(&v), tr("已开启"), tr("已关闭")), "noticeToggle:"+strconv.Itoa(i))
+		status := yn(o.on(&v), tr("已开启"), tr("已关闭"))
+		if !o.channel && o.on(&v) && slices.ContainsFunc(o.values, func(k string) bool { return slices.Contains(v.Prefs.Muted, k) }) {
+			status = tr("部分开启")
+		}
+		p.button(tr(o.label)+" · "+status, "noticeToggle:"+strconv.Itoa(i))
 	}
 	z := v.Prefs
 	p.button(tr("接收营销公告提醒")+" · "+yn(z.Marketing, tr("已开启"), tr("已关闭")), "noticeCampaign")
@@ -317,7 +401,7 @@ func (a *app) noticeSettings() (page, error) {
 	} else if bot.Enabled {
 		p.button(tr("绑定 Telegram"), "noticeLink")
 	}
-	p.button(tr("返回消息中心"), "inbox")
+	p.button(tr("返回"), "tools")
 	return p, nil
 }
 func (a *app) noticeAction(op, arg string, f map[string]string) (page, error) {
@@ -328,10 +412,27 @@ func (a *app) noticeAction(op, arg string, f map[string]string) (page, error) {
 	v := a.alerts.prefs
 	z := &v.Prefs
 	switch op {
-	case "inbox":
-		return a.inbox(0)
+	case "inbox", "noticeMessages":
+		return a.inbox(0, op == "noticeMessages")
 	case "noticeAnnouncements":
 		return a.announcements("")
+	case "noticeDismiss":
+		b := &a.alerts.banner
+		if a.page == "store" {
+			b = &a.alerts.storeBanner
+		}
+		if arg == "" || b.ID != arg || (a.page != "home" && a.page != "store") {
+			return page{}, bad
+		}
+		if err := a.call("noticeArticleRead", map[string]any{"id": b.ID, "round": b.Round, "revision": b.Revision, "dismiss": true}, nil); err != nil {
+			return page{}, err
+		}
+		*b = desktopAnnouncement{}
+		a.alerts.next = time.Time{}
+		if a.page == "store" {
+			return a.store(), nil
+		}
+		return a.home()
 	case "noticeArticle":
 		if arg == "" {
 			return page{}, bad
@@ -340,14 +441,14 @@ func (a *app) noticeAction(op, arg string, f map[string]string) (page, error) {
 	case "noticeSettings":
 		return a.noticeSettings()
 	case "noticeBack":
-		return a.inbox(a.alerts.before)
+		return a.inbox(a.alerts.before, a.alerts.messagesOnly)
 	case "notice", "noticeNext", "noticeAlert":
 		id, err := strconv.ParseInt(arg, 10, 64)
 		if err != nil || id <= 0 {
 			return page{}, bad
 		}
 		if op == "noticeNext" {
-			return a.inbox(id)
+			return a.inbox(id, a.alerts.messagesOnly)
 		}
 		return a.viewNotice(id, op == "noticeAlert")
 	case "noticeMark":
@@ -359,7 +460,7 @@ func (a *app) noticeAction(op, arg string, f map[string]string) (page, error) {
 				return page{}, err
 			}
 		}
-		return a.inbox(a.alerts.before)
+		return a.inbox(a.alerts.before, a.alerts.messagesOnly)
 	}
 	if a.page != "noticeSettings" && !(op == "noticeSave" && a.page == "noticeQuiet") && !(op == "noticeUnlink" && a.page == "noticeDisconnect") {
 		return page{}, bad

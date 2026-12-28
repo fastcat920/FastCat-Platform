@@ -16,7 +16,6 @@ import { now, at, bytes, Card, cycle, Empty, label, Line, money, useApp, useLoad
 export type Selection = {
   months?: number
   product?: CatalogItem
-  reset?: boolean
   coupon?: string
   deposit?: number
 }
@@ -190,9 +189,9 @@ export function Checkout({
 }) {
   const { api } = useApp()
   const { busy, run } = useTask()
-  const { product: p, reset, deposit } = selection
+  const { product: p, deposit } = selection
   const [coupon, choose] = useState(selection.coupon ?? '')
-  const [period, change] = useState(reset ? 0 : (selection.months ?? p?.offer?.periods[0]?.months ?? 0))
+  const [period, change] = useState(selection.months ?? p?.offer?.periods[0]?.months ?? 0)
   const [quotes, update] = useState<{ cart: Cart; q: Quote; key: string }[]>()
   const [error, setError] = useState('')
   const [reload, again] = useState(0)
@@ -202,18 +201,17 @@ export function Checkout({
     let valid = true
     setError('')
     update(undefined)
-    const periods =
-      p && !reset
-        ? (p.offer?.periods.length ? p.offer.periods : p.prices)
-            .map((x) => x.months)
-            .filter((n) => n > 0)
-            .sort((a, b) => a - b)
-        : [0]
+    const periods = p
+      ? (p.offer?.periods.length ? p.offer.periods : p.prices)
+          .map((x) => x.months)
+          .filter((n) => n > 0)
+          .sort((a, b) => a - b)
+      : [0]
     Promise.all(
       periods.map(async (months) => {
         const cart: Cart = deposit
           ? { action: 'deposit', amount: deposit, months: 0, plan: '' }
-          : { action: reset ? 'reset' : 'purchase', plan: p!.plan, months, coupon }
+          : { action: 'purchase', plan: p!.plan, months, coupon }
         try {
           return { q: await api.request<Quote>('/v1/store/quote', cart), cart, key: key() }
         } catch (e) {
@@ -234,14 +232,14 @@ export function Checkout({
     return () => {
       valid = false
     }
-  }, [p, coupon, reset, deposit, api, reload])
+  }, [p, coupon, deposit, api, reload])
   const current = quotes?.find((x) => x.cart.months === period)
   const q = current?.q
   const available = coupons.filter(
     (x) =>
       x.state === 'available' &&
       !x.blocked &&
-      (!x.options || x.options.some((o) => o.plan === p?.plan && (o.months === 0) === !!reset)),
+      (!x.options || x.options.some((o) => o.plan === p?.plan && o.months > 0)),
   )
   function submit() {
     if (!current) return
@@ -275,36 +273,32 @@ export function Checkout({
           <span className="muted">{bytes(p.quota)} / 月</span>
         </header>
       )}
-      {reset ? (
-        <p>仅重置当前流量，套餐到期日不变。</p>
-      ) : (
-        p && (
-          <>
-            <span className="muted">选择周期</span>
-            <div className="periods">
-              {quotes?.map(({ q: x }) => (
-                <button
-                  aria-pressed={period === x.months}
-                  key={x.months}
-                  disabled={busy}
-                  onClick={() => change(x.months)}
-                >
-                  <header>
-                    {cycle(x.months)}
-                    {x.discount_bp > 0 && <small className="success">−{x.discount_bp / 100}%</small>}
-                  </header>
-                  <b>{money(x.final + (x.credit || 0))}</b>
-                  {x.campaign && <small className="success">{x.campaign}</small>}
-                  {x.months === quotes?.[0]?.q.months && x.final + (x.credit || 0) < x.original ? (
-                    <del>{money(x.original)}</del>
-                  ) : (
-                    <small>{money(x.monthly)} / 月</small>
-                  )}
-                </button>
-              ))}
-            </div>
-          </>
-        )
+      {p && (
+        <>
+          <span className="muted">选择周期</span>
+          <div className="periods">
+            {quotes?.map(({ q: x }) => (
+              <button
+                aria-pressed={period === x.months}
+                key={x.months}
+                disabled={busy}
+                onClick={() => change(x.months)}
+              >
+                <header>
+                  {cycle(x.months)}
+                  {x.discount_bp > 0 && <small className="success">−{x.discount_bp / 100}%</small>}
+                </header>
+                <b>{money(x.final + (x.credit || 0))}</b>
+                {x.campaign && <small className="success">{x.campaign}</small>}
+                {x.months === quotes?.[0]?.q.months && x.final + (x.credit || 0) < x.original ? (
+                  <del>{money(x.original)}</del>
+                ) : (
+                  <small>{money(x.monthly)} / 月</small>
+                )}
+              </button>
+            ))}
+          </div>
+        </>
       )}
       {!deposit && available.length > 0 && (
         <label>

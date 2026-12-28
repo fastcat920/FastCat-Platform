@@ -190,7 +190,7 @@ try {
     await Promise.all([staffTab.reload(), memberTab.reload()])
     await staffTab.getByRole('button', { name: '新建优惠券', exact: true }).waitFor()
     await ready(memberTab, '优惠券')
-    await memberTab.locator('.claimCode').getByRole('button', { name: '领取', exact: true }).waitFor()
+    assert.equal(await memberTab.getByRole('button', { name: '领取', exact: true }).count(), 0)
     for (const title of ['邀请返佣', '礼品卡', '优惠活动', '优惠券']) {
       await click(staffTab, title)
       await staffTab.locator('.sectionBar [aria-current=page]').filter({ hasText: title }).waitFor()

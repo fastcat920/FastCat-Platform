@@ -15,15 +15,14 @@ func TestMarketingCheckoutToReconciliation(t *testing.T) {
 	now := time.Now().Unix()
 	owner := x.sponsor(api.ReferralOptions{DelayDays: 1, Inviter: api.Bonus{Days: 2}, Invitee: api.Bonus{Days: 4}})
 	x.adminPost("benefits", api.Benefits{Email: mail, MemberBP: 1000})
-	c := template("code")
+	c := template("manual")
 	c.Offer.Stackable = true
 	c.Offer.Discount = api.Discount{Type: "amount", Value: 100}
-	x.saveTemplate(c)
+	must(t, x.issueCoupon(x.saveTemplate(c), "one"))
 	promo := x.savePromotion(promotion())
 	_, cards := x.giftCards("wallet", 1, api.GiftOffer{Kind: "balance", Amount: 330})
 	_, redeem := x.giftPreview(x.user, cards[0])
 	for range 2 {
-		must(t, x.user.Do(ctx, "POST", "/v1/coupons/claim", api.CouponClaim{Code: c.Code, Key: "one"}, nil))
 		must(t, x.user.Do(ctx, "POST", giftRedeemURL, redeem, nil))
 	}
 	oneCoupon := func(state string) {

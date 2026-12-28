@@ -28,14 +28,20 @@ class MainActivity : Activity() {
                 connectionBase = android.os.SystemClock.elapsedRealtime()
             field = value
         }
+    private var reopenPage: ProfilePage? = null
+    var profilePage = ProfilePage.TOOLS
+    var toolBack: (() -> Unit)? = null
+    var toolResume: (() -> Unit)? = null
     var tab = 0
     var switching = false
     var selected = ""
     var group = ""
     var unifiedRewards = false
+    var storeAnnouncement: JSONObject? = null
     var announcement: JSONObject? = null
     var announcementVersion = ""
     var alertClaim = ""
+    internal var tabCounts = TabCounts()
     var alertUnread = 0
     val inboxUnread get() = alertUnread + if (unifiedRewards) 0 else snapshot.part("marketing").optInt("unread")
     internal var activeChat: (() -> Boolean)? = null
@@ -77,7 +83,20 @@ class MainActivity : Activity() {
     var rebuildLines: (() -> Unit)? = null
     private var initialized = false
 
+    private var allowAuto = false
+
+    override fun attachBaseContext(base: android.content.Context) {
+        val mode = base.getSharedPreferences("interface", 0).getInt("theme", 0)
+        val config = android.content.res.Configuration(base.resources.configuration)
+        if (mode in 1..2) config.uiMode = (config.uiMode and 0x30.inv()) or (mode shl 4)
+        super.attachBaseContext(if (mode in 1..2) base.createConfigurationContext(config) else base)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        val page = savedInstanceState?.getString("profilePage")
+        reopenPage = ProfilePage.entries.firstOrNull { it.name == page }
+        if (reopenPage != null) tab = 3
+        allowAuto = savedInstanceState == null && intent.action == Intent.ACTION_MAIN
         super.onCreate(savedInstanceState)
         InterfaceLanguage.load(this)
         if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
@@ -122,6 +141,7 @@ class MainActivity : Activity() {
     }
 
     private fun back() {
+        toolBack?.let { if (!busy) it(); return }
         if (tab != 0 && logged) {
             tab = 0
             render()
@@ -162,7 +182,24 @@ class MainActivity : Activity() {
                 exercise(intent.getStringExtra("fcp_test") == "resume")
             } else {
                 render()
-                if (logged && !mandatory) refresh()
+                if (logged && !mandatory) refresh {
+                    val page = reopenPage
+                    reopenPage = null
+                    if (tab == 3) {
+                        when (page) {
+                            ProfilePage.DOCUMENTS -> documents()
+                            ProfilePage.PREFERENCES -> preferences()
+                            ProfilePage.TOOLS -> tools()
+                            null -> Unit
+                        }
+                    }
+                    if (allowAuto && foreground && !connected && !Core.lab && modal == null) {
+                        allowAuto = false
+                        call("tools") { prefs ->
+                            if (prefs.optBoolean("auto") && !connected && foreground && !mandatory && !Tunnel.running) toggle()
+                        }
+                    }
+                }
                 checkUpdates(false)
             }
         }
@@ -202,9 +239,11 @@ class MainActivity : Activity() {
     fun closeAccount() {
         alertSession++
         activeChat = null
+        storeAnnouncement = null
         announcement = null
         announcementVersion = ""
         alertClaim = ""
+        tabCounts = TabCounts()
         alertUnread = 0
         unifiedRewards = false
         MobileAlerts.clear(applicationContext)
@@ -551,6 +590,7 @@ class MainActivity : Activity() {
                             val lost = connected && next?.optBoolean("connected") != true
                             val redraw = connected != next?.optBoolean("connected") ||
                                 state.optString("name") != next?.optString("name") ||
+                                state.optString("route_mode") != next?.optString("route_mode") ||
                                 state.optBoolean("recovering") != next?.optBoolean("recovering") ||
                                 count != null && unread != count
                             unread = count ?: unread
@@ -567,6 +607,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         foreground = true
+        toolResume?.invoke()
         UpdateResult.active = java.lang.ref.WeakReference(this)
         showPrefetchedUpdate()
         if (initialized) {
@@ -579,6 +620,11 @@ class MainActivity : Activity() {
         syncAlerts()
         Core.main.removeCallbacks(poll)
         Core.main.postDelayed(poll, 5000)
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        if (toolBack != null) out.putString("profilePage", profilePage.name)
+        super.onSaveInstanceState(out)
     }
 
     override fun onPause() {
@@ -597,7 +643,9 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    fun toggle() {
+    fun toggle() = connectApps(null, null)
+
+    fun connectApps(proposal: AppScope?, applied: ((Boolean) -> Unit)?) {
         if (busy || vpnPending != null || Core.pending != null) return
         if (connected) {
             call("disconnect") {
@@ -613,11 +661,14 @@ class MainActivity : Activity() {
         val start: () -> Unit = {
             sequence++
             Core.tunnelFailure = null
-            val args = obj("mode" to "vpn", "line" to selected, "group" to group)
+            val apps = proposal ?: appScope()
+            val args = obj("mode" to "vpn", "line" to selected, "group" to group,
+                "onlySelected" to apps.only, "exclude" to org.json.JSONArray(apps.ids))
             busy = true
             busyBar.visibility = View.VISIBLE
             Core.pending = { message ->
                 Core.main.post {
+                    applied?.invoke(runCatching { !JSONObject(message).has("error") }.getOrDefault(false))
                     if (!isDestroyed && !isFinishing) {
                         busy = false
                         busyBar.visibility = View.GONE
@@ -641,6 +692,7 @@ class MainActivity : Activity() {
         }
         val approval = VpnService.prepare(this)
         if (approval == null) start()
+        else if (proposal != null) notice(tr("重连失败，保留原排除设置"))
         else {
             vpnPending = start
             startActivityForResult(approval, 812)

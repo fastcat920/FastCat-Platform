@@ -18,7 +18,8 @@ var announcementFeedSchema string
 func init() {
 	for k, text := range map[string][2]string{
 		"normal": {"普通公告", "Announcement"}, "important": {"重要公告", "Important announcement"},
-		"urgent": {"紧急公告", "Urgent announcement"}, "marketing": {"营销公告", "Offer announcement"},
+		"maintenance": {"节点维护", "Node maintenance"},
+		"urgent":      {"紧急公告", "Urgent announcement"}, "marketing": {"营销公告", "Offer announcement"},
 	} {
 		noticeCatalog["announcement."+k] = noticeSpec{text[0], "user", "announcement", noticeText{"{headline}", "请打开公告查看详情。"}, noticeText{"{headline}", "Open the announcement for details."}, []string{"headline"}}
 	}
@@ -42,8 +43,8 @@ func (s *Server) announcementFeed(q *request) (any, error) {
 	err := s.DB.QueryRow(q, `SELECT coalesce(jsonb_agg(jsonb_build_object(
  'id',a.id,'number',a.number,'title',a.title,'body',CASE WHEN $4<>'' THEN a.body ELSE '' END,
  'round',a.round,'locale',a.locale,'revision',a.revision,'level',a.policy->>'level','pinned',a.pinned,
- 'starts',CASE WHEN a.starts=0 THEN a.updated ELSE a.starts END,'ends',a.ends,'read',coalesce(r.read_at,0),'opened',coalesce(r.opened,0))
- ORDER BY (a.policy->>'level'='urgent') DESC,a.pinned DESC,a.starts DESC,a.number DESC),'[]'::jsonb)
+ 'starts',CASE WHEN a.starts=0 THEN a.updated ELSE a.starts END,'ends',a.ends,'read',coalesce(r.read_at,0),'opened',coalesce(r.opened,0),'dismissed',coalesce(r.dismissed,false))
+ ORDER BY (a.policy->>'level'='urgent') DESC,a.pinned DESC,CASE WHEN a.starts=0 THEN a.updated ELSE a.starts END DESC,a.number DESC),'[]'::jsonb)
  FROM announcement_list a LEFT JOIN announcement_receipts r ON r.account_id=$2 AND r.article=a.id AND r.round=a.round
  WHERE `+announcementOpen+` AND ($4='' OR a.id=$4) AND CASE WHEN $2='' THEN (a.policy->>'site')::boolean
  ELSE ann_can_read(a.policy,$2,$3,$1) END`, time.Now().Unix(), q.account, q.device, id).Scan(&result)
@@ -53,9 +54,9 @@ func (s *Server) announcementReceipt(q *request) (any, error) {
 	var r struct {
 		ID              string
 		Round, Revision int64
-		Read            bool
+		Read, Dismiss   bool
 	}
-	if q.decode(&r) != nil || !shortName.MatchString(r.ID) || r.Round < 0 || r.Revision <= 0 {
+	if q.decode(&r) != nil || r.Read && r.Dismiss || !shortName.MatchString(r.ID) || r.Round < 0 || r.Revision <= 0 {
 		return nil, bad
 	}
 	now := time.Now().Unix()
@@ -68,6 +69,13 @@ func (s *Server) announcementReceipt(q *request) (any, error) {
 			return conflict
 		}
 		if err := lockAnn(q, tx, r.ID, q.account); err != nil {
+			return err
+		}
+		// Dismissing hides this round across devices without acknowledging the body.
+		if r.Dismiss {
+			_, err := tx.Exec(q, `INSERT INTO announcement_receipts(article,round,account_id,received,dismissed)
+ VALUES($1,$2,$3,$4,true)
+ ON CONFLICT(article,round,account_id) DO UPDATE SET dismissed=true WHERE NOT announcement_receipts.dismissed`, r.ID, r.Round, q.account, now)
 			return err
 		}
 		var read int64

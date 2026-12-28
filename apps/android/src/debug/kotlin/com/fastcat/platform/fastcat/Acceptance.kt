@@ -100,7 +100,6 @@ fun MainActivity.exercise(resume: Boolean) {
                 stage = "marketing"
                 if (!resume) {
                     check(marketing.optInt("unread") > 0)
-                    Core.call("claimCoupon", obj("code" to "LABWINTER", "key" to key()))
                     val delta = Core.call("marketingSync", obj("version" to marketing.optString("version"), "force" to true))
                     check(delta.optBoolean("changed"))
                     val inbox = Core.call("overview").part("marketing")

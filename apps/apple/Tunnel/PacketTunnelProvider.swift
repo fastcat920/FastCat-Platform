@@ -10,9 +10,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
   override func startTunnel(
     options: [String: NSObject]?, completionHandler: @escaping @Sendable (Error?) -> Void
   ) {
-    Task {
+    #if FCP_SYSTEM_TUNNEL
+      let ticket = options?["ticket"] as? String ?? ""
+    #endif
+    Task { [self] in
       do {
-        try await start()
+        #if FCP_SYSTEM_TUNNEL
+          try SystemSession.shared.begin(ticket) { [weak self] in
+            self?.cancelTunnelWithError(Failure("storage"))
+          }
+          do { try await start() } catch { SystemSession.shared.end(); throw error }
+        #else
+          try await start()
+        #endif
         completionHandler(nil)
       } catch { completionHandler(error) }
     }
@@ -54,13 +64,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     current.withLock { s in
       s.link = link
       s.timer = Task.detached { [weak self] in
+        var interval: UInt64 = 20_000_000_000
         while !Task.isCancelled {
           do {
-            try await Task.sleep(nanoseconds: 20_000_000_000)
-            let status = try link.run("health")
-            if !status["connected"].flag { throw Failure("no_line") }
+            try await Task.sleep(nanoseconds: interval)
+            let status: Value
+            do {
+              status = try link.run("health")
+            } catch let failure as Failure where ["timeout", "unavailable"].contains(failure.code) {
+              // The core owns recovery. Confirm transient host errors once,
+              // without retrying revoked access or invalid configuration.
+              try await Task.sleep(nanoseconds: 1_000_000_000)
+              try Task.checkCancellation()
+              status = try link.run("health")
+            }
+            interval = status["recovering"].flag ? 10_000_000_000 : 30_000_000_000
+            if !status["connected"].flag { throw Failure("tunnel_interrupted") }
           } catch {
-            if !Task.isCancelled { self?.cancelTunnelWithError(Failure("no_line")) }
+            if !Task.isCancelled { self?.cancelTunnelWithError(error) }
             return
           }
         }
@@ -85,10 +106,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         for data in batch {
           families.append(data.first.map { $0 >> 4 == 6 } == true ? ipv6 : ipv4)
         }
-        if !self.packetFlow.writePackets(batch, withProtocols: families) {
+        // Drain bridged NSData/NSArray objects on this long-lived queue.
+        let written = autoreleasepool {
+          self.packetFlow.writePackets(batch, withProtocols: families)
+        }
+        if !written {
           self.cancelTunnelWithError(Failure("unavailable"))
           return
         }
+        // Reuse one full MTU allocation when the batch ended at capacity.
+        // Data retains copy-on-write isolation if NetworkExtension kept it.
+        if spare.isEmpty, batch.last?.count == 1400 { spare = batch.removeLast() }
         batch.removeAll(keepingCapacity: true)
         families.removeAll(keepingCapacity: true)
       }
@@ -97,10 +125,31 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
   override func handleAppMessage(
     _ messageData: Data, completionHandler: (@Sendable (Data?) -> Void)? = nil
   ) {
+    if let request = String(data: messageData, encoding: .utf8),
+      ["toolLog", "toolLogClear", "toolLogPause", "toolLogResume"].contains(request),
+      let link = current.withLock({ $0.link }) {
+      Task.detached {
+        guard let result = try? link.run(request) else { completionHandler?(nil); return }
+        completionHandler?(try? JSONEncoder().encode(result))
+      }
+      return
+    }
+    if messageData == Data("sync-tools".utf8), let link = current.withLock({ $0.link }) {
+      Task.detached {
+        guard let raw = try? Vault.read("session-v1"),
+          let saved = try? JSONDecoder().decode(Value.self, from: raw),
+          let result = try? link.run("syncTools", [
+            "device": saved["session"]["device"], "tools": saved["tools"]
+          ])
+        else { completionHandler?(nil); return }
+        completionHandler?(try? JSONEncoder().encode(result))
+      }
+      return
+    }
     if messageData == Data("route-status".utf8), let link = current.withLock({ $0.link }) {
       Task.detached {
         guard let state = try? link.run("status") else { completionHandler?(nil); return }
-        let result: Fields = ["line": state["line"], "name": state["name"], "recovering": state["recovering"]]
+        let result: Fields = ["rulesHint": state["rulesHint"], "route_mode": state["route_mode"], "line": state["line"], "name": state["name"], "recovering": state["recovering"]]
         completionHandler?(try? JSONEncoder().encode(result))
       }
       return
@@ -127,5 +176,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     }
     session.timer?.cancel()
     session.link?.stop()
+    #if FCP_SYSTEM_TUNNEL
+      SystemSession.shared.end()
+    #endif
   }
 }

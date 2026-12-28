@@ -39,60 +39,65 @@ func (d device) SignMessage(msg []byte) []byte {
 }
 
 type secrets struct {
-	Device  []byte
-	Session string
+	Device      []byte
+	Preferences string
+	Session     string
 }
 type vault interface {
 	Load() (secrets, error)
 	Save(secrets) error
 }
 type app struct {
-	toolsOpen          bool
-	connectedAt        time.Time
-	installEpoch       atomic.Uint64
-	accepted           *acceptedInstall
-	restoreAt          time.Time
-	handoff            *desktopupdate.Handoff
-	receipt            *desktopupdate.Receipt
-	idle               bool
-	idleTried          int64
-	core               *terminal.Engine
-	vault              vault
-	saved              secrets
-	cache              string
-	dir                string
-	settings           []byte
-	target             remote.Target
-	lab                bool
-	warned             int64
-	warnedAt           time.Time
-	tracking           bool
-	updatePrefs        updatePreferences
-	backgroundBuild    int64
-	backgroundReady    int64
-	progressPercent    int64
-	nextUpdateHealth   time.Time
-	status             state
-	overview           overview
-	latency            latencyReport
-	expanded           map[string]bool
-	page               string
-	locale             string
-	checkout           *basket
-	confirm            *confirmation
-	couponClaim        api.CouponClaim
-	selected, group    string
-	chatSnapshot       api.Thread
-	humanKey           string
-	before, visibleSeq int64
-	code, challenge    string
-	storedRevision     int64
-	system             bool
-	adapter            bool
-	qrExpiry           int64
-	unread             int64
-	alerts             desktopNotices
-	refreshAt          time.Time
+	theme                       string
+	mediaMenu                   mediaMenu
+	tools                       toolPrefs
+	connectedAt                 time.Time
+	installEpoch                atomic.Uint64
+	accepted                    *acceptedInstall
+	restoreAt                   time.Time
+	handoff                     *desktopupdate.Handoff
+	receipt                     *desktopupdate.Receipt
+	idle                        bool
+	idleTried                   int64
+	core                        *terminal.Engine
+	vault                       vault
+	saved                       secrets
+	cache                       string
+	dir                         string
+	settings                    []byte
+	target                      remote.Target
+	lab                         bool
+	warned                      int64
+	warnedAt                    time.Time
+	tracking                    bool
+	updatePrefs                 updatePreferences
+	backgroundBuild             int64
+	backgroundReady             int64
+	progressPercent             int64
+	nextUpdateHealth            time.Time
+	status                      state
+	overview                    overview
+	latency                     latencyReport
+	expanded                    map[string]bool
+	page                        string
+	locale                      string
+	checkout                    *basket
+	confirm                     *confirmation
+	selected, group             string
+	chatSnapshot                api.Thread
+	viewingHistory              bool
+	humanKey                    string
+	chatRetryHash, chatRetryKey string
+	before, visibleSeq          int64
+	code, challenge             string
+	storedRevision              int64
+	system                      bool
+	adapter                     bool
+	fullTunnel                  bool
+	qrExpiry                    int64
+	unread                      int64
+	alerts                      desktopNotices
+	refreshAt                   time.Time
 }
 
 func atomicFile(path string, data []byte) error {
@@ -156,11 +161,16 @@ func (a *app) setup() error {
 	}
 	a.saved = data
 	a.loadUpdatePreferences()
+	if raw, e := os.ReadFile(filepath.Join(a.dir, "theme")); e == nil && (string(raw) == "light" || string(raw) == "dark") {
+		a.theme = string(raw)
+	}
 	a.storedRevision = 0
 	if b, e := os.ReadFile(filepath.Join(a.dir, "remote.json")); e == nil && len(b) <= remote.MaxSize {
 		a.cache = string(b)
 	}
+	config["preferences"] = data.Preferences
 	config["remote_cache"] = a.cache
+	config["rule_dir"] = filepath.Join(a.dir, "rules")
 	config["update_dir"] = filepath.Join(a.dir, "updates")
 	config["name"] = map[string]string{"linux": "Linux", "windows": "Windows"}[a.target.Platform]
 	config["target"] = a.target
@@ -201,8 +211,10 @@ func (a *app) call(op string, args, out any) error {
 		body, _ = json.Marshal(args)
 	}
 	reply := []byte(a.core.Invoke(op, string(body)))
-	if session := a.core.SavedSession(); session != a.saved.Session {
+	session, prefs := a.core.SavedSession(), a.core.SavedTools()
+	if session != a.saved.Session || prefs != a.saved.Preferences {
 		next := a.saved
+		next.Preferences = prefs
 		next.Session = session
 		if e := a.vault.Save(next); e != nil {
 			a.core.Close()
@@ -238,13 +250,19 @@ func (a *app) call(op string, args, out any) error {
 	if e := json.Unmarshal(reply, out); e != nil {
 		return errors.New("unavailable")
 	}
+	if p, ok := out.(*state); ok && (op == "status" || op == "login" || op == "claim") && !p.Connected && p.Logged && !a.lab {
+		a.restoreTransport(p.Transport)
+	}
 	return nil
 }
 func (a *app) reset() {
 	a.restoreAt = time.Time{}
 	a.page = "login"
 	a.status = state{Remote: a.status.Remote}
+	a.mediaMenu = mediaMenu{}
+	a.tools = toolPrefs{}
 	a.adapter = false
+	a.fullTunnel = false
 	a.system = false
 	a.overview = overview{}
 	a.latency = latencyReport{}
@@ -252,10 +270,10 @@ func (a *app) reset() {
 	a.selected = ""
 	a.group = ""
 	a.confirm = nil
-	a.couponClaim = api.CouponClaim{}
 	a.checkout = nil
 	a.chatSnapshot = api.Thread{}
 	a.humanKey = ""
+	a.chatRetryHash, a.chatRetryKey = "", ""
 	a.visibleSeq = 0
 	a.before = 0
 	a.unread = 0
@@ -309,4 +327,28 @@ func main() {
 		os.Exit(1)
 	}
 	guard.Clean()
+}
+
+func (a *app) transportMode() string {
+	if a.lab || !a.adapter {
+		return "proxy"
+	}
+	if a.fullTunnel {
+		return "tun"
+	}
+	return "adapter"
+}
+
+func (a *app) restoreTransport(value string) {
+	a.fullTunnel = value == "tun"
+	a.adapter = a.fullTunnel || value == "adapter"
+	a.system = value == "system"
+	a.status.Transport = value
+}
+func (a *app) saveTransport(value string) (page, error) {
+	if e := a.call("toolChange", map[string]string{"action": "transport", "transport": value}, nil); e != nil {
+		return page{}, e
+	}
+	a.restoreTransport(value)
+	return a.home()
 }

@@ -1,6 +1,9 @@
 package main
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 type desktopAnnouncement struct {
 	ID, Title, Body, Level                      string
@@ -13,14 +16,22 @@ func (b desktopAnnouncement) heading() string {
 		return tr("紧急公告")
 	case "important":
 		return tr("重要公告")
+	case "maintenance":
+		return tr("节点维护")
+	case "marketing":
+		return tr("优惠活动")
 	}
-	return tr("公告")
+	return tr("普通公告")
 }
 
 func (a *app) announcementBanner(p *page) {
 	b := a.alerts.banner
+	if a.page == "store" {
+		b = a.alerts.storeBanner
+	}
 	if b.ID != "" && (b.Ends == 0 || b.Ends > time.Now().Unix()) {
-		p.button("● "+b.heading()+" · "+b.Title, "noticeArticle:"+b.ID)
+		p.add("button", b.heading()+" · "+strings.Join(strings.Fields(b.Title), " "), "noticeArticle:"+b.ID, "banner-title")
+		p.add("button", tr("收起公告"), "noticeDismiss:"+b.ID, "banner-close")
 	}
 }
 
@@ -53,17 +64,20 @@ func (a *app) announcements(id string) (page, error) {
 		return page{}, err
 	}
 	a.page = op
-	title := tr("全部公告")
+	title := tr("消息中心")
 	if id != "" {
 		title = tr("公告")
 	}
 	p := a.frame(title)
+	if id == "" {
+		p.inboxTabs("noticeAnnouncements")
+	}
 	if len(list) == 0 {
 		p.note(yn(id == "", tr("暂无公告"), tr("公告已下架或不可见")))
 	}
 	for _, b := range list {
 		if id == "" {
-			p.button(yn(b.Read == 0, "● ", "")+b.Title+" · "+date(b.Starts), "noticeArticle:"+b.ID)
+			p.button(yn(b.Read == 0, "● ", "")+b.Title+" · "+b.heading()+" · "+date(b.Starts), "noticeArticle:"+b.ID)
 			continue
 		}
 		if b.ID != id {
@@ -82,6 +96,9 @@ func (a *app) announcements(id string) (page, error) {
 				if a.alerts.banner.ID == b.ID {
 					a.alerts.banner = desktopAnnouncement{}
 				}
+				if a.alerts.storeBanner.ID == b.ID {
+					a.alerts.storeBanner = desktopAnnouncement{}
+				}
 				a.alerts.next = time.Time{}
 			}
 		}
@@ -89,7 +106,11 @@ func (a *app) announcements(id string) (page, error) {
 	if id != "" {
 		p.button(tr("全部公告"), "noticeAnnouncements")
 	}
-	p.button(tr("返回消息中心"), "inbox")
+	if id == "" {
+		p.button(tr("返回"), "home")
+	} else {
+		p.button(tr("返回消息中心"), "inbox")
+	}
 	return p, nil
 }
 
@@ -97,7 +118,10 @@ func (a *app) announcements(id string) (page, error) {
 // prompt. Background polling and other pages must not steal it.
 func (a *app) showAnnouncement(p page, displayed string) page {
 	b := a.alerts.banner
-	if !p.keep || displayed == "" || a.page != "home" || b.ID != displayed || a.alerts.shown == b.Revision && a.alerts.lastID == b.ID || time.Now().Before(a.alerts.retry) {
+	if a.page == "store" {
+		b = a.alerts.storeBanner
+	}
+	if !p.keep || displayed == "" || (a.page != "home" && a.page != "store") || b.ID != displayed || a.alerts.shown == b.Revision && a.alerts.lastID == b.ID || time.Now().Before(a.alerts.retry) {
 		return p
 	}
 	var result struct {
@@ -113,7 +137,7 @@ func (a *app) showAnnouncement(p page, displayed string) page {
 		return p
 	}
 	a.alerts.shown, a.alerts.lastID = b.Revision, b.ID
-	if !result.Prompt {
+	if !result.Prompt || a.page != "home" || b.Level != "urgent" {
 		return p
 	}
 	a.page = "noticePrompt"

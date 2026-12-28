@@ -5,6 +5,7 @@ package packet
 import (
 	"errors"
 	"golang.org/x/net/dns/dnsmessage"
+	"hash/maphash"
 	"net/netip"
 	"strings"
 	"sync"
@@ -20,26 +21,47 @@ var (
 // Addresses never change owners during a session, even if a client caches
 // beyond the TTL. Unassigned addresses in either pool are always rejected.
 type nameTable struct {
-	mu    sync.RWMutex
-	ids   map[string]int
-	names []string
+	noAAAA     bool
+	mu         sync.RWMutex
+	ids        map[uint32]uint16
+	collisions map[string]uint16
+	names      []string
 }
 
+var dnsSeed = maphash.MakeSeed()
+
+// The hash only indexes candidates. Always compare the full name so
+// collisions cannot alias two destinations.
+func (d *nameTable) lookup(key uint32, name string) uint16 {
+	id := d.ids[key]
+	if id == 0 || d.names[id-1] == name {
+		return id
+	}
+	return d.collisions[name]
+}
 func (d *nameTable) address(name string, v6 bool) (netip.Addr, error) {
+	key := uint32(maphash.String(dnsSeed, name))
 	d.mu.RLock()
-	idx := d.ids[name]
+	idx := d.lookup(key, name)
 	d.mu.RUnlock()
 	if idx == 0 {
 		// A concurrent A or AAAA request may have assigned it in the meantime.
 		d.mu.Lock()
-		idx = d.ids[name]
+		idx = d.lookup(key, name)
 		if idx == 0 && len(d.names) < 65534 {
 			if d.ids == nil {
-				d.ids = make(map[string]int)
+				d.ids = make(map[uint32]uint16)
 			}
 			d.names = append(d.names, name)
-			idx = len(d.names)
-			d.ids[name] = idx
+			idx = uint16(len(d.names))
+			if d.ids[key] == 0 {
+				d.ids[key] = idx
+			} else {
+				if d.collisions == nil {
+					d.collisions = make(map[string]uint16)
+				}
+				d.collisions[name] = idx
+			}
 		}
 		d.mu.Unlock()
 		if idx == 0 {
@@ -104,7 +126,10 @@ func (d *nameTable) answer(b []byte) ([]byte, error) {
 	// Header, encoded question name and type/class, then at most one
 	// compressed AAAA answer (2-byte pointer, 10-byte fields, 16-byte IP).
 	buf := make([]byte, 0, 12+int(q.Name.Length)+1+4+28)
-	if q.Type == dnsmessage.TypeA || q.Type == dnsmessage.TypeAAAA {
+	d.mu.RLock()
+	noAAAA := d.noAAAA
+	d.mu.RUnlock()
+	if q.Type == dnsmessage.TypeA || q.Type == dnsmessage.TypeAAAA && !noAAAA {
 		ip, e := d.address(h, q.Type == dnsmessage.TypeAAAA)
 		if e != nil {
 			out.RCode = dnsmessage.RCodeServerFailure

@@ -4,4 +4,5 @@
     <application android:allowBackup="false" android:label="FastCat local probe"/>
     <instrumentation android:name=".Probe"
         android:targetPackage="com.fastcat.platform.osprobe"/>
+    <instrumentation android:name=".LabScreen" android:targetPackage="com.fastcat.platform.osprobe"/>
 </manifest>

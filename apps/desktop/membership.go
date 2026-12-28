@@ -40,12 +40,14 @@ func remainingTraffic(quota, used int64) (int64, int) {
 	return left, int(float64(left) * 100 / float64(quota))
 }
 
-func (a *app) planCard(p *page, compact bool) {
+func (a *app) planCard(p *page, showActions bool) {
 	o := a.overview
 	x, s := o.Account, o.Summary
 	if x.Expires <= 0 || x.Plan == "未开通" {
 		p.heading(tr("尚未开通套餐"))
-		p.button(tr(fcPlans), "store")
+		if !a.status.Remote.HideStore {
+			p.button(tr(fcPlans), "store")
+		}
 		return
 	}
 	p.heading(a.planName(x.Plan))
@@ -55,15 +57,9 @@ func (a *app) planCard(p *page, compact bool) {
 		for _, v := range o.Store {
 			if v.Plan == x.Plan {
 				s.Renew = v.Renewable
-				for _, r := range v.Prices {
-					if r.Months == 0 {
-						s.Reset = true
-					}
-				}
 			}
 		}
 		s.Active = true
-		s.Soon = s.Renew && s.Days <= 7
 	}
 	left, percent := remainingTraffic(x.Quota, x.Used)
 	if x.Quota > 0 {
@@ -78,27 +74,22 @@ func (a *app) planCard(p *page, compact bool) {
 	}
 	p.label(remaining)
 	p.note(tr("到期时间") + "    " + date(x.Expires))
-	if compact {
-		if s.Soon {
-			p.button(tr("立即续费"), "purchase:"+x.Plan)
-		} else if s.Active {
-			p.button(tr("套餐详情"), "profile")
-		} else {
-			p.button(tr(fcPlans), "store")
-		}
-		return
-	}
 	if x.ResetAt > 0 && s.Active {
 		p.note(tr("流量重置    ") + date(x.ResetAt))
 	}
-	if s.Renew {
+	if !showActions && (s.Renew || o.CanAdvance) {
+		return
+	}
+	switch {
+	case s.Renew && o.CanAdvance:
+		p.add("button", tr("续费套餐"), "purchase:"+x.Plan, "pair-left")
+		p.add("button", tr("开启新周期"), "advance", "pair-right")
+	case s.Renew:
 		p.button(tr("续费套餐"), "purchase:"+x.Plan)
-	}
-	if s.Reset {
-		p.button(tr("重置流量"), "reset:"+x.Plan)
-	}
-	if o.CanAdvance {
-		p.button(tr("提前开启新周期"), "advance")
+	case o.CanAdvance:
+		p.button(tr("开启新周期"), "advance")
+	case !s.Active && !a.status.Remote.HideStore:
+		p.button(tr(fcPlans), "store")
 	}
 }
 

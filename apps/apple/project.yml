@@ -45,6 +45,7 @@ targetTemplates:
       path: Generated/${target_name}.entitlements
       properties:
         com.apple.developer.networking.networkextension: [packet-tunnel-provider]
+        com.apple.security.application-groups: ["group.com.fastcat.platform.rules"]
         keychain-access-groups: ["$(AppIdentifierPrefix)com.fastcat.platform.shared"]
   Extension:
     type: app-extension
@@ -72,6 +73,7 @@ targetTemplates:
       path: Generated/${target_name}.entitlements
       properties:
         com.apple.developer.networking.networkextension: [packet-tunnel-provider]
+        com.apple.security.application-groups: ["group.com.fastcat.platform.rules"]
         keychain-access-groups: ["$(AppIdentifierPrefix)com.fastcat.platform.shared"]
     dependencies:
       - sdk: NetworkExtension.framework
@@ -143,6 +145,7 @@ targets:
         com.apple.security.network.client: true
         com.apple.security.network.server: true
         com.apple.developer.networking.networkextension: [packet-tunnel-provider]
+        com.apple.security.application-groups: ["group.com.fastcat.platform.rules"]
         keychain-access-groups: ["$(AppIdentifierPrefix)com.fastcat.platform.macstore.shared"]
     dependencies:
       - target: MacTunnel
@@ -184,6 +187,7 @@ targets:
         com.apple.security.network.client: true
         com.apple.security.network.server: true
         com.apple.developer.networking.networkextension: [packet-tunnel-provider]
+        com.apple.security.application-groups: ["group.com.fastcat.platform.rules"]
         keychain-access-groups: ["$(AppIdentifierPrefix)com.fastcat.platform.macstore.shared"]
     dependencies:
       - sdk: NetworkExtension.framework

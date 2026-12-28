@@ -56,3 +56,17 @@
   gap: 6px;
   grid-template-columns: minmax(0, 1fr) auto;
 }
+
+.deskFacts .deskEmail .deskCopyEmail {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-left: 4px;
+  padding: 6px;
+  min-height: 28px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+}
+.deskFacts .deskEmail .deskCopyEmail:hover {
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}

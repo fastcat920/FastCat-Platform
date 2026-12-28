@@ -12,6 +12,7 @@ import (
 // Retain enough of a grant lookup to refresh the native display without
 // fetching the same list twice. Never expose addresses or trust material.
 type networkSnapshot struct {
+	routing     *api.ClientRouting
 	base, trust string
 	at          time.Time
 	view        api.Network
@@ -19,7 +20,7 @@ type networkSnapshot struct {
 
 func displaySnapshot(n api.Network, base string) networkSnapshot {
 	view := n.Redacted()
-	return networkSnapshot{base: base, trust: api.Hash(n.Trust), at: time.Now(), view: view}
+	return networkSnapshot{routing: n.Routing, base: base, trust: api.Hash(n.Trust), at: time.Now(), view: view}
 }
 
 func (c *Connection) Version() string {
@@ -70,6 +71,9 @@ func (c *Connection) observeNetworkLocked(n api.Network) {
 	next := displaySnapshot(n, c.API.Base)
 	keep := len(c.links) > 0 && c.snapshot.trust == next.trust && eligible(choiceMembers(n, c.Line, c.Group), c.links[0].Line)
 	c.snapshot = next
+	if c.OnRouting != nil {
+		c.OnRouting(next.routing)
+	}
 	if keep && !c.refreshing {
 		return
 	}

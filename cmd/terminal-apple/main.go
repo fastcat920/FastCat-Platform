@@ -56,6 +56,9 @@ func FCInvoke(h C.uintptr_t, op, body *C.char) *C.char {
 	return C.CString(engine(h).Invoke(C.GoString(op), C.GoString(body)))
 }
 
+//export FCTools
+func FCTools(h C.uintptr_t) *C.char { return C.CString(engine(h).SavedTools()) }
+
 //export FCSession
 func FCSession(h C.uintptr_t) *C.char { return C.CString(engine(h).SavedSession()) }
 

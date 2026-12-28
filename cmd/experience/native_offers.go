@@ -26,7 +26,7 @@ func nativeOffers(ctx context.Context, admin client.Client) (string, error) {
 	if err := admin.Do(ctx, "POST", "/v1/admin/promotions", promotion, nil); err != nil {
 		return "", err
 	}
-	coupon := api.CouponTemplate{Trigger: "code", Code: "LABWINTER", Enabled: true, Days: 3, PerUser: 1, Offer: api.Coupon{
+	coupon := api.CouponTemplate{Trigger: "first", Enabled: true, Days: 3, PerUser: 1, Offer: api.Coupon{
 		Title: "Lab Coupon", Stackable: true, Discount: api.Discount{Type: "amount", Value: 100},
 		Plans: []string{"pair"}, Periods: []int{3}, Kinds: []string{"renew"},
 	}}

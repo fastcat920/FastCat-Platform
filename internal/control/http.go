@@ -49,9 +49,10 @@ var seatSchema string
 var deskPresenceSchema string
 
 type Server struct {
-	events  deskEvents
-	Push    mobilepush.Sender
-	GTMZone string
+	ruleWake chan struct{}
+	events   deskEvents
+	Push     mobilepush.Sender
+	GTMZone  string
 	// Restrict deployment credentials to initial administrator provisioning.
 	BootstrapManagerOnly bool
 	mirrorDirs           map[string]string
@@ -92,6 +93,9 @@ func (s *Server) Migrate(ctx context.Context) error {
 	}
 	if !api.CheckTargets(s.Diagnostics) {
 		return errors.New("invalid diagnostic targets")
+	}
+	if s.ruleWake == nil {
+		s.ruleWake = make(chan struct{}, 1)
 	}
 	if s.cloudWake == nil {
 		s.cloudWake = make(chan struct{}, 1)
@@ -257,6 +261,7 @@ func (s *Server) Register(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/devices", s.wrap(s.devices, "user"))
 	m.HandleFunc("DELETE /v1/devices/{id}", s.wrap(s.revoke, "user"))
 	m.HandleFunc("GET /v1/client/overview", s.wrap(s.overview, "device"))
+	m.HandleFunc("GET /v1/client/rules/{digest}", s.wrap(s.ruleFile, "device"))
 	m.HandleFunc("GET /v1/client/network", s.wrap(s.network, "device"))
 	m.HandleFunc("POST /v1/client/grants", s.wrap(s.grant, "device"))
 	m.HandleFunc("GET /v1/agent/state", s.wrap(s.state, "agent"))

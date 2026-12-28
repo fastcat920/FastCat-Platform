@@ -16,7 +16,7 @@ else
  : "${FCP_OSS_BOOTSTRAP:?set FastCat bootstrap file}"
  go run ./cmd/fcp-config bootstrap "$FCP_OSS_BOOTSTRAP" >build/android-assets/client.json
 fi
-if [[ ! -s build/terminal.aar || ! -f build/terminal-archs || "$(cat build/terminal-archs)" != "${FCP_ARCHS:-android/arm64,android/arm,android/amd64}" || -n "$(find sdk api network internal/sysproxy internal/desktopvpn internal/staging internal/strictjson tools/terminal-android.sh go.mod go.sum -type f -newer build/terminal.aar -print -quit)" ]];then
+if [[ ! -s build/terminal.aar || ! -f build/terminal-archs || "$(cat build/terminal-archs)" != "${FCP_ARCHS:-android/arm64,android/arm,android/amd64}" || -n "$(find sdk api network internal/membudget internal/sysproxy internal/desktopvpn internal/staging internal/strictjson tools/terminal-android.sh go.mod go.sum -type f -newer build/terminal.aar -print -quit)" ]];then
  bash tools/terminal-android.sh
 fi
 "$gradle" -p apps/android --console=plain "assemble$mode" "$@"

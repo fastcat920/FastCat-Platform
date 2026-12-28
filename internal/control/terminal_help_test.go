@@ -138,7 +138,7 @@ func TestTerminalDeskWorkspace(t *testing.T) {
 		Profile struct{ Email string }
 	}
 	call("deskContext", id, &customer)
-	expect(t, customer.Member && customer.Round == 2 && strings.Contains(customer.Profile.Email, "***"), "unexpected member profile")
+	expect(t, customer.Member && customer.Round == 2 && customer.Profile.Email == mail, "unexpected member profile")
 	var history struct {
 		Round    int64
 		Messages []api.ChatMessage

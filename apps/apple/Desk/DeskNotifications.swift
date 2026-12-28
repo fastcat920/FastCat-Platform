@@ -7,7 +7,7 @@ enum DeskSheet: String {
     switch self {
     case .notices: tr("后台收件箱")
     case .noticeSettings: tr("通知偏好")
-    case .duty, .queueDuty: tr("值班设置")
+    case .duty, .queueDuty: tr("在线状态")
     }
   }
 }
@@ -26,8 +26,11 @@ extension DeskModel {
         ["view": .string(deskView), "sequence": .number(sequence), "visible": .bool(visible)])
       guard visible, sequence == deskSequence, generation == sessionGeneration, !Task.isCancelled
       else { return }
+      await prepareCache(value)
+      guard sequence == deskSequence, generation == sessionGeneration, logged else { return }
       dutyState = value
-      if !value["supervisor"].flag && conversations.view == "all" {
+      if !value["supervisor"].flag && (conversations.view == "all" || !conversations.owner.isEmpty)
+      {
         conversations = DeskQuery()
       }
       dutySyncFailed = false
@@ -40,11 +43,9 @@ extension DeskModel {
   }
 
   var dutyLabel: String {
-    if dutySyncFailed { return tr("值班状态同步失败") }
-    if !dutyState["active"].flag { return tr("当前未值班") }
-    if !dutyState["settings"]["autoAssign"].flag { return tr("手动接待") }
-    if !dutyState["dispatch_enabled"].flag { return tr("全局派单暂停") }
-    return dutyState["available"].flag ? tr("可自动接单") : tr("接待已满")
+    if dutySyncFailed { return tr("在线状态同步失败") }
+    if dutyState["settings"]["mode"].string == "busy" { return tr("忙碌") }
+    return dutyState["active"].flag ? tr("在线") : tr("离线")
   }
 
   func syncNotices() async {
@@ -122,7 +123,7 @@ struct DeskNotifications: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           if model.sheet == .noticeSettings || model.sheet == .duty {
-            Button(tr("返回")) { model.sheet = model.tab == .notices ? nil : .notices }
+            Button(tr("返回")) { model.sheet = model.tab == .account ? nil : .notices }
           }
         }
         ToolbarItem(placement: .confirmationAction) {
@@ -151,23 +152,30 @@ struct DeskShiftRow: View {
     let state = model.dutyState
     let mode = state["settings"]["mode"].string
     if model.dutySyncFailed {
-      Button(tr("值班状态同步失败")) { Task { await model.heartbeat(visible: true) } }
+      Button(tr("在线状态同步失败")) { Task { await model.heartbeat(visible: true) } }
         .accessibilityHint(tr("重试"))
     } else if state["allowed"].flag {
       HStack {
         Button {
           model.sheet = .queueDuty
         } label: {
-          VStack(alignment: .leading, spacing: 4) {
-            Label(tr("值班设置"), systemImage: "clock")
-            Text(model.dutyLabel).font(.footnote).foregroundStyle(.secondary)
-          }
+          Label(tr("在线状态"), systemImage: "slider.horizontal.3")
         }
         Spacer()
-        if mode == "auto" || mode == "off" {
-          Button(mode == "off" ? tr("在线值班") : tr("暂停接待")) {
-            Task { await change(state["settings"], mode == "off" ? "auto" : "off") }
-          }.buttonStyle(.bordered)
+        Menu {
+          Button(tr("在线（跟随前台）")) { Task { await change(state["settings"], "auto") } }
+          Button(tr("忙碌")) { Task { await change(state["settings"], "busy") } }
+          Button(tr("离线")) { Task { await change(state["settings"], "off") } }
+          Button(tr("接待设置")) { model.sheet = .queueDuty }
+        } label: {
+          HStack(spacing: 6) {
+            Circle().fill(
+              mode == "busy" ? Color.orange : state["active"].flag ? Color.green : Color.gray
+            ).frame(width: 9, height: 9)
+            Text(model.dutyLabel)
+            Image(systemName: "chevron.down").font(.caption2)
+          }.padding(.horizontal, 11).padding(.vertical, 7).background(
+            Color.secondary.opacity(0.1), in: Capsule())
         }
       }.buttonStyle(.borderless).disabled(changing)
     } else if !state.fields.isEmpty && !state["seat_enabled"].flag {
@@ -225,19 +233,23 @@ private struct DeskDuty: View {
       if settings.fields.isEmpty {
         if failed { Button(tr("重试")) { Task { await load() } } } else { ProgressView() }
       } else if !settings["allowed"].flag {
-        Text(tr("仅接待人员可设置值班。")).foregroundStyle(.secondary)
+        Text(tr("仅接待人员可调整在线状态。")).foregroundStyle(.secondary)
       } else {
         Block {
           let state = model.dutyState.fields.isEmpty ? settings : model.dutyState
-          Text(state["active"].flag ? tr("正在值班") : tr("当前未值班")).font(.headline)
+          Text(model.dutyLabel).font(.headline)
           Text(state["pushable"].flag ? tr("已登记推送") : tr("未登记推送"))
             .font(.footnote).foregroundStyle(.secondary)
-          Picker(tr("值班方式"), selection: $mode) {
-            Text(tr("按在线状态")).tag("auto")
-            Text(tr("始终值班")).tag("on")
-            Text(tr("暂停接待")).tag("off")
-            Text(tr("定时值班")).tag("schedule")
+          Picker(tr("接待状态"), selection: $mode) {
+            Text(tr("在线（跟随前台）")).tag("auto")
+            Text(tr("始终在线")).tag("on")
+            Text(tr("忙碌")).tag("busy")
+            Text(tr("离线")).tag("off")
+            Text(tr("定时在线")).tag("schedule")
           }.pickerStyle(.menu)
+          if mode == "busy" {
+            Text(tr("暂停新派单，保留已有会话和消息提醒。")).font(.footnote).foregroundStyle(.secondary)
+          }
           if mode == "auto" {
             Text(tr("离开前台后停止自动接单，仍可接收已开启的推送。"))
               .font(.footnote).foregroundStyle(.secondary)

@@ -31,7 +31,9 @@ func Track(s *quic.Stream, conn context.Context, line string, released func()) *
 
 func (s *TrackedStream) mark(bit uint32) {
 	prev := s.done.Or(bit)
-	if prev&bit == 0 && prev|bit == readDone|writeDone {
+	// Once both halves have ended, even concurrent repeat closes must
+	// join the sync.OnceFunc in Track before returning to the caller.
+	if prev|bit == readDone|writeDone {
 		s.release()
 	}
 }

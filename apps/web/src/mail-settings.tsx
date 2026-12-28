@@ -42,13 +42,6 @@ export function MailSettings() {
   const rows = [
     { name: '账号验证', when: '注册验证、找回密码、修改邮箱', active: available },
     { name: '会员通知', when: '在用户管理中批量发送邮件', active: available },
-    { name: '优惠券到账', when: '用户获得新优惠券时', active: data.enabled && c.coupon },
-    { name: '套餐到期提醒', when: '到期前 24 小时内提醒一次', active: data.enabled && c.expire },
-    {
-      name: '流量提醒',
-      when: '每周期用量达到 95% 且未用尽时提醒一次',
-      active: data.enabled && c.traffic,
-    },
   ]
   return (
     <div className="stack">
@@ -200,9 +193,9 @@ function Editor({ channel, close }: { channel: Channel; close: () => void }) {
               from: field(f, 'from'),
               name: field(f, 'name'),
               template: field(f, 'template'),
-              coupon: f.has('coupon'),
-              expire: f.has('expire'),
-              traffic: f.has('traffic'),
+              coupon: c.coupon,
+              expire: c.expire,
+              traffic: c.traffic,
             },
           })
           close()
@@ -292,20 +285,7 @@ function Editor({ channel, close }: { channel: Channel; close: () => void }) {
             ))}
           </select>
         </label>
-        <strong>自动通知</strong>
-        {(
-          [
-            ['coupon', '优惠券到账'],
-            ['expire', '套餐到期前 24 小时'],
-            ['traffic', '流量使用达到 95%'],
-          ] as const
-        ).map(([key, name]) => (
-          <label key={key} className="check">
-            <input name={key} type="checkbox" defaultChecked={c[key]} />
-            {name}
-          </label>
-        ))}
-        <small>启用提醒后，符合条件的现有用户也会收到邮件。优惠券仅通知新发放的记录。</small>
+        <small>套餐、流量与优惠券提醒请前往「通知规则」设置。未配置的事件沿用原邮件设置。</small>
         <div className="operatorActions">
           <button type="button" disabled={busy} onClick={close}>
             取消

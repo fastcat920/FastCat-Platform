@@ -4,7 +4,7 @@ import SwiftUI
   @UIApplicationDelegateAdaptor(MobileNoticeDelegate.self) private var delegate
   var body: some Scene { WindowGroup { DeskRoot() } }
 }
-enum DeskTab: Hashable { case conversations, customers, notices, account }
+enum DeskTab: Hashable { case conversations, customers, replies, account }
 
 struct DeskRoute: Hashable {
   enum Kind: Hashable { case chat, preview, customer }
@@ -26,6 +26,8 @@ struct DeskRoute: Hashable {
 
 struct DeskRoot: View {
   @StateObject private var model = DeskModel()
+  @AppStorage("desk.appearance") private var appearance = "auto"
+  @AppStorage(InterfaceLanguage.key) private var language = "auto"
   @Environment(\.scenePhase) private var phase
 
   @ViewBuilder private func conversation(_ route: DeskRoute) -> some View {
@@ -45,25 +47,32 @@ struct DeskRoot: View {
     } else if !model.logged {
       SeatLogin().navigationTitle(tr("FastCat 客服"))
     } else {
-      TabView(selection: $model.tab) {
+      TabView(
+        selection: Binding(
+          get: { model.tab },
+          set: { next in
+            if next == .conversations && model.tab == next { model.unreadCycle += 1 }
+            model.tab = next
+          })
+      ) {
         DeskQueue(customers: false)
           .tabItem { Label(tr("会话"), systemImage: "bubble.left.and.bubble.right") }
+          .badge(model.chatUnread)
           .tag(DeskTab.conversations)
         DeskQueue(customers: true)
           .tabItem { Label(tr("客户"), systemImage: "person.2") }
           .tag(DeskTab.customers)
-        ScrollView {
-          VStack(alignment: .leading, spacing: 18) { AccountNotices() }.padding(18)
-        }
-        .tabItem { Label(tr("通知"), systemImage: "bell") }
-        .badge(model.noticeUnread)
-        .tag(DeskTab.notices)
+        DeskReplyLibrary()
+          .tabItem { Label(tr("快捷回复"), systemImage: "text.bubble") }
+          .tag(DeskTab.replies)
         DeskAccount()
           .tabItem { Label(tr("我的"), systemImage: "person.crop.circle") }
           .tag(DeskTab.account)
       }
       .navigationTitle(
-        model.tab == .conversations ? tr("接待队列") : model.tab == .customers ? tr("我的客户") : model.tab == .notices ? tr("通知") : tr("我的")
+        model.tab == .conversations
+          ? tr("会话")
+          : model.tab == .customers ? tr("我的客户") : model.tab == .replies ? tr("快捷回复") : tr("我的")
       )
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
@@ -71,6 +80,15 @@ struct DeskRoot: View {
             .frame(width: 36, height: 36).accessibilityLabel("FastCat")
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
+          if model.tab == .conversations {
+            Button {
+              model.sheet = .notices
+            } label: {
+              Image(systemName: "bell").overlay(alignment: .topTrailing) {
+                if model.noticeUnread > 0 { Circle().fill(.red).frame(width: 9, height: 9) }
+              }
+            }.accessibilityLabel(tr("通知"))
+          }
           if model.tab == .conversations || model.tab == .customers {
             Button {
               Task { await model.load() }
@@ -113,6 +131,8 @@ struct DeskRoot: View {
       ) {
         DeskNotifications().environmentObject(model)
       }
+      .preferredColorScheme(appearance == "light" ? .light : appearance == "dark" ? .dark : nil)
+      .environment(\.locale, language == "auto" ? Locale.current : Locale(identifier: language))
       .tint(.indigo).environmentObject(model)
       .alert(
         tr("FastCat 客服"),
@@ -153,17 +173,31 @@ struct DeskRoot: View {
         guard model.ready, model.logged, phase == .active else { return }
         while !Task.isCancelled {
           await model.syncNotices()
+          await model.refreshProfile()
+          await model.syncLibrary()
           do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
         }
       }
-      .task(id: model.logged && model.path.isEmpty && phase == .active ? model.request : nil) {
-        guard model.logged, model.path.isEmpty, phase == .active, model.request != nil else {
-          return
-        }
+      .task(id: model.logged && phase == .active) {
+        guard model.logged, phase == .active else { return }
         while !Task.isCancelled {
-          await model.load()
-          await model.api.waitForChat(fallback: 6)
+          await model.api.waitForChat(fallback: 3)
+          guard !Task.isCancelled else { return }
+          model.invalidateInactivePages()
+          await model.api.publishDeskEvent()
         }
+      }
+      .task(id: model.logged && phase == .active ? model.request ?? DeskQuery() : nil) {
+        guard model.logged, phase == .active else { return }
+        var first = true
+        for await _ in await model.api.deskEvents() {
+          guard !Task.isCancelled else { return }
+          await model.load(ifStale: first)
+          first = false
+        }
+      }
+      .onValueChange(model.path.isEmpty) { _, returned in
+        if returned && model.logged { Task { await model.load() } }
       }
   }
 }
@@ -196,7 +230,9 @@ struct SeatLogin: View {
             if model.busy { ProgressView() }
             Text(model.busy ? tr("正在登录…") : tr("登录"))
           }.frame(maxWidth: .infinity)
-        }.disabled(email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty || model.busy)
+        }.disabled(
+          email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty
+            || model.busy)
       } footer: {
         Text(tr("仅客服和管理员可登录。完成接待后请结束会话或退回队列。"))
       }
@@ -211,22 +247,164 @@ struct SeatLogin: View {
   @Published var ready = false
   @Published var busy = false
   let drafts = DeskDrafts()
+  @Published var unreadCycle = 0
   @Published var tab = DeskTab.conversations
   @Published var conversations = DeskQuery()
   @Published var customers = DeskQuery(view: "mine", customers: true)
-  @Published private var result = Value.none
-  @Published private var resultFor: DeskQuery?
-  @Published private(set) var queueFailed = false
-  private var serial = 0
+  let cache = DeskCache()
+  var customerInfo = [String: Value]()
+  @Published private(set) var library = DeskLibrary()
+  @Published private(set) var libraryFailed = false
+  @Published private(set) var libraryLoading = false
+  private var replyVersion = ""
+  private var reloadLibrary = false
+  private var lastProfile = Date.distantPast
+
+  func refreshProfile() async {
+    guard logged, Date().timeIntervalSince(lastProfile) >= 60 else { return }
+    let generation = serial
+    lastProfile = Date()
+    do {
+      let fresh = try await api.call("staff")
+      guard generation == serial, logged, fresh.id == person.id else { return }
+      person = fresh
+    } catch {
+      if generation == serial && (error as? Failure)?.code == "unauthorized" { clear() }
+    }
+  }
+
+  func syncLibrary(force: Bool = false) async {
+    guard logged, !cacheScope.isEmpty else { return }
+    if libraryLoading {
+      if force { reloadLibrary = true }
+      return
+    }
+    guard force || library.version != replyVersion || Date().timeIntervalSince(library.date) > 300 else { return }
+    let generation = serial
+    let version = replyVersion
+    libraryLoading = true
+    defer {
+      if serial == generation {
+        libraryLoading = false
+        if reloadLibrary || replyVersion != version {
+          reloadLibrary = false
+          Task { await syncLibrary(force: true) }
+        }
+      }
+    }
+    do {
+      let names = try await api.call("replyCategories").items.map(\.string)
+      var rows = [Value]()
+      var ids = Set<String>()
+      repeat {
+        guard generation == serial, logged else { return }
+        try Task.checkCancellation()
+        let data = try await api.call("snippets", [
+          "conditions": .array([.object(["field": "kind", "op": "=", "value": "reply"])]),
+          "offset": .number(rows.count)
+        ])
+        let batch = data["items"].items
+        guard !batch.isEmpty || rows.count >= data["total"].int,
+          batch.allSatisfy({ ids.insert($0.id).inserted }) else { throw Failure("conflict") }
+        rows += batch
+        if rows.count >= data["total"].int { break }
+      } while true
+      guard generation == serial, logged, version == replyVersion else { return }
+      library = DeskLibrary(rows: rows, names: Array(Set(names + ["未分类"])).sorted(),
+        date: Date(), version: version)
+      libraryFailed = false
+      cache.save(library, key: "replies")
+    } catch {
+      guard generation == serial, !Task.isCancelled else { return }
+      libraryFailed = true
+      if (error as? Failure)?.code == "unauthorized" { clear() }
+    }
+  }
+  private var cacheScope = ""
+  private var validated = [String: Value]()
+  struct Snapshot: Codable, Sendable {
+    let data: Value
+    let offset: Int
+    let date: Date
+  }
+  @Published private var pages = [DeskQuery: Snapshot]()
+  @Published private(set) var failedQueries = Set<DeskQuery>()
+  @Published private(set) var chatUnread = 0
+  private var inFlight = Set<DeskQuery>()
+  private var dirty = Set<DeskQuery>()
+  private var supportsDelta = false
+  private(set) var serial = 0
+  private var checked = [DeskQuery: Date]()
   var request: DeskQuery? {
     switch tab {
     case .conversations: conversations
     case .customers: customers
-    case .account, .notices: nil
+    case .account, .replies: nil
     }
   }
-  var queueData: Value { resultFor == request ? result : .none }
-  var queue: [Value] { queueData["items"].items }
+  func data(for query: DeskQuery) -> Value { pages[query.key]?.data ?? .none }
+  var queue: [Value] { request.map { data(for: $0)["items"].items } ?? [] }
+
+  func prepareCache(_ duty: Value) async {
+    guard logged, !person.id.isEmpty else { return }
+    let scope = [person.id, person["role"].string, String(duty["supervisor"].flag), String(duty["seat_enabled"].flag),
+      duty["capabilities"].items.map(\.string).sorted().joined(separator: ",")].joined(separator: "|")
+    guard scope != cacheScope else { return }
+    let changed = !cacheScope.isEmpty
+    if changed {
+      purge()
+      path = []
+    }
+    cacheScope = scope
+    cache.open(scope)
+    if changed { Task { await load() } }
+    let generation = serial
+    if let saved = await cache.read(DeskLibrary.self, key: "replies"),
+      generation == serial, saved.date > library.date { library = saved }
+    if generation == serial { Task { await syncLibrary() } }
+    if let stored = await cache.read([DeskQuery: Snapshot].self, key: "pages"), generation == serial {
+      for (key, value) in stored where pages[key] == nil {
+        pages[key] = Snapshot(data: value.data, offset: value.offset, date: .distantPast)
+      }
+    }
+  }
+
+  func verifiedChat(_ id: String) -> Value? { validated[id] }
+
+  func discard(_ id: String) {
+    customerInfo[id] = nil
+    validated[id] = nil
+    cache.forget(id)
+    drafts.forget(thread: id)
+  }
+
+  func remember(_ data: Value, for query: DeskQuery) {
+    let list = data["items"].items
+    if query.key == DeskQuery(), list.count >= data["total"].int {
+      let visible = Set(list.map(\.id))
+      for id in Array(validated.keys) where !visible.contains(id) { discard(id) }
+    }
+    for row in list {
+      if row["mine"].flag && !row["closed"].flag && row["owner_id"].string == person.id {
+        validated[row.id] = row
+      } else if validated[row.id] != nil { discard(row.id) }
+    }
+    pages[query.key] = Snapshot(data: data, offset: query.offset, date: Date())
+    if pages.count > 16, let oldest = pages.filter({ $0.key != conversations.key && $0.key != customers.key })
+      .min(by: { $0.value.date < $1.value.date })?.key {
+      pages.removeValue(forKey: oldest)
+      checked[oldest] = nil
+    }
+    if query.search.isEmpty {
+      var persisted = [DeskQuery: Snapshot]()
+      for (key, entry) in pages where key.search.isEmpty {
+        var fields = entry.data.fields
+        fields["items"] = .array(Array(entry.data["items"].items.prefix(200)))
+        persisted[key] = Snapshot(data: .object(fields), offset: min(180, entry.offset), date: entry.date)
+      }
+      cache.save(persisted, key: "pages")
+    }
+  }
   var capabilities: Set<String> { Set(dutyState["capabilities"].items.map(\.string)) }
   @Published var path: [DeskRoute] = []
   @Published var error: String?
@@ -256,16 +434,33 @@ struct SeatLogin: View {
     path = []
     logged = false
     person = .none
-    drafts.clear()
-    serial += 1
-    result = .none
-    resultFor = nil
-    queueFailed = false
+    purge()
     tab = .conversations
     conversations = DeskQuery()
     customers = DeskQuery(view: "mine", customers: true)
     localAlerts = false
     error = nil
+  }
+  private func purge() {
+    serial += 1
+    cacheScope = ""
+    cache.clear()
+    validated.removeAll()
+    customerInfo.removeAll()
+    library = DeskLibrary()
+    libraryFailed = false
+    libraryLoading = false
+    reloadLibrary = false
+    replyVersion = ""
+    lastProfile = .distantPast
+    drafts.clear()
+    chatUnread = 0
+    supportsDelta = false
+    inFlight.removeAll()
+    dirty.removeAll()
+    pages.removeAll()
+    checked.removeAll()
+    failedQueries.removeAll()
   }
   func failure(_ e: Error) {
     if (e as? Failure)?.code == "unauthorized" { clear() }
@@ -306,24 +501,111 @@ struct SeatLogin: View {
     clear()
   }
 
-  func load() async {
-    guard logged, let query = request else { return }
-    serial += 1
+  // A chat event can change membership in any filter. Keep its rows on screen,
+  // but revalidate on the next visit even inside the normal freshness window.
+  func invalidateInactivePages() {
+    let active = (request ?? DeskQuery()).key
+    for key in pages.keys where key != active { checked[key] = .distantPast }
+  }
+
+  func load(ifStale: Bool = false) async {
+    guard logged else { return }
+    let query = request ?? DeskQuery()
+    let key = query.key
+    if ifStale, let page = pages[key], page.offset >= query.offset,
+      Date().timeIntervalSince(checked[key] ?? page.date) < (query.customers ? 60 : 3) { return }
+    guard inFlight.insert(key).inserted else {
+      if !ifStale || (pages[key]?.offset ?? 0) < query.offset { dirty.insert(key) }
+      return
+    }
     let ticket = serial
-    do {
-      let data = try await api.call("deskQueue", query.fields)
-      guard ticket == serial, !Task.isCancelled, logged, request == query else { return }
-      queueFailed = false
-      if query.offset > 0 && query.offset >= data["total"].int {
-        let last = max(0, data["total"].int - 1) / DeskQuery.limit * DeskQuery.limit
-        if query.customers { customers.offset = last } else { conversations.offset = last }
-        return
+    defer {
+      if ticket == serial {
+        inFlight.remove(key)
+        if dirty.remove(key) != nil { Task { await load() } }
       }
-      resultFor = query
-      result = data
+    }
+    do {
+      let old = pages[key]
+      let append = old.map { $0.offset + DeskQuery.limit == query.offset } ?? false
+      let previous = old?.data["items"].items ?? []
+      let lookup = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+      var combined = append ? previous : []
+      var versions = append ? old?.data["versions"].fields ?? [:] : [:]
+      var fields = Fields()
+      var start = append ? query.offset : 0
+      let end = max(query.offset, old?.offset ?? 0) + DeskQuery.limit
+      repeat {
+        var args = query.fields
+        let size = min(100, end - start)
+        args["offset"] = .number(start)
+        args["limit"] = .number(size)
+        if supportsDelta {
+          var known = Fields()
+          for item in previous.dropFirst(start).prefix(size) {
+            known[item.id] = old?.data["versions"].fields[item.id]
+          }
+          args["known"] = .object(known)
+        }
+        let page: Value
+        do {
+          page = try await api.call("deskQueue", args)
+        } catch {
+          guard ticket == serial, logged, (error as? Failure)?.code == "invalid_input",
+            args.removeValue(forKey: "known") != nil else { throw error }
+          supportsDelta = false
+          page = try await api.call("deskQueue", args)
+        }
+        guard ticket == serial, logged else { return }
+        let counts = page["counts"]
+        if let version = counts.fields["reply_version"] {
+          let key = String(version.int) + "-" + String(counts["reply_categories"].int)
+          if replyVersion != key {
+            replyVersion = key
+            Task { await syncLibrary() }
+          }
+        }
+        if let unread = page["counts"].fields["mine_unread"] {
+          supportsDelta = true
+          if unread.int != chatUnread { chatUnread = unread.int }
+        }
+        if start == 0 || fields.isEmpty { fields = page.fields }
+        let changed = page["items"].items
+        if !page["order"].items.isEmpty {
+          let updates = Dictionary(changed.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+          for id in page["order"].items {
+            guard let row = updates[id.string] ?? lookup[id.string] else { throw Failure("invalid_input") }
+            combined.append(row)
+          }
+        } else { combined += changed }
+        versions.merge(page["versions"].fields) { _, new in new }
+        start += size
+      } while start < end && start < (fields["total"]?.int ?? 0)
+      var seen = Set<String>()
+      let items = combined.filter { seen.insert($0.id).inserted }
+      fields["items"] = .array(items)
+      fields["versions"] = .object(versions)
+      fields["order"] = nil
+      if !supportsDelta && key == DeskQuery() {
+        chatUnread = items.reduce(0) { $0 + $1["unread"].int }
+      }
+      if failedQueries.contains(key) { failedQueries.remove(key) }
+      var stored = query
+      stored.offset = min(end - DeskQuery.limit, max(0, items.count - 1) / DeskQuery.limit * DeskQuery.limit)
+      checked[key] = (request ?? DeskQuery()).key == key ? Date() : .distantPast
+      if old?.offset != stored.offset || old?.data != .object(fields) || old?.date == .distantPast {
+        remember(.object(fields), for: stored)
+      }
+      if request == query && query.offset != stored.offset {
+        if query.customers { customers.offset = stored.offset } else { conversations.offset = stored.offset }
+      }
     } catch {
-      guard ticket == serial, !Task.isCancelled, logged, request == query else { return }
-      queueFailed = true
+      guard ticket == serial, logged, !Task.isCancelled else { return }
+      if (error as? Failure)?.code == "forbidden" {
+        purge()
+        path = []
+      }
+      failedQueries.insert(key)
       if (error as? Failure)?.code == "unauthorized" { failure(error) }
     }
   }
@@ -363,19 +645,11 @@ private struct DeskConversation: View {
     Conversation(
       api: model.api, seatID: route.id,
       seatCapabilities: model.capabilities, deskDrafts: model.drafts, detailPresented: customer,
+      openCustomer: { customer = true },
       failed: model.failure,
       done: { if model.path.last == route { model.path = [] } }
     )
     .navigationTitle(route.label).navigationBarTitleDisplayMode(.inline)
-    .toolbar {
-      ToolbarItem(placement: .topBarTrailing) {
-        Button {
-          customer = true
-        } label: {
-          Label(tr("客户资料"), systemImage: "person.text.rectangle")
-        }
-      }
-    }
     .sheet(isPresented: $customer) {
       NavigationContainer {
         DeskCustomer(route: route)

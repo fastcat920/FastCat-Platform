@@ -16,7 +16,7 @@
 | 部署本地控制台、API、任务进程和数据库 | [控制平面部署](deploy/control/README.md) |
 | 服务器与分组、批量创建线路、主备切换、分流策略和运维 | [服务器管理与线路发布](docs/server-management.md) · [部署命令](deploy/README.md) |
 | 核对退款与渠道对账、批量发券、在线客服及云报价 | [业务操作](docs/business-operations.md) |
-| 查看早期六阶段的交付范围与本地复验 | [本地结果与上线条件](docs/delivery.md) · 核验摘要（仅本地留存） |
+| 查看早期六阶段的交付范围与本地复验 | [本地结果与上线条件](docs/delivery.md) · [核验摘要](docs/acceptance-native.json) |
 | 查看分阶段结果或运行全量检查 | [验收清单](docs/gates.md) · [迁移演练与整体验收](docs/phase-6.md) |
 | 查看设计边界、目录和接口 | [架构说明](docs/architecture.md) · [界面原则](design/clients.md) |
 

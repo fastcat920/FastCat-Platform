@@ -21,6 +21,13 @@ enum Vault {
   #else
     static let service = "com.fastcat.platform.client"
   #endif
+  #if os(macOS) && !FCP_MAC_TUNNEL
+    // The system may wait for user approval inside a synchronous keychain call.
+    // Keep only a count. Never hold this lock while calling Security.framework.
+    private static let accesses = Locked(0)
+    static var accessingKeychain: Bool { accesses.withLock { $0 > 0 } }
+  #endif
+
   static func query(_ key: String) -> [String: Any] {
     var base: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
@@ -38,6 +45,10 @@ enum Vault {
     return base
   }
   static func read(_ name: String) throws -> Data? {
+    #if os(macOS) && !FCP_MAC_TUNNEL
+      accesses.withLock { $0 += 1 }
+      defer { accesses.withLock { $0 -= 1 } }
+    #endif
     var query = query(name)
     query[kSecReturnData as String] = true
     var result: CFTypeRef?
@@ -47,6 +58,10 @@ enum Vault {
     return value
   }
   static func save(_ name: String, _ data: Data) throws {
+    #if os(macOS) && !FCP_MAC_TUNNEL
+      accesses.withLock { $0 += 1 }
+      defer { accesses.withLock { $0 -= 1 } }
+    #endif
     let entry = query(name)
     if data.isEmpty {
       let s = SecItemDelete(entry as CFDictionary)

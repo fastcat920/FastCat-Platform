@@ -3,22 +3,28 @@ package main
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fastcat.local/platform/sdk/terminal"
 	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"fastcat.local/platform/api"
 	"fastcat.local/platform/design/brand"
 	"fastcat.local/platform/sdk/client"
+	"fastcat.local/platform/sdk/plantext"
 	"fastcat.local/platform/sdk/remote"
 	"github.com/skip2/go-qrcode"
 )
 
 type state struct {
+	Transport                 string
+	RouteMode                 string `json:"route_mode"`
 	Recovering                bool
 	PreferredName             string `json:"preferred_name"`
 	PreferredLine             string `json:"preferred_line"`
@@ -43,18 +49,22 @@ type public struct {
 }
 type overview struct {
 	api.WebOverview
-	Network api.Network
+	PlanText map[string][]plantext.Run `json:"planText"`
+	Network  api.Network
 }
 type event struct {
 	action string
 	fields map[string]string
 }
 type item struct {
+	runs                   []plantext.Run
 	started                time.Time
 	kind, text, id, detail string
 	image                  []byte
 }
 type page struct {
+	badges                 badgeCounts
+	theme                  string
 	shortcut               item
 	restoreAt              time.Time
 	installing             bool
@@ -95,6 +105,9 @@ type ui interface {
 	quit()
 }
 type window struct {
+	tool                           atomic.Pointer[terminal.Engine]
+	checkingTool                   bool
+	toolLabel                      string
 	invalidateInstall              func()
 	restoreAt                      time.Time
 	ui                             ui
@@ -142,7 +155,9 @@ func newWindow(a *app, v ui) *window {
 				}
 				return
 			}
+			w.tool.Store(a.core)
 			p, err := a.handle(e)
+			w.tool.Store(nil)
 			if e.action == "@start" && a.receipt != nil && a.started(err) {
 				a.receipt.Healthy()
 				if a.receipt.Rollback {
@@ -166,6 +181,8 @@ func newWindow(a *app, v ui) *window {
 					p.keep = true
 				}
 			}
+			p.badges = a.badgeCounts()
+			p.theme = a.theme
 			p.restoreAt = a.restoreAt
 			w.out <- p
 			wake()
@@ -201,6 +218,24 @@ func (w *window) send(id string, fields map[string]string) {
 	if w.closing {
 		return
 	}
+	if id == "tool:stop" {
+		if core := w.tool.Load(); core != nil && w.checkingTool {
+			core.Invoke("stopTool", "")
+		}
+		return
+	}
+	if id == "tool:reportChat" {
+		fields = nil
+		for _, row := range w.current.rows {
+			if row.id == "copy:report" && strings.HasPrefix(row.detail, "FastCat · ") {
+				fields = map[string]string{"draft": row.detail}
+				break
+			}
+		}
+		if fields == nil {
+			return
+		}
+	}
 	if strings.HasPrefix(id, "copy:") {
 		copied := false
 		if clipboard, ok := w.ui.(interface{ copyText(string) bool }); ok {
@@ -211,7 +246,7 @@ func (w *window) send(id string, fields map[string]string) {
 				}
 			}
 		}
-		w.ui.display(page{keep: true, notice: yn(copied, tr("已复制"), tr("复制失败"))})
+		w.ui.display(page{keep: true, badges: w.current.badges, notice: yn(copied, tr("已复制"), tr("复制失败"))})
 		return
 	}
 	switch id {
@@ -229,13 +264,46 @@ func (w *window) send(id string, fields map[string]string) {
 	}
 	w.pending = true
 	w.checkingLines = id == "@presence" || id == "@networkSync" || id == "@latency" || id == "latency"
-	if id != "@tick" && !w.checkingLines {
+	w.checkingTool = id == "tool:network" || id == "tool:runNetwork" || id == "tool:speed" || strings.HasPrefix(id, "tool:probe")
+	if w.checkingTool {
+		w.toolLabel = ""
+		w.showProgress()
+	} else if id != "@tick" && !w.checkingLines {
 		w.ui.running(true)
+		if id == "send" && w.current.section == "support" {
+			w.ui.display(page{keep: true, badges: w.current.badges, notice: tr("发送中")})
+		}
 		if strings.HasPrefix(id, "choose:") || strings.HasPrefix(id, "group:") {
-			w.ui.display(page{keep: true, notice: tr("正在切换线路…")})
+			w.ui.display(page{keep: true, badges: w.current.badges, notice: tr("正在切换线路…")})
 		}
 	}
 	w.in <- ev
+}
+func (w *window) showProgress() {
+	label := tr("检测中")
+	var v struct {
+		Stage       string
+		Done, Total int
+		Items       []client.Result
+	}
+	if core := w.tool.Load(); core != nil {
+		if json.Unmarshal([]byte(core.Invoke("toolProgress", "")), &v) == nil && v.Total > 0 {
+			if v.Stage == "download" {
+				label = "KiB"
+			}
+			label += fmt.Sprintf(" %d/%d", v.Done, v.Total)
+		}
+	}
+	if label == w.toolLabel {
+		return
+	}
+	w.toolLabel = label
+	p := page{title: label, theme: w.current.theme}
+	p.button(tr("停止"), "tool:stop")
+	for _, r := range v.Items {
+		diagnosticRow(&p, r, strings.HasPrefix(r.Stage, "media-") || r.Stage == "destination")
+	}
+	w.ui.display(p)
 }
 func (w *window) show(p page) {
 	if p.section == "support" && w.current.section != "support" {
@@ -254,9 +322,13 @@ func (w *window) show(p page) {
 
 // Run only after the window actually rendered the latest page. A poll that
 // learns of newer messages is never a read receipt for undisplayed messages.
+func (w *window) readingHistory() bool {
+	ui, ok := w.ui.(interface{ atChatEnd() bool })
+	return ok && w.current.chat.Thread != "" && !ui.atChatEnd()
+}
 func (w *window) chatPresence(now time.Time) bool {
 	want := w.current.chat
-	if !w.focused {
+	if !w.focused || w.readingHistory() {
 		want = api.ChatRead{}
 	}
 	if w.viewing == want.Thread && (w.viewing == "" || now.Before(w.nextPresence)) {
@@ -285,6 +357,12 @@ func (w *window) tick() bool {
 	case <-w.ended:
 		return false
 	case p := <-w.out:
+		if w.checkingTool {
+			w.checkingTool = false
+			if p.keep {
+				w.ui.display(w.current)
+			}
+		}
 		w.restoreAt = p.restoreAt
 		if p.installing {
 			w.finish()
@@ -305,6 +383,12 @@ func (w *window) tick() bool {
 		q := w.queued
 		w.queued = nil
 		if p.keep {
+			// Update navigation in place, including during chat receipts. Do not
+			// rebuild the document or replace a partially filled form.
+			if len(w.current.tabs) > 0 && w.current.badges != p.badges {
+				w.current.badges = p.badges
+				w.ui.display(page{keep: true, badges: p.badges, notice: w.current.notice})
+			}
 			if p.delays != nil && w.current.section == "lines" {
 				w.current.measuring = p.measuring
 				for i, row := range w.current.rows {
@@ -374,6 +458,9 @@ func (w *window) tick() bool {
 	if w.closing {
 		return true
 	}
+	if w.checkingTool {
+		w.showProgress()
+	}
 	if !w.pending {
 		if !w.restoreAt.IsZero() && time.Now().After(w.restoreAt) {
 			w.restoreAt = time.Time{}
@@ -390,7 +477,7 @@ func (w *window) tick() bool {
 		}
 		if !w.next.IsZero() && time.Now().After(w.next) && !w.pending {
 			var visible map[string]string
-			if w.focused && w.current.section == "home" {
+			if w.focused && (w.current.section == "home" || w.current.section == "store") {
 				for _, r := range w.current.rows {
 					if id, ok := strings.CutPrefix(r.id, "noticeArticle:"); ok {
 						visible = map[string]string{"banner": id}
@@ -400,6 +487,26 @@ func (w *window) tick() bool {
 			}
 			if !w.focused && !w.away.IsZero() && time.Since(w.away) > 5*time.Minute {
 				visible = map[string]string{"idle": "true"}
+			}
+			if w.focused && w.current.section == "toolLog" {
+				visible = map[string]string{"logMode": "toolLog"}
+				for _, r := range w.current.rows {
+					if r.id == "logSearch" {
+						visible["logSearch"] = r.detail
+					}
+					if r.id == "tool:errors" && r.text == tr("刷新") {
+						visible["logMode"] = "errors"
+					}
+					if r.id == "copy:report" {
+						visible["logSnapshot"] = r.detail
+					}
+				}
+			}
+			if w.readingHistory() {
+				if visible == nil {
+					visible = map[string]string{}
+				}
+				visible["history"] = "true"
 			}
 			w.send("@tick", visible)
 		} else if !w.pending && w.focused && (w.resume || time.Now().After(w.nextLines)) {
@@ -510,13 +617,13 @@ func site(raw string) error {
 }
 func (p page) tab() string {
 	switch p.section {
-	case "lines":
+	case "lines", "inbox", "notice", "noticeAnnouncements", "noticeArticle", "news":
 		return "home"
 	case "store", "home", "invite":
 		return p.section
 	case "recipients", "records", "withdraw", "transfer":
 		return "invite"
-	case "checkout":
+	case "checkout", "coupons":
 		return "store"
 	default:
 		return "profile"
@@ -524,9 +631,9 @@ func (p page) tab() string {
 }
 
 func (a *app) frame(title string) page {
-	p := page{title: title, section: a.page}
+	p := page{title: title, section: yn(a.page == "tools", "profile", a.page), badges: a.badgeCounts()}
 	if a.status.Logged {
-		for _, r := range [][2]string{{"home", tr(fcHome)}, {"store", tr(fcStore)}, {"invite", tr(fcInvite)}, {"profile", yn(a.unread > 0, tr(fcAccount)+" •", tr(fcAccount))}} {
+		for _, r := range [][2]string{{"home", tr(fcHome)}, {"store", tr(fcStore)}, {"invite", tr(fcInvite)}, {"profile", tr(fcAccount)}} {
 			if r[0] == "store" && a.status.Remote.HideStore || r[0] == "invite" && a.status.Remote.HideInvite {
 				continue
 			}
@@ -544,7 +651,9 @@ func (a *app) config(p *page) {
 			p.button(tr("跟随系统"), "set-language:system")
 		}
 	} else {
-		p.button(tr("语言")+" · "+map[string]string{"zh": "简体中文", "en": "English", "system": tr("跟随系统"), "": tr("跟随系统")}[a.locale], "language")
+		if a.page != "tools" {
+			p.button(tr("语言")+" · "+map[string]string{"zh": "简体中文", "en": "English", "system": tr("跟随系统"), "": tr("跟随系统")}[a.locale], "language")
+		}
 	}
 	p.note(fmt.Sprintf(tr("FastCat %s (%d)    ·    配置 %d"), u.Version, u.Build, u.Revision))
 	if u.Update != nil {
@@ -588,7 +697,7 @@ func (a *app) login(register bool) page {
 func (a *app) home() (page, error) {
 	p := a.frame(tr(fcHome))
 	a.announcementBanner(&p)
-	a.planCard(&p, true)
+	a.planCard(&p, false)
 	s := a.status
 	if a.lab {
 		p.note(tr("本地演练 · 不修改系统网络设置"))
@@ -602,7 +711,7 @@ func (a *app) home() (page, error) {
 	} else if s.Connected {
 		p.heading(yn(s.Recovering, tr("正在恢复连接"), tr(fcConnected)))
 		if a.adapter {
-			p.note(tr("虚拟网卡 · 指定网段"))
+			p.note(yn(a.fullTunnel, tr("系统隧道 (TUN)"), tr("虚拟网卡 · 指定网段")))
 		} else {
 			p.note(tr("本地 HTTP 代理    ") + s.Proxy)
 		}
@@ -618,10 +727,22 @@ func (a *app) home() (page, error) {
 		p.heading(tr(fcOffline))
 		p.primary(tr("点击连接"), "connect")
 	}
-	p.button(tr(fcRoutes), "lines")
+	global := s.RouteMode == "global"
+	p.add(yn(global, "button", "primary"), tr("规则模式"), "routing-mode:rule", "pair-left")
+	p.add(yn(global, "primary", "button"), tr("全局模式"), "routing-mode:global", "pair-right")
+	route := a.choiceName()
+	if s.Connected && s.Name != "" {
+		route = s.Name
+	}
+	p.button(tr(fcRoutes)+"    "+route, "lines")
 	if !s.Connected && !a.lab {
-		p.button(tr("虚拟网卡 · 指定网段")+"    "+yn(a.adapter, tr("已开启"), tr("已关闭")), "adapter")
-		if a.adapter {
+		p.button(tr("系统隧道 (TUN)")+"    "+yn(a.fullTunnel, tr("已开启"), tr("已关闭")), "full-tunnel")
+		if !a.fullTunnel {
+			p.button(tr("虚拟网卡 · 指定网段")+"    "+yn(a.adapter, tr("已开启"), tr("已关闭")), "adapter")
+		}
+		if a.fullTunnel {
+			p.note(tr("接管系统流量，连接失败时不切换到代理。"))
+		} else if a.adapter {
 			p.note(tr("仅处理已配置的网段。系统默认路由不变。"))
 		} else {
 			p.button(tr("自动设置系统代理    ")+yn(a.system, tr("已开启"), tr("已关闭")), "system")
@@ -647,7 +768,19 @@ func (a *app) home() (page, error) {
 }
 
 func (r item) topAction() bool { return r.id == "support" || r.id == "coupons" || r.id == "inbox" }
-func (r item) clockLabel() string {
-	n := max(0, int(time.Since(r.started).Seconds()))
-	return fmt.Sprintf("%s    %02d:%02d:%02d", tr("断开连接"), n/3600, n/60%60, n%60)
+func (r item) powerButton() bool {
+	return r.kind == "primary" && (r.id == "connect" || r.id == "disconnect")
+}
+
+// The native button keeps its action name for accessibility. Only the
+// caption below the power symbol changes each second.
+func (r item) powerCaption(now time.Time) string {
+	if r.id == "connect" {
+		return r.text
+	}
+	if r.started.IsZero() {
+		return ""
+	}
+	n := max(0, int(now.Sub(r.started).Seconds()))
+	return fmt.Sprintf("%02d:%02d:%02d", n/3600, n/60%60, n%60)
 }

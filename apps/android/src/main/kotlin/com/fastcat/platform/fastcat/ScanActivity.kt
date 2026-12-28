@@ -39,7 +39,7 @@ fun MainActivity.loginCode() {
         val id = qr.optString("id")
         val d =
             sheet(tr("扫码登录")) {
-                txt(tr("使用已登录的 FastCat 手机扫描二维码，并核对下方数字。"), 15, hint, 16)
+                txt(tr("在已登录的手机上打开「我的」→「设备管理」→「扫码登录」，核对码一致后确认。"), 15, hint, 16)
                 slot(
                     ImageView(context).apply {
                         setImageBitmap(qrBitmap("fastcat://login/$id"))
@@ -87,6 +87,7 @@ fun MainActivity.inspect(code: String) {
         val check = it.optString("check")
         confirm(tr("允许 {0} 登录？", it.optString("name")), tr("核对码  {0}\n仅在你发起登录且核对码一致时确认。", check), tr("确认登录")) {
             call("approve", obj("id" to id, "check" to check)) {
+                modal?.dismiss()
                 notice(tr("已确认登录"))
                 refresh()
             }

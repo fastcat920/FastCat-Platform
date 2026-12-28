@@ -366,7 +366,7 @@ function Editor({ value: x, copy, close }: { value?: Item; copy?: boolean; close
             每笔订单选一个活动。价格相同时，优先级数字越大越靠前。待支付订单占用一次名额，取消后释放。
           </small>
         </fieldset>
-        <ScopeFields value={x?.scope} reset={false} />
+        <ScopeFields value={x?.scope} />
         <fieldset className="marketFields" disabled={busy}>
           <legend>客户端展示</legend>
           <label>

@@ -207,7 +207,18 @@ func (s *Server) profile(q *request) (any, error) {
 	return a, e
 }
 func (s *Server) devices(q *request) (any, error) {
-	rows, e := s.DB.Query(q, "SELECT id,name,id=$1,platform,last_seen FROM devices WHERE account_id=$2 AND NOT revoked ORDER BY name,id", q.device, q.account)
+	// A registered device keeps its slot after sign-out. Only show version
+	// metadata from the same session, never a previous installation.
+	rows, e := s.DB.Query(q, `SELECT d.id,d.name,d.id=$1 AS current_device,
+ coalesce(nullif(d.platform,''),a.platform,''),greatest(d.last_seen,a.last_seen) AS activity,
+ CASE WHEN s.digest IS NULL OR s.revoked THEN 'signed_out' WHEN s.expires<=$3 THEN 'expired' ELSE 'active' END AS session_state,
+ coalesce(a.version,''),coalesce(a.build,0)
+ FROM devices d
+ LEFT JOIN LATERAL (SELECT digest,revoked,expires FROM sessions WHERE device_id=d.id
+  ORDER BY revoked,expires DESC LIMIT 1) s ON true
+ LEFT JOIN announcement_devices a ON a.device_id=d.id AND a.session_digest=s.digest
+ WHERE d.account_id=$2 AND NOT d.revoked
+ ORDER BY current_device DESC, (NOT coalesce(s.revoked,true) AND s.expires>$3) DESC, activity DESC,d.id`, q.device, q.account, time.Now().Unix())
 	if e != nil {
 		return nil, e
 	}

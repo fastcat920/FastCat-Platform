@@ -1,7 +1,7 @@
 //go:build !android
 
-// fcp-tun creates one ephemeral split-tunnel adapter. It accepts no client
-// configuration, executes no external commands and cannot set a default route.
+// Fixed-purpose privileged adapter helper. --full holds a policy lease
+// until the inherited control socket closes. Never accepts network settings.
 package main
 
 import (
@@ -14,11 +14,12 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 1 || setup() != nil {
+	full := len(os.Args) == 2 && os.Args[1] == "--full"
+	if (!full && len(os.Args) != 1) || setup(full, configureDNS) != nil {
 		os.Exit(1)
 	}
 }
-func setup() error {
+func setup(full bool, dns func() error) error {
 	const name = "fastcat0"
 	invalid := errors.New("invalid helper channel")
 	if v, e := unix.GetsockoptInt(3, unix.SOL_SOCKET, unix.SO_TYPE); e != nil || v != unix.SOCK_SEQPACKET {
@@ -60,6 +61,27 @@ func setup() error {
 		}
 		if e = netlink.AddrAdd(adapter, a); e != nil {
 			return e
+		}
+	}
+	if full {
+		release, err := defaultPolicy(adapter.Attrs().Index)
+		if err != nil {
+			return err
+		}
+		defer release()
+		if err = dns(); err != nil {
+			return err
+		}
+		if err = unix.Sendmsg(3, []byte{1}, unix.UnixRights(fd), nil, unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL); err != nil {
+			return err
+		}
+		// Keep this fd open through rule cleanup, so the interface name cannot be reused.
+		var buf [1]byte
+		for {
+			_, err = unix.Read(3, buf[:])
+			if err != unix.EINTR {
+				return err
+			}
 		}
 	}
 	for _, cidr := range []string{"100.69.0.2/32", "198.18.0.0/15", "fd52:fc:1::/96"} {

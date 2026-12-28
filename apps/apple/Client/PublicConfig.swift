@@ -1,78 +1,120 @@
 import SwiftUI
 
 struct PublicConfig: View {
+  var showLanguage = true
+  var showLog = false
   @EnvironmentObject private var model: Member
   var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      #if os(tvOS)
-        InterfaceLanguagePicker()
-      #else
-        HStack {
-          Label(tr("语言"), systemImage: "globe")
-          Spacer()
-          InterfaceLanguagePicker().labelsHidden()
+    #if os(iOS)
+      if showLanguage { Section { InterfaceLanguagePicker() } }
+      Section {
+        ToolValue(value: "\(model.remote["version"].string) (\(model.remote["build"].int))") {
+          Text("FastCat")
         }
-      #endif
-      Divider()
-      Button {
-        Task { await model.checkConfiguration(manual: true) }
-      } label: {
-        HStack {
-          #if !os(tvOS)
-            Label(tr("检查更新"), systemImage: "arrow.triangle.2.circlepath")
+        Button {
+          Task { await model.checkConfiguration(manual: true) }
+        } label: {
+          HStack {
+            Text(tr("检查更新"))
             Spacer()
-          #endif
-          if model.checking { ProgressView().controlSize(.small) }
-          Text("FastCat \(model.remote["version"].string) (\(model.remote["build"].int))")
-          if !model.update.fields.isEmpty {
-            Circle().fill(.red).frame(width: 7, height: 7)
-            Text(tr("新版 {0}", model.update["version"].string))
+            if model.checking {
+              ProgressView()
+            } else if !model.update.fields.isEmpty {
+              Text(tr("新版 {0}", model.update["version"].string)).foregroundStyle(.secondary)
+            }
           }
+        }.disabled(model.checking)
+        if showLog { ToolLink(page: .log, icon: "list.bullet.rectangle") }
+      }
+      Section {
+        if let site = model.remote["sites"].items.first, let url = URL(string: site.string) {
+          SwiftUI.Link(tr("官网"), destination: url)
         }
-      }.disabled(model.checking)
-      #if !os(tvOS)
-        .buttonStyle(.plain)
-      #endif
-      #if os(macOS) && !FCP_MAC_TUNNEL
-        DesktopUpdateSettings()
-      #endif
-      #if !os(tvOS)
-        Divider()
-        HStack(spacing: 14) {
-          if let site = model.remote["sites"].items.first, let url = URL(string: site.string) {
-            SwiftUI.Link(tr("官网"), destination: url)
+        if let url = URL(string: model.remote["privacy"].string) {
+          SwiftUI.Link(tr("隐私政策"), destination: url)
+        }
+        if let url = URL(string: model.remote["terms"].string) {
+          SwiftUI.Link(tr("服务条款"), destination: url)
+        }
+      }
+    #else
+      VStack(alignment: .leading, spacing: 14) {
+        if showLanguage {
+          #if os(tvOS)
+            InterfaceLanguagePicker()
+          #else
+            HStack {
+              Label(tr("语言"), systemImage: "globe")
+              Spacer()
+              InterfaceLanguagePicker().labelsHidden()
+            }
+          #endif
+          Divider()
+        }
+        Button {
+          Task { await model.checkConfiguration(manual: true) }
+        } label: {
+          HStack {
+            #if !os(tvOS)
+              Label(tr("检查更新"), systemImage: "arrow.triangle.2.circlepath")
+              Spacer()
+            #endif
+            if model.checking { ProgressView().controlSize(.small) }
+            Text("FastCat \(model.remote["version"].string) (\(model.remote["build"].int))")
+            if !model.update.fields.isEmpty {
+              Circle().fill(.red).frame(width: 7, height: 7)
+              Text(tr("新版 {0}", model.update["version"].string))
+            }
           }
-          if let url = URL(string: model.remote["privacy"].string) {
-            SwiftUI.Link(tr("隐私政策"), destination: url)
-          }
-          if let url = URL(string: model.remote["terms"].string) {
-            SwiftUI.Link(tr("服务条款"), destination: url)
-          }
-        }.font(.footnote).frame(maxWidth: .infinity)
-      #endif
-    }.font(.subheadline).frame(maxWidth: .infinity)
+        }.disabled(model.checking)
+          #if !os(tvOS)
+            .buttonStyle(.plain)
+          #endif
+        #if os(macOS) && !FCP_MAC_TUNNEL
+          DesktopUpdateSettings()
+        #endif
+        #if !os(tvOS)
+          Divider()
+          HStack(spacing: 14) {
+            if let site = model.remote["sites"].items.first, let url = URL(string: site.string) {
+              SwiftUI.Link(tr("官网"), destination: url)
+            }
+            if let url = URL(string: model.remote["privacy"].string) {
+              SwiftUI.Link(tr("隐私政策"), destination: url)
+            }
+            if let url = URL(string: model.remote["terms"].string) {
+              SwiftUI.Link(tr("服务条款"), destination: url)
+            }
+          }.font(.footnote).frame(maxWidth: .infinity)
+        #endif
+      }.font(.subheadline).frame(maxWidth: .infinity)
+    #endif
   }
 }
 
 struct RequiredUpdate: View {
   @EnvironmentObject private var model: Member
   var body: some View {
-    VStack(spacing: 20) {
+    ClientStatus {
       Image(systemName: "arrow.down.app").font(.largeTitle)
-      Text(model.updatePolicy["title"].string.isEmpty ? tr("请更新 FastCat") : model.updateTitle).font(.title)
+      Text(model.updatePolicy["title"].string.isEmpty ? tr("请更新 FastCat") : model.updateTitle).font(
+        .title)
       Text(model.updateDescription)
       #if os(macOS) && !FCP_MAC_TUNNEL
         DesktopUpdateButton(model: model).buttonStyle(.borderedProminent)
       #else
         if let url = URL(string: model.update["artifact"]["url"].string) {
-          SwiftUI.Link(tr("前往更新"), destination: url).buttonStyle(.borderedProminent)
+          SwiftUI.Link(tr("前往更新"), destination: url).clientPrimaryAction()
         }
       #endif
       Button(tr("重新检查")) { Task { await model.checkConfiguration(manual: true) } }.disabled(
         model.checking)
       if model.connected { Button(tr("断开连接")) { Task { await model.toggle() } } }
       if model.signedIn { Button(tr("退出登录")) { Task { await model.logout() } } }
-    }.padding(24)
+    }
+    #if !os(iOS)
+      .padding(24)
+    #endif
   }
 }
 
@@ -98,7 +140,9 @@ struct RequiredUpdate: View {
           Label(tr("已验证安装包"), systemImage: "checkmark.shield").foregroundColor(.green)
           if model.update["installation"].string != "verified" {
             Text(tr("安装包已校验。打开文件夹后，请按系统提示安装。")).foregroundStyle(.secondary)
-          } else if model.connected { Text(tr("安装时将短暂断开连接。")).foregroundStyle(.secondary) }
+          } else if model.connected {
+            Text(tr("安装时将短暂断开连接。")).foregroundStyle(.secondary)
+          }
         } else {
           ProgressView(value: Double(received), total: Double(max(1, total)))
           Text(
@@ -133,7 +177,8 @@ struct RequiredUpdate: View {
               .buttonStyle(.borderedProminent)
           }
         }.disabled(closing)
-      }.frame(minWidth: 380, idealWidth: 440, alignment: .leading).padding(24).interactiveDismissDisabled()
+      }.frame(minWidth: 380, idealWidth: 440, alignment: .leading).padding(24)
+        .interactiveDismissDisabled()
         .task(id: attempt) { await run() }
     }
     private func reason(_ p: Value) -> String {
@@ -165,7 +210,8 @@ struct RequiredUpdate: View {
             #if canImport(Sparkle)
               if let consent = model.foregroundInstall, model.showDownload, NSApp.isActive,
                 consent["build"]?.int == expected["build"]?.int,
-                consent["revision"]?.int == expected["revision"]?.int, !model.connecting {
+                consent["revision"]?.int == expected["revision"]?.int, !model.connecting
+              {
                 model.foregroundInstall = nil
                 Task { await model.installer.install(model, request: consent, silent: false) }
               }

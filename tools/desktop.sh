@@ -18,4 +18,10 @@ target="build/native/$os-$arch"
 mkdir -p "$target"
 bootstrap=$(go run ./cmd/fcp-config bootstrap "$FCP_OSS_BOOTSTRAP"|base64|tr -d '\n\r')
 CGO_ENABLED=0 GOARCH="$arch" GOOS="$os" go build -trimpath -mod=readonly -ldflags "$flags -X main.packed=$bootstrap -X main.packageVersion=fastcat-version:$FCP_VERSION+$FCP_BUILD" -o "$target/$name" ./apps/desktop
+if [[ $os == linux ]]; then
+ CGO_ENABLED=0 GOARCH="$arch" GOOS=linux go build -trimpath -mod=readonly -ldflags "-s -w" -o "$target/fcp-tun" ./cmd/fcp-tun
+fi
+if [[ $os == windows ]]; then
+ CGO_ENABLED=0 GOARCH="$arch" GOOS=windows go build -trimpath -mod=readonly -ldflags "-s -w" -o "$target/FastCatTunnel.exe" ./cmd/fcp-tunnel-service
+fi
 echo "PASS native $os $arch"

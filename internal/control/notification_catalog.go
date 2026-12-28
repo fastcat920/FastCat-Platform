@@ -3,6 +3,7 @@ package control
 // Keys and deep links are defined by the platform. Templates only accept
 // this event's declared business fields. No arbitrary external URLs.
 func init() {
+	noticeCatalog["account.broadcast"] = noticeSpec{"服务群发", "user", "inbox", noticeText{"{subject}", "{detail}"}, noticeText{"{subject}", "{detail}"}, []string{"subject", "detail"}}
 	noticeCatalog["account.welcome"] = noticeSpec{"注册成功", "user", "home", noticeText{"注册成功", "账号已开通，前往首页选择节点。"}, noticeText{"Welcome to FastCat", "Your account is ready. Choose a node on the home screen."}, []string{}}
 	noticeCatalog["account.device"] = noticeSpec{"新设备登录", "user", "devices", noticeText{"新设备登录", "有新设备登录，请在设备管理中核对。"}, noticeText{"New device sign-in", "Review the new sign-in under Devices."}, []string{}}
 	noticeCatalog["account.revoked"] = noticeSpec{"设备已移除", "user", "devices", noticeText{"设备已移除", "账号关联的设备已移除。"}, noticeText{"Device removed", "A device was removed from your account."}, []string{}}

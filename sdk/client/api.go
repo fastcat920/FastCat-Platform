@@ -21,6 +21,7 @@ import (
 )
 
 type Client struct {
+	Rules    *RuleCache
 	Origins  *Origins
 	Version  string
 	Build    int64
@@ -57,8 +58,16 @@ func (c Client) Request(ctx context.Context, method, path string, input any) (*h
 	if c.Agent != "" {
 		req.Header.Set("X-FCP-Agent", c.Agent)
 	}
+	if (path == "/v1/client/network" || path == "/v1/client/overview") && c.Rules != nil {
+		req.Header.Set("X-FCP-Rules", "1")
+		v := c.Rules.Status()
+		req.Header.Set("X-FCP-Rule-State", fmt.Sprintf("%d/%s", v.Revision, v.State))
+	}
 	if c.Platform != "" {
 		req.Header.Set("X-FCP-Platform", c.Platform)
+	}
+	if path == "/v1/support/send" && c.Version != "" {
+		req.Header.Set("X-FCP-Version", c.Version)
 	}
 	if path == "/v1/account/notifications/sync" && c.Version != "" && c.Build > 0 {
 		req.Header.Set("X-FCP-Version", c.Version)
@@ -92,6 +101,7 @@ func (c Client) NetworkIfChanged(ctx context.Context, previous string) (api.Netw
 	var n api.Network
 	err := c.do(ctx, "GET", "/v1/client/network", nil, &n, previous)
 	if errors.Is(err, notModified) {
+		c.Rules.Poll(c, nil, false)
 		return api.Network{}, false, nil
 	}
 	if err != nil {
@@ -100,6 +110,10 @@ func (c Client) NetworkIfChanged(ctx context.Context, previous string) (api.Netw
 	if raw, e := hex.DecodeString(n.Version); e != nil || len(raw) != 32 || n.Lines == nil {
 		return api.Network{}, false, errors.New("incomplete network response")
 	}
+	if !validRouting(n) {
+		return api.Network{}, false, errors.New("invalid client routing")
+	}
+	c.Rules.Poll(c, n.Library, false)
 	return n, n.Version != previous, nil
 }
 
@@ -163,6 +177,10 @@ func (c Client) single(ctx context.Context, method, path string, input, out any,
 		_, e = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		return e
 	}
+	if file, ok := out.(*ruleBytes); ok {
+		file.b, e = io.ReadAll(io.LimitReader(resp.Body, int64(file.limit)+1))
+		return e
+	}
 	return dec.Decode(out)
 }
 func (c *Client) Login(ctx context.Context, email, password, name string) (api.Session, error) {
@@ -186,4 +204,11 @@ func (c Client) Grant(ctx context.Context, line string) (api.Grant, error) {
 	var g api.Grant
 	e := c.Do(ctx, "POST", "/v1/client/grants", api.RequestGrant{Line: line}, &g)
 	return g, e
+}
+
+func validRouting(n api.Network) bool {
+	if n.Routing == nil {
+		return n.RoutingDigest == ""
+	}
+	return n.Routing.Valid() && n.Routing.Digest() == n.RoutingDigest
 }

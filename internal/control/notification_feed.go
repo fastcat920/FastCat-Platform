@@ -19,6 +19,7 @@ func (s *Server) feedRoutes(m *http.ServeMux) {
 }
 
 type noticeProfile struct {
+	Topics      []memberTopic     `json:"topics,omitempty"`
 	Revision    int64             `json:"revision"`
 	Preferences noticePreferences `json:"preferences"`
 }
@@ -28,12 +29,15 @@ func (s *Server) notificationPreferences(q *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if q.account == "" {
+		uid = preferenceOwner(uid, "support")
+	}
 	if q.r.Method == "GET" {
 		p, rev, err := noticePrefs(q, s.DB, uid)
 		if err != nil {
 			return nil, err
 		}
-		return noticeProfile{rev, p}, nil
+		return map[string]any{"preferences": p, "revision": rev, "topics": memberTopics}, nil
 	}
 	var data noticeProfile
 	if q.decode(&data) != nil {
@@ -98,12 +102,21 @@ func (s *Server) noticeIdentity(q *request) (string, []string, error) {
 	return uid, scopes, nil
 }
 
+// Aggregate over the complete visible inbox, independent of page size. Home
+// owns the inbox total. Profile adds live chat unread on the client, so a
+// support.reply notification must not also be counted as a profile item.
+const noticeTabs = `jsonb_build_object(
+ 'store',count(*) FILTER (WHERE m.destination IN ('store','coupons')),
+ 'invite',count(*) FILTER (WHERE m.destination='invite'),
+ 'profile',count(*) FILTER (WHERE m.destination IN ('orders','devices','gifts','wallet','releases')))`
+
 const noticeScope = `m.visible AND m.recipient=$1 AND m.audience=ANY($2::text[])`
 
 func (s *Server) noticeFeed(q *request) (any, error) {
 	var in struct {
-		Before  int64
-		Message int64
+		Before       int64
+		Message      int64
+		MessagesOnly bool
 	}
 	if q.r.Method == "POST" && (q.decode(&in) != nil || in.Before < 0 || in.Message < 0 || in.Before > 0 && in.Message > 0) {
 		return nil, bad
@@ -113,10 +126,10 @@ func (s *Server) noticeFeed(q *request) (any, error) {
 		return nil, err
 	}
 	var raw json.RawMessage
-	err = s.DB.QueryRow(q, `SELECT jsonb_build_object('rewards',true,'unread',(SELECT count(*) FROM notification_messages m WHERE `+noticeScope+` AND m.read_at=0 AND ann_inbox(m.recipient,$5,m.resource,m.ann_round)),
+	err = s.DB.QueryRow(q, `SELECT (SELECT jsonb_build_object('rewards',true,'unread',count(*),'unreadByTab',`+noticeTabs+`) FROM notification_messages m WHERE `+noticeScope+` AND m.read_at=0 AND ann_inbox(m.recipient,$5,m.resource,m.ann_round,$6)) || jsonb_build_object(
  'items',COALESCE((SELECT jsonb_agg(t ORDER BY t.id DESC) FROM (
  SELECT m.id,e.kind,m.title,m.body,m.destination,m.resource,m.created,m.read_at AS read,m.received
- FROM notification_messages m JOIN notification_events e ON m.event_id=e.id WHERE `+noticeScope+` AND ann_inbox(m.recipient,$5,m.resource,m.ann_round) AND ($3::bigint=0 OR m.id<$3) AND ($4::bigint=0 OR m.id=$4) ORDER BY m.id DESC LIMIT 50) t),'[]'::jsonb))`, uid, scopes, in.Before, in.Message, q.device).Scan(&raw)
+ FROM notification_messages m JOIN notification_events e ON m.event_id=e.id WHERE `+noticeScope+` AND ann_inbox(m.recipient,$5,m.resource,m.ann_round,$6) AND (NOT $7::boolean OR m.destination <> 'announcement') AND ($3::bigint=0 OR m.id<$3) AND ($4::bigint=0 OR m.id=$4) ORDER BY m.id DESC LIMIT 50) t),'[]'::jsonb))`, uid, scopes, in.Before, in.Message, q.device, time.Now().Unix(), in.MessagesOnly && in.Message == 0 && q.account != "").Scan(&raw)
 	return raw, err
 }
 func (s *Server) noticeReceipt(q *request) (any, error) {
@@ -143,7 +156,7 @@ func (s *Server) noticeReceipt(q *request) (any, error) {
 		}
 		_, err := tx.Exec(q, `UPDATE notification_messages m SET received=CASE WHEN received=0 THEN $4 ELSE received END,
  read_at=CASE WHEN $5 AND read_at=0 THEN $4 ELSE read_at END
- WHERE `+noticeScope+` AND m.id=ANY($3::bigint[]) AND ann_inbox(m.recipient,$6,m.resource,m.ann_round) AND (received=0 OR ($5 AND read_at=0))`, uid, scopes, in.IDs, now, in.Read, q.device)
+ WHERE `+noticeScope+` AND m.id=ANY($3::bigint[]) AND ann_inbox(m.recipient,$6,m.resource,m.ann_round,$4) AND (received=0 OR ($5 AND read_at=0))`, uid, scopes, in.IDs, now, in.Read, q.device)
 		return err
 	})
 	return true, err

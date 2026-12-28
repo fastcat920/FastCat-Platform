@@ -96,3 +96,31 @@
 :is(.richBox .ProseMirror, .reading, .formatMenu) :is(h6, [data-level='6']) {
   font-size: 0.92em;
 }
+
+:is(.reading, .richBox .ProseMirror) [data-align='center'],
+:is(.reading, .richBox .ProseMirror)
+  li:has(> :is(p, h1, h2, h3, h4, h5, h6):first-child[data-align='center']) {
+  text-align: center;
+}
+:is(.reading, .richBox .ProseMirror) [data-align='right'],
+:is(.reading, .richBox .ProseMirror)
+  li:has(> :is(p, h1, h2, h3, h4, h5, h6):first-child[data-align='right']) {
+  text-align: right;
+}
+:is(.reading, .richBox .ProseMirror) [data-align='left'] {
+  text-align: left;
+}
+:is(.reading, .richBox .ProseMirror)
+  li:is(
+    [data-align='center'],
+    [data-align='right'],
+    :has(> :is(p, h1, h2, h3, h4, h5, h6):first-child:is([data-align='center'], [data-align='right']))
+  ) {
+  list-style-position: inside;
+}
+
+:is(.reading, .richBox .ProseMirror)
+  li
+  > :is(p, h1, h2, h3, h4, h5, h6):first-child:is([data-align='center'], [data-align='right']) {
+  display: inline;
+}

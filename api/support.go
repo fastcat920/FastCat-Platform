@@ -1,6 +1,10 @@
 package api
 
 type Thread struct {
+	Note          string `json:"note,omitempty"`
+	Preview       string `json:"preview,omitempty"`
+	Awaiting      bool   `json:"awaiting,omitempty"`
+	Overdue       bool   `json:"overdue,omitempty"`
 	Subject       string `json:"subject,omitempty"`
 	Progress      string `json:"progress,omitempty"`
 	Priority      int    `json:"priority"`
@@ -14,7 +18,9 @@ type Thread struct {
 	WaitingSince  int64  `json:"waiting_since,omitempty"`
 	ID            string `json:"id"`
 	Member        bool   `json:"member"`
+	Avatar        []byte `json:"avatar,omitempty"`
 	Label         string `json:"label"`
+	OwnerAvatar   []byte `json:"owner_avatar,omitempty"`
 	OwnerID       string `json:"owner_id,omitempty"`
 	Owner         string `json:"owner"`
 	Assigned      bool   `json:"assigned"`
@@ -29,11 +35,12 @@ type Thread struct {
 	RefreshID     string `json:"refresh_id,omitempty"`
 }
 type ChatPost struct {
-	Round  int64  `json:"round,omitempty"`
-	Thread string `json:"thread"`
-	Key    string `json:"key"`
-	Text   string `json:"text"`
-	Image  []byte `json:"image,omitempty"`
+	ReplyTo int64  `json:"reply_to,omitempty"`
+	Round   int64  `json:"round,omitempty"`
+	Thread  string `json:"thread"`
+	Key     string `json:"key"`
+	Text    string `json:"text"`
+	Image   []byte `json:"image,omitempty"`
 }
 type ChatMessage struct {
 	Source string `json:"source"`
@@ -56,15 +63,23 @@ type ChatCursor struct {
 	After  int64  `json:"after,omitempty"`
 }
 type ChatPage struct {
-	Thread   Thread        `json:"thread"`
-	Messages []ChatMessage `json:"messages"`
-	More     bool          `json:"more"`
+	Quotes        map[string]ChatMessage `json:"quotes,omitempty"`
+	Assistance    string                 `json:"assistance,omitempty"`
+	AssistanceSeq int64                  `json:"assistance_seq,omitempty"`
+	// Sender references are page-local sequence numbers, never staff IDs.
+	Speakers  map[string]string `json:"speakers,omitempty"`
+	Portraits map[string][]byte `json:"portraits,omitempty"`
+	OwnKeys   map[string]string `json:"own_keys,omitempty"`
+	Thread    Thread            `json:"thread"`
+	Messages  []ChatMessage     `json:"messages"`
+	More      bool              `json:"more"`
 }
 type ChatRead struct {
 	Thread string `json:"thread"`
 	Seq    int64  `json:"seq"`
 }
 type Consent struct {
+	Round   int64  `json:"round,omitempty"`
 	Thread  string `json:"thread"`
 	Scope   string `json:"scope"`
 	Seconds int64  `json:"seconds"`

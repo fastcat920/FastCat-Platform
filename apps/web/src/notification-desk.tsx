@@ -317,31 +317,21 @@ export function useDeskShift() {
 export function DutySettings({ data, failed, report }: ReturnType<typeof useDeskShift>) {
   const { api, notify } = useApp()
   const [edit, set] = useState<Duty>()
-  const { busy, submit, run } = useTask()
-  if (failed && !data) return <button onClick={() => void report(true)}>重试同步值班状态</button>
+  const { busy, submit } = useTask()
+  if (failed && !data) return <button onClick={() => void report(true)}>重试同步在线状态</button>
   if (!data || !data.allowed)
     return data?.seat_enabled === false ? <small>坐席已停用，请联系主管</small> : null
   const save = async (next: Duty) => {
     try {
       await api.request(dutyPath, next)
       set(undefined)
-      notify('值班设置已保存')
+      notify('在线状态已保存')
     } finally {
       await report(!document.hidden)
     }
   }
   const { settings } = data
-  const state = failed
-    ? '状态同步失败'
-    : !data.active
-      ? '未值班'
-      : !settings.autoAssign
-        ? '手动接待'
-        : !data.dispatch_enabled
-          ? '全局派单暂停'
-          : data.available
-            ? '可自动接单'
-            : '接待已满'
+  const state = failed ? '同步失败' : settings.mode === 'busy' ? '忙碌' : data.active ? '在线' : '离线'
   const stale = edit && edit.revision !== settings.revision
   const hhmm = (v: number) =>
     [Math.floor(v / 60), v % 60].map((n) => String(n).padStart(2, '0')).join(':')
@@ -349,28 +339,17 @@ export function DutySettings({ data, failed, report }: ReturnType<typeof useDesk
   return (
     <>
       <div className="deskShift">
-        <button aria-label="值班设置" onClick={() => set(settings)} disabled={busy}>
-          {state} · 设置
+        <button aria-label="在线状态" data-state={state} onClick={() => set(settings)} disabled={busy}>
+          <span aria-hidden="true">●</span> {state} ﹀
         </button>
-        {failed ? (
+        {failed && (
           <button disabled={busy} onClick={() => void report(true)}>
             重试
           </button>
-        ) : (
-          (settings.mode === 'auto' || settings.mode === 'off') && (
-            <button
-              disabled={busy}
-              onClick={() =>
-                run(() => save({ ...settings, mode: settings.mode === 'auto' ? 'off' : 'auto' }))
-              }
-            >
-              {settings.mode === 'auto' ? '暂停接待' : '在线值班'}
-            </button>
-          )
         )}
       </div>
       {edit && (
-        <Modal title="值班设置" close={() => set(undefined)} locked={busy}>
+        <Modal title="在线状态" close={() => set(undefined)} locked={busy}>
           <form className="stack" onSubmit={submit(() => save(edit))}>
             <small role="status">
               {failed
@@ -378,7 +357,7 @@ export function DutySettings({ data, failed, report }: ReturnType<typeof useDesk
                 : [
                     data.foreground ? '前台在线' : '前台离线',
                     data.pushable ? '已登记推送' : '未登记推送',
-                    data.active ? '值班中' : '未值班',
+                    data.available ? '可自动接单' : state,
                     state,
                   ]
                     .filter((v, i, a) => a.indexOf(v) === i)
@@ -390,12 +369,17 @@ export function DutySettings({ data, failed, report }: ReturnType<typeof useDesk
               </button>
             )}
             <label>
-              接收时间
-              <select value={edit.mode} onChange={(e) => set({ ...edit, mode: e.target.value })}>
-                <option value="auto">工作台在前台时</option>
-                <option value="on">始终值班</option>
+              接待状态
+              <select
+                aria-label="接待状态"
+                value={edit.mode}
+                onChange={(e) => set({ ...edit, mode: e.target.value })}
+              >
+                <option value="auto">在线（跟随前台）</option>
+                <option value="busy">忙碌</option>
+                <option value="off">离线</option>
+                <option value="on">始终在线</option>
                 <option value="schedule">每天固定时段</option>
-                <option value="off">暂停接待</option>
               </select>
             </label>
             {edit.mode === 'schedule' && (
@@ -426,7 +410,7 @@ export function DutySettings({ data, failed, report }: ReturnType<typeof useDesk
                 checked={edit.autoAssign}
                 onChange={(e) => set({ ...edit, autoAssign: e.target.checked })}
               />
-              值班期间自动接待
+              在线时自动接待
             </label>
             {!data.dispatch_enabled && (
               <small>全局派单已暂停，仍可手动接待。开启全局派单后将按个人设置接单。</small>
@@ -447,9 +431,11 @@ export function DutySettings({ data, failed, report }: ReturnType<typeof useDesk
             <small>
               {edit.mode === 'auto'
                 ? '离开工作台后停止自动接单，仍可接收已开启的推送。'
-                : edit.mode === 'off'
-                  ? '暂停后，已接手的会话仍需你处理或退回队列。'
-                  : '值班时段内，即使工作台不在前台也可接单。'}
+                : edit.mode === 'busy'
+                  ? '暂停新派单，保留已有会话和消息提醒。'
+                  : edit.mode === 'off'
+                    ? '暂停后，已接手的会话仍需你处理或退回队列。'
+                    : '在线时段内，即使工作台不在前台也可接单。'}
               同时接待上限为 {data.max_capacity} 人。
             </small>
             {edit.mode === 'schedule' && edit.start === edit.end && (
@@ -461,7 +447,7 @@ export function DutySettings({ data, failed, report }: ReturnType<typeof useDesk
               }
               className="primary"
             >
-              保存值班设置
+              保存在线状态
             </button>
           </form>
         </Modal>

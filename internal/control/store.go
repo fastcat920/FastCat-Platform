@@ -60,7 +60,11 @@ func (s *Server) storeRoutes(m *http.ServeMux) {
 }
 func (s *Server) setProduct(q *request) (any, error) {
 	var p api.Product
-	if q.decode(&p) != nil || !shortName.MatchString(p.Plan) || !pricing.ProductValid(p) {
+	if q.decode(&p) != nil {
+		return nil, bad
+	}
+	subscriptionPrices(&p)
+	if !shortName.MatchString(p.Plan) || !pricing.ProductValid(p) {
 		return nil, bad
 	}
 	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
@@ -314,7 +318,7 @@ func (s *Server) checkout(q *request) (any, error) {
 		}
 		result = api.Order{ID: id(), State: "pending", Quote: quote, Created: now, Expires: now + 900}
 		// Do not accept a late payment as a new purchase when the
-		// customer confirmed a renewal or an in-period traffic reset.
+		// customer confirmed a renewal.
 		if quote.PreviousUntil > 0 {
 			result.Expires = min(result.Expires, quote.PreviousUntil)
 		}

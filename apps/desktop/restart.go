@@ -53,7 +53,8 @@ func (a *app) resumeConnection() (page, error) {
 	}
 	a.status = r.State
 	a.selected, a.group = r.State.PreferredLine, r.State.PreferredGroup
-	a.adapter, a.system = r.Mode == "adapter", r.System
+	a.fullTunnel = r.Mode == "tun"
+	a.adapter, a.system = a.fullTunnel || r.Mode == "adapter", r.System
 	if a.page == "home" {
 		p, e := a.home()
 		p.notice = tr("已恢复连接")

@@ -19,7 +19,10 @@ const thread = {
 }
 const profile = {
   member_no: 123,
-  email: 'b***@example.invalid',
+  balance: 1234,
+  commission: 567,
+  avatar: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4//8/AwAI/AL+KDvZAAAAAElFTkSuQmCC',
+  email: 'billing.member@example.invalid',
   state: 'active',
   plan: '体验套餐',
   quota: 53687091200,
@@ -63,6 +66,7 @@ const { page, browser, login, button, failures } = await supportPage(['desk'], (
       channel: 'client',
       round: 2,
       member: true,
+      environment: { kind: 'web', os: 'macOS', version: 'Safari 18.2' },
       profile,
       orders: [
         {
@@ -95,7 +99,17 @@ try {
   await page.setViewportSize({ width: 1480, height: 900 })
   await login('desk')
   await page.getByText('测试会员', { exact: true }).first().click()
-  await page.getByText('b***@example.invalid').waitFor()
+  await page.getByText('billing.member@example.invalid').waitFor()
+  await page.getByText(/12\.34/).waitFor()
+  await page.getByText(/5\.67/).waitFor()
+  await page.getByText('Safari 18.2').waitFor()
+  await page.getByText('macOS', { exact: true }).waitFor()
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (s) => { window.copiedEmail = s } } })
+  })
+  await page.getByRole('button', { name: '复制邮箱' }).click()
+  assert.equal(await page.evaluate(() => window.copiedEmail), profile.email)
+  await page.locator('.deskIdentity img').evaluate((img) => img.decode())
   await page.getByText(/尾号 001123.*19.99/).waitFor()
   const ys = await page
     .locator('.deskFactTabs button')

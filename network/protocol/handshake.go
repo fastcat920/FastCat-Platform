@@ -132,6 +132,19 @@ func bound(ctx context.Context, s *quic.Stream) func() {
 
 // Dial requires normal certificate validation, using the supplied trust roots
 // or the system trust store. It never sends a grant as 0-RTT data.
+type diagnosticKey struct{}
+
+// ObserveDial attaches an optional, concurrency-safe timing observer. It never
+// receives endpoints, tokens or device identities.
+func ObserveDial(ctx context.Context, fn func(string, time.Duration, error)) context.Context {
+	return context.WithValue(ctx, diagnosticKey{}, fn)
+}
+func recordStage(ctx context.Context, name string, start time.Time, err error) {
+	if fn, _ := ctx.Value(diagnosticKey{}).(func(string, time.Duration, error)); fn != nil {
+		fn(name, time.Since(start), err)
+	}
+}
+
 func Dial(ctx context.Context, addr, serverName string, roots *x509.CertPool, grant []byte, signer Signer) (*quic.Conn, error) {
 	if ctx == nil || serverName == "" || signer == nil || len(grant) == 0 || len(grant) > maxGrant {
 		return nil, ErrFrame
@@ -140,11 +153,16 @@ func Dial(ctx context.Context, addr, serverName string, roots *x509.CertPool, gr
 	if err != nil {
 		return nil, fmt.Errorf("device key: %w", err)
 	}
+	start := time.Now()
 	c, err := DialPeer(ctx, addr, serverName, roots, nil)
+	recordStage(ctx, "transport", start, err)
 	if err != nil {
 		return nil, fmt.Errorf("secure dial: %w", err)
 	}
-	if err = authenticate(ctx, c, grant, pub, signer); err != nil {
+	start = time.Now()
+	err = authenticate(ctx, c, grant, pub, signer)
+	recordStage(ctx, "deviceProof", start, err)
+	if err != nil {
 		c.CloseWithError(1, "authentication failed")
 		return nil, err
 	}

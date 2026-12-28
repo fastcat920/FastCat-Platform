@@ -152,7 +152,7 @@ func (s *Server) assignOrder(q *request) (any, error) {
 		Expires  int64
 		Key      string
 	}
-	if q.decode(&v) != nil || email(v.Email) == "" || (v.Cart.Action != "purchase" && v.Cart.Action != "reset") {
+	if q.decode(&v) != nil || email(v.Email) == "" || v.Cart.Action != "purchase" {
 		return nil, bad
 	}
 	copy := *q
@@ -197,8 +197,8 @@ func (s *Server) sortRecords(q *request) (any, error) {
 
 func (s *Server) batchMembers(q *request) (any, error) {
 	var v struct {
-		Action, Reason, Group, Subject, Body string
-		Members                              []struct {
+		Action, Reason, Group, Subject, Body, BatchKey string
+		Members                                        []struct {
 			ID       string
 			Revision int64
 		}
@@ -224,6 +224,13 @@ func (s *Server) batchMembers(q *request) (any, error) {
 		}
 	}
 	switch v.Action {
+	case "broadcast":
+		if !q.staff.HasRole("manager") {
+			return nil, forbidden
+		}
+		if !shortName.MatchString(v.BatchKey) || len(v.BatchKey) < 16 || strings.TrimSpace(v.Subject) == "" || strings.ContainsAny(v.Subject, "\r\n") || len(v.Subject) > 180 || strings.TrimSpace(v.Body) == "" || len([]rune(v.Body)) > 300 {
+			return nil, bad
+		}
 	case "mail":
 	case "suspend", "restore", "close", "signout", "group":
 	default:
@@ -243,6 +250,15 @@ func (s *Server) batchMembers(q *request) (any, error) {
 				return conflict
 			}
 			ids = append(ids, m.ID)
+			if v.Action == "broadcast" {
+				if suspended {
+					return conflict
+				}
+				if _, e := tx.Exec(q, `SELECT notify_enqueue('account.broadcast',$1,$2,jsonb_build_object('subject',$3::text,'detail',$4::text))`, q.staff.ID+"/"+v.BatchKey, m.ID, v.Subject, v.Body); e != nil {
+					return e
+				}
+				continue
+			}
 			if v.Action == "close" {
 				copy := *q
 				copy.account = m.ID

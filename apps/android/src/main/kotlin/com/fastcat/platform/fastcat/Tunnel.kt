@@ -72,7 +72,9 @@ class Tunnel : VpnService() {
                 .setMtu(1400)
                 .addAddress("100.69.0.1", 32)
                 .addAddress("fd52:fc::1", 128)
-                .addDisallowedApplication(packageName)
+        val config = JSONObject(body)
+        val only = !Core.lab && config.optBoolean("onlySelected")
+        if (!only) builder.addDisallowedApplication(packageName)
         if (Core.lab) {
             // Only the explicitly queried lab resolver and its first A/AAAA records.
             // Never set a system DNS server or capture unrelated app traffic here.
@@ -82,13 +84,21 @@ class Tunnel : VpnService() {
                 .addRoute("fd52:fc:1::1", 128)
         } else {
             builder.addRoute("0.0.0.0", 0).addRoute("::", 0).addDnsServer("100.69.0.2")
-            val excluded = JSONObject(body).optJSONArray("exclude")
+            var added = 0
+            val excluded = config.optJSONArray("exclude")
             if (excluded != null) {
                 require(excluded.length() <= 100)
-                for (i in 0 until excluded.length()) builder.addDisallowedApplication(
-                    excluded.getString(i)
-                )
+                for (i in 0 until excluded.length()) {
+                    val id = excluded.getString(i)
+                    if (id == packageName) continue
+                    try {
+                        if (only) builder.addAllowedApplication(id) else builder.addDisallowedApplication(id)
+                        added++
+                    }
+                    catch (_: android.content.pm.PackageManager.NameNotFoundException) { /* uninstalled */ }
+                }
             }
+            require(!only || added > 0)
         }
         check(!stopped.get())
         val fd = requireNotNull(builder.establish())
@@ -120,7 +130,7 @@ class Tunnel : VpnService() {
                             if (wake.revents.toInt() != 0 || stopped.get()) break
                             val n = reader.read(b)
                             if (n < 0) break
-                            if (n > 0) core.writePacket(if (n == b.size) b else b.copyOf(n))
+                            if (n > 0) core.writePacketN(b, n.toLong())
                         }
                     } finally {
                         writer.close()
@@ -136,10 +146,11 @@ class Tunnel : VpnService() {
         thread(name = "FastCat-out") {
             try {
                 val writer = FileOutputStream(fd.fileDescriptor)
+                val b = ByteArray(1400)
                 while (!stopped.get()) {
-                    val b = core.readPacket() ?: break
-                    if (b.isEmpty()) break
-                    writer.write(b)
+                    val n = core.readInto(b, true).toInt()
+                    if (n <= 0) break
+                    writer.write(b, 0, n)
                 }
             } catch (_: Exception) {
                 // The system may already have revoked the tunnel.
@@ -172,11 +183,16 @@ class Tunnel : VpnService() {
                 Core.worker.execute {
                     pendingHeartbeat = null
                     if (stopped.get() || current !== this@Tunnel) return@execute
+                    var nextCheck = 20_000L
                     val ok =
                         ticket.covered ||
-                            runCatching { Core.call("health").optBoolean("connected") }
+                            runCatching {
+                                val state = Core.call("health")
+                                nextCheck = if (state.optBoolean("recovering")) 10_000L else 30_000L
+                                state.optBoolean("connected")
+                            }
                                 .getOrDefault(false)
-                    if (!ok) shutdown() else if (!stopped.get()) Core.main.postDelayed(this, 20_000)
+                    if (!ok) shutdown() else if (!stopped.get()) Core.main.postDelayed(this, nextCheck)
                 }
             }
         }

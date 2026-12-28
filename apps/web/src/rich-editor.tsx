@@ -1,10 +1,10 @@
 import { GuidePreview } from './guide-preview'
-import { Schema } from 'prosemirror-model'
+import { Schema, type NodeSpec } from 'prosemirror-model'
 import { colors, colorName, colorTag } from './rich-colors'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { EditorView } from 'prosemirror-view'
 import { EditorState, type Command } from 'prosemirror-state'
-import { baseKeymap, setBlockType, toggleMark, chainCommands, lift } from 'prosemirror-commands'
+import { baseKeymap, toggleMark, chainCommands, lift } from 'prosemirror-commands'
 import { wrapInList, splitListItem, liftListItem } from 'prosemirror-schema-list'
 import { keymap } from 'prosemirror-keymap'
 import { history, undo, redo } from 'prosemirror-history'
@@ -16,6 +16,9 @@ import {
   defaultMarkdownSerializer as serializer,
 } from 'prosemirror-markdown'
 import {
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
   Bold,
   CodeXml,
   Maximize,
@@ -34,24 +37,76 @@ import {
 import 'prosemirror-view/style/prosemirror.css'
 import './rich-editor.css'
 
+// Store alignment on the paragraph, independently of the inline marks.
+function alignedNode(type: 'heading' | 'paragraph'): NodeSpec {
+  const spec = base.nodes[type].spec
+  return {
+    ...spec,
+    attrs: { ...spec.attrs, align: { default: 'left' } },
+    toDOM(node) {
+      const tag = type === 'heading' ? 'h' + node.attrs.level : 'p'
+      return [tag, { 'data-align': node.attrs.align }, 0]
+    },
+  }
+}
 const schema = new Schema({
-  nodes: base.spec.nodes,
+  nodes: base.spec.nodes
+    .update('heading', alignedNode('heading'))
+    .update('paragraph', alignedNode('paragraph')),
   marks: base.spec.marks.addToEnd('ink', {
     attrs: { name: {} },
     toDOM: (mark) => ['span', { class: 'ink-' + mark.attrs.name }, 0],
   }),
 })
-const writer = new MarkdownSerializer(serializer.nodes, {
-  ...serializer.marks,
-  ink: {
-    open: (_, mark) => '<span class="ink-' + mark.attrs.name + '">',
-    close: '</span>',
+// A zero-width marker lets older readers keep rendering the Markdown normally.
+const writer = new MarkdownSerializer(
+  {
+    ...serializer.nodes,
+    heading(state, node) {
+      state.write('#'.repeat(node.attrs.level) + ' ')
+      if (node.attrs.align !== 'left') state.write(`<span class="align-${node.attrs.align}"></span>`)
+      state.renderInline(node, false)
+      state.closeBlock(node)
+    },
+    paragraph(state, node) {
+      if (node.attrs.align !== 'left') state.write(`<span class="align-${node.attrs.align}"></span>`)
+      state.renderInline(node)
+      state.closeBlock(node)
+    },
   },
-})
+  {
+    ...serializer.marks,
+    ink: {
+      open: (_, mark) => '<span class="ink-' + mark.attrs.name + '">',
+      close: '</span>',
+    },
+  },
+)
 const parser = new MarkdownParser(schema, standard.tokenizer, {
   ...standard.tokens,
+  paragraph: { block: 'paragraph', getAttrs: (t) => ({ align: t.meta?.align ?? 'left' }) },
+  heading: {
+    block: 'heading',
+    getAttrs: (t) => ({ level: Number(t.tag.slice(1)), align: t.meta?.align ?? 'left' }),
+  },
   ink: { mark: 'ink', getAttrs: (t) => ({ name: t.content }) },
 })
+parser.tokenizer.core.ruler.before(
+  'inline',
+  'paragraph_alignment',
+  ({ tokens }: { tokens: Array<{ type: string; content: string; meta?: { align?: string } }> }) => {
+    for (let i = 1; i < tokens.length; i++) {
+      const block = tokens[i - 1],
+        body = tokens[i]
+      if (body.type !== 'inline' || !['heading_open', 'paragraph_open'].includes(block.type)) continue
+      const marker = /^<span class="align-(center|right|left)"><\/span>/.exec(body.content)
+      if (marker) {
+        block.meta = { ...block.meta, align: marker[1] }
+        body.content = body.content.slice(marker[0].length)
+      }
+    }
+  },
+)
 type InlineState = {
   src: string
   pos: number
@@ -110,6 +165,7 @@ function state(body: string) {
 }
 export function RichEditor({
   guide = false,
+  alignment = false,
   preview: BodyPreview,
   name = 'body',
   label = '正文',
@@ -119,6 +175,7 @@ export function RichEditor({
   initial = '',
 }: {
   guide?: boolean
+  alignment?: boolean
   preview?: React.ComponentType<{ body: string }>
   name?: string
   label?: string
@@ -197,10 +254,38 @@ export function RichEditor({
   }
   const [menu, show] = useState<'size' | 'color' | null>(null)
   const toolbar = useRef<HTMLDivElement>(null)
+  const [align, setAlign] = useState('left')
+  function alignSelection(direction: string): Command {
+    return (state, dispatch) => {
+      const { from, to } = state.selection
+      const tr = state.tr
+      state.doc.nodesBetween(from, to, (node, pos) => {
+        if (node.type === nodes.paragraph || node.type === nodes.heading) {
+          if (node.attrs.align !== direction)
+            tr.setNodeMarkup(pos, undefined, { ...node.attrs, align: direction })
+          return false
+        }
+      })
+      if (tr.docChanged) dispatch?.(tr.setStoredMarks(state.storedMarks).scrollIntoView())
+      return tr.docChanged
+    }
+  }
+  function changeLevel(level: number): Command {
+    return (state, dispatch) => {
+      const { from, to } = state.selection
+      const tr = state.tr.setBlockType(from, to, level ? nodes.heading : nodes.paragraph, (node) => ({
+        level,
+        align: node.attrs.align ?? 'left',
+      }))
+      if (tr.docChanged) dispatch?.(tr.scrollIntoView())
+      return tr.docChanged
+    }
+  }
   const [level, setLevel] = useState(0)
   const [ink, setInk] = useState('')
   function sync(s: EditorState) {
     const pos = s.selection.$from
+    setAlign(pos.parent.attrs.align ?? 'left')
     setLevel(pos.parent.type === nodes.heading ? pos.parent.attrs.level : 0)
     setInk(marks.ink.isInSet(s.storedMarks || pos.marks())?.attrs.name || '')
   }
@@ -401,11 +486,7 @@ export function RichEditor({
                     onClick={() =>
                       source
                         ? format((v) => (n ? '#'.repeat(n) + ' ' : '') + v.replace(/^#{1,6} /, ''), true)
-                        : apply(
-                            n
-                              ? setBlockType(nodes.heading, { level: n })
-                              : setBlockType(nodes.paragraph),
-                          )
+                        : apply(changeLevel(n))
                     }
                   >
                     <span data-level={n}>{n ? 'H' + n : '正文'}</span>
@@ -433,6 +514,26 @@ export function RichEditor({
               </div>
             )}
           </div>
+          {alignment &&
+            !source &&
+            (
+              [
+                ['left', '左对齐', AlignLeft],
+                ['center', '居中对齐', AlignCenter],
+                ['right', '右对齐', AlignRight],
+              ] as const
+            ).map(([value, title, Icon]) => (
+              <button
+                key={value}
+                type="button"
+                aria-label={title}
+                title={title}
+                aria-pressed={align === value}
+                onClick={() => apply(alignSelection(value))}
+              >
+                <Icon size={16} />
+              </button>
+            ))}
           {tools.map(([title, Icon, command]) => (
             <button
               key={title}

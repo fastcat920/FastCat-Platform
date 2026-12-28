@@ -54,7 +54,7 @@ private fun MainActivity.useCoupon(c: JSONObject) {
         if (options.isEmpty()) {
             val n = c.optJSONArray("periods")?.optInt(0, -1) ?: -1
             if (product.optBoolean("visible") && c.fits(id, n)) listOf(product to n) else emptyList()
-        } else options.filter { it.optString("plan") == id }.map { product to it.optInt("months") }
+        } else options.filter { it.optString("plan") == id && it.optInt("months") > 0 }.map { product to it.optInt("months") }
     }
     val select: (Int) -> Unit = { i ->
         purchase(choices[i].first, choices[i].second, c.optString("id"))
@@ -74,25 +74,6 @@ fun MainActivity.coupons() = refresh { couponSheet() }
 
 private fun MainActivity.couponSheet() {
     sheet(tr("优惠券")) {
-        val input = field(tr("优惠码"))
-        var previous = ""
-        var token = ""
-        btn(tr("领取优惠券"), true) {
-            val code = input.value.trim()
-            if (code.isEmpty()) {
-                fail("invalid_input")
-                return@btn
-            }
-            if (previous != code) {
-                previous = code
-                token = key()
-            }
-            call("claimCoupon", obj("code" to code, "key" to token)) {
-                modal?.dismiss()
-                notice(tr("已领取优惠券"))
-                coupons()
-            }
-        }
         if (snapshot.list("coupons").isEmpty()) txt(tr("暂无优惠券"), 15, hint, 20)
         snapshot.list("coupons").forEach { c ->
             val state = c.optString("state")
@@ -258,3 +239,4 @@ fun MainActivity.marketingInbox() {
         }
     }
 }
+

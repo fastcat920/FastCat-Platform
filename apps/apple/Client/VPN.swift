@@ -1,9 +1,12 @@
-#if !os(macOS) || FCP_MAC_TUNNEL
+#if !os(macOS) || FCP_MAC_TUNNEL || FCP_SYSTEM_TUNNEL
   import Foundation
   import NetworkExtension
 
   @MainActor
   final class VPN {
+    #if FCP_SYSTEM_TUNNEL
+      private let activation = MacActivation()
+    #endif
     private(set) var manager: NETunnelProviderManager?
     private var identifier: String { (Bundle.main.bundleIdentifier ?? "") + ".PacketTunnel" }
     var connected: Bool {
@@ -31,7 +34,13 @@
       try await m.saveToPreferences()
       try await m.loadFromPreferences()
       manager = m
-      try m.connection.startVPNTunnel()
+      #if FCP_SYSTEM_TUNNEL
+        let ticket = try await activation.prepare()
+        do { try m.connection.startVPNTunnel(options: ["ticket":ticket as NSString]) }
+        catch { activation.close(); throw error }
+      #else
+        try m.connection.startVPNTunnel()
+      #endif
       do {
         for _ in 0..<100 {
           try await Task.sleep(nanoseconds: 250_000_000)
@@ -46,7 +55,7 @@
     }
     // An extension may be in the middle of a system restart or be from an
     // older version. A missing reply must never block the main actor.
-    func routeStatus() async -> Value? {
+    func routeStatus(_ request: String = "route-status") async -> Value? {
       guard connected, let tunnel = manager?.connection as? NETunnelProviderSession else { return nil }
       return await withCheckedContinuation { continuation in
         let waiter = Locked<CheckedContinuation<Value?, Never>?>(continuation)
@@ -58,7 +67,7 @@
           pending?.resume(returning: value)
         }
         do {
-          try tunnel.sendProviderMessage(Data("route-status".utf8)) { data in
+          try tunnel.sendProviderMessage(Data(request.utf8)) { data in
             finish(data.flatMap { try? JSONDecoder().decode(Value.self, from: $0) })
           }
           DispatchQueue.main.asyncAfter(deadline: .now() + 2) { finish(nil) }
@@ -82,7 +91,12 @@
       // Send only an invalidation hint. The extension authenticates its own lookup.
       try? tunnel.sendProviderMessage(Data("sync-lines".utf8), responseHandler: nil)
     }
-    func disconnect() { manager?.connection.stopVPNTunnel() }
+    func disconnect() {
+      manager?.connection.stopVPNTunnel()
+      #if FCP_SYSTEM_TUNNEL
+        activation.close()
+      #endif
+    }
   }
 
 #endif

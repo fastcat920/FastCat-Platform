@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/vishvananda/netlink"
 	"io"
 	"net"
 	"os"
@@ -117,4 +118,77 @@ func TestIsolatedLinuxAdapter(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("interface survived disconnect")
+}
+
+func TestFullLinuxAdapter(t *testing.T) {
+	if os.Getenv("FCP_ISOLATED_TUN") != "1" {
+		t.Skip("isolated namespace only")
+	}
+	ifs, e := net.Interfaces()
+	if e != nil || len(ifs) != 1 || ifs[0].Name != "lo" {
+		t.Fatal("expected empty namespace")
+	}
+	if d, e := helperAdapter("/tmp/lab/fcp-tun", true); e == nil {
+		d.Close()
+		t.Fatal("accepted missing system resolver")
+	}
+	physical := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "uplink0"}}
+	if err := netlink.LinkAdd(physical); err != nil {
+		t.Fatal(err)
+	}
+	defer netlink.LinkDel(physical)
+	if err := netlink.LinkSetUp(physical); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := netlink.ParseAddr("192.0.2.1/24")
+	if err := netlink.AddrAdd(physical, a); err != nil {
+		t.Fatal(err)
+	}
+	_, dst, _ := net.ParseCIDR("0.0.0.0/0")
+	if err := netlink.RouteAdd(&netlink.Route{LinkIndex: physical.Index, Dst: dst, Scope: netlink.SCOPE_LINK}); err != nil {
+		t.Fatal(err)
+	}
+	d, e := helperAdapter("/tmp/lab/fixture", true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer d.Close()
+	bound, err := netlink.RouteGetWithOptions(net.ParseIP("203.0.113.23"), &netlink.RouteGetOptions{Oif: "uplink0"})
+	if err != nil || len(bound) != 1 || bound[0].LinkIndex != physical.Index {
+		t.Fatal("recursive tunnel", bound, err)
+	}
+	for _, ip := range []string{"203.0.113.23", "2001:db8::1"} {
+		addr := net.JoinHostPort(ip, "443")
+		conn, e := net.DialTimeout("udp", addr, time.Second)
+		if e != nil {
+			t.Fatal(ip, e)
+		}
+		conn.SetDeadline(time.Now().Add(time.Second))
+		if _, e = conn.Write([]byte("full-tunnel")); e != nil {
+			t.Fatal(e)
+		}
+		conn.Close()
+		l := d.(*lease)
+		l.SetReadDeadline(time.Now().Add(time.Second))
+		buf := make([]byte, 1600)
+		for {
+			n, e := l.Read(buf)
+			if e != nil {
+				t.Fatal(ip, n, e)
+			}
+			// Ignore unsolicited neighbour discovery from the newly created link.
+			if !bytes.HasSuffix(buf[:n], []byte("full-tunnel")) {
+				continue
+			}
+			dst := net.ParseIP(ip)
+			if n >= 40 && buf[0]>>4 == 6 && dst.Equal(net.IP(buf[24:40])) || n >= 20 && buf[0]>>4 == 4 && dst.Equal(net.IP(buf[16:20])) {
+				break
+			}
+			t.Fatal("unexpected destination", ip, n)
+		}
+	}
+	d.Close()
+	if _, e := net.InterfaceByName("fastcat0"); e == nil {
+		t.Fatal("leaked adapter")
+	}
 }

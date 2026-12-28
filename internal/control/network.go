@@ -18,7 +18,12 @@ type networkReader interface {
 }
 
 func (s *Server) networkData(q *request) (*api.Network, error) {
-	return s.networkSnapshot(q, s.DB, q.account, q.device, time.Now().Unix())
+	now := time.Now().Unix()
+	n, e := s.networkSnapshot(q, s.DB, q.account, q.device, now)
+	if e == nil {
+		s.recordRules(q, n.Library, now)
+	}
+	return n, e
 }
 func (s *Server) networkSnapshot(q *request, db networkReader, account, device string, now int64) (*api.Network, error) {
 	// Read the current route health, entitlement and public name from the
@@ -127,6 +132,15 @@ func (s *Server) networkSnapshot(q *request, db networkReader, account, device s
 		}
 	}
 	nw.Groups = nw.DisplayGroups()
+	if nw.Library, e = ruleForDevice(q, db, device); e != nil {
+		return nil, e
+	}
+	if nw.Routing, e = routeForDevice(q, db, device); e != nil {
+		return nil, e
+	}
+	if nw.Routing != nil {
+		nw.RoutingDigest = nw.Routing.Digest()
+	}
 	// Include published revisions even if a weight or routing-policy edit
 	// happened to produce the same address order for this device.
 	b, _ := json.Marshal(struct {
@@ -378,7 +392,6 @@ func (s *Server) overview(q *request) (any, error) {
 		if p.Plan == a.Plan {
 			view.Summary.Renew = active && p.Renewable && p.Offer != nil && len(p.Offer.Periods) > 0
 			view.Summary.Soon = view.Summary.Renew && view.Summary.Days <= 7
-			view.Summary.Reset = active && slices.ContainsFunc(p.Prices, func(r api.Price) bool { return r.Months == 0 && r.Amount > 0 })
 			view.CanAdvance = p.Advance && a.Used >= a.Quota-a.Quota/10 && a.ResetAt > time.Now().Unix() && a.Expires >= shift(a.ResetAt, 1)
 		}
 	}
@@ -389,9 +402,13 @@ func (s *Server) overview(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	directory := n.PublicView()
+	if n.Library != nil {
+		directory["ruleLibrary"] = n.Library
+	}
 	return struct {
 		api.WebOverview
 		Network map[string]any `json:"network"`
-	}{view, n.PublicView()}, nil
+	}{view, directory}, nil
 
 }

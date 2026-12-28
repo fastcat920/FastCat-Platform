@@ -5,9 +5,11 @@ package main
 import (
 	"errors"
 	"fmt"
+	"html"
 	"os/exec"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -17,7 +19,19 @@ import (
 // Resolve only process-lifetime functions in the system GTK 4 library.
 // All widget and main loop operations stay on the original OS thread.
 type gtkUI struct {
-	clockButton                                        uintptr
+	badges                                             badgeCounts
+	bubbles                                            map[uintptr]uintptr
+	visible                                            func(uintptr, int32)
+	chatScroll                                         uintptr
+	adjustment                                         func(uintptr) uintptr
+	currentScroll, upperScroll, pageSize               func(uintptr) float64
+	emojiIcon                                          func(uintptr, int32)
+	palette                                            uintptr
+	theme                                              string
+	powerIcon                                          func(string) uintptr
+	valign                                             func(uintptr, int32)
+	halign                                             func(uintptr, int32)
+	clockLabel                                         uintptr
 	clockRow                                           item
 	notify                                             gtkNotice
 	newProgress                                        func() uintptr
@@ -32,6 +46,7 @@ type gtkUI struct {
 	delayLabels                                        map[string]uintptr
 	retry                                              uintptr
 	buttonText                                         func(uintptr, string)
+	ellipsize                                          func(uintptr, int32)
 	buttonChild                                        func(uintptr, uintptr)
 	click, close                                       uintptr
 	newWindow                                          func() uintptr
@@ -41,8 +56,11 @@ type gtkUI struct {
 	present, destroy, unref                            func(uintptr)
 	newBox                                             func(int32, int32) uintptr
 	newScroll, newEntry, newPassword, provider, screen func() uintptr
+	newToggle                                          func(string) uintptr
+	toggleGroup                                        func(uintptr, uintptr)
+	setActiveToggle                                    func(uintptr, int32)
 	newLabel, newButton                                func(string) uintptr
-	text, style, tip, placeholder, set                 func(uintptr, string)
+	markup, text, style, tip, placeholder, set         func(uintptr, string)
 	get                                                func(uintptr) string
 	focusedWidget                                      func(uintptr) uintptr
 	hasParent                                          func(uintptr, uintptr) int32
@@ -50,7 +68,7 @@ type gtkUI struct {
 	selectText                                         func(uintptr, int32, int32)
 	position                                           func(uintptr) int32
 	align                                              func(uintptr, float32)
-	width                                              func(uintptr, int32)
+	width, justify                                     func(uintptr, int32)
 	horizontal, vertical, wrap, selectable, enable     func(uintptr, int32)
 	init                                               func() int32
 	signal                                             func(uintptr, string, uintptr, uintptr, uintptr, int32) uint64
@@ -72,14 +90,18 @@ func (g *gtkUI) bind() error {
 		return errors.New("FastCat requires GTK 4.6 or later")
 	}
 	for k, f := range map[string]any{
+		"gtk_widget_set_visible":       &g.visible,
+		"gtk_image_new_from_icon_name": &g.powerIcon, "gtk_widget_set_halign": &g.halign, "gtk_widget_set_valign": &g.valign,
 		"gtk_button_set_child": &g.buttonChild, "gtk_button_set_label": &g.buttonText,
 		"gtk_progress_bar_new": &g.newProgress, "gtk_progress_bar_set_fraction": &g.fraction,
 		"gdk_display_get_clipboard": &g.clipboard, "gdk_clipboard_set_text": &g.writeText,
 		"gtk_window_is_active": &g.isActive, "gtk_init_check": &g.init, "gtk_window_new": &g.newWindow, "gtk_window_set_title": &g.title,
 		"gtk_window_set_default_size": &g.size, "gtk_window_set_child": &g.child, "gtk_window_present": &g.present,
 		"gtk_window_destroy": &g.destroy, "gtk_box_new": &g.newBox, "gtk_box_append": &g.append, "gtk_scrolled_window_new": &g.newScroll,
-		"gtk_scrolled_window_set_child": &g.scroll, "gtk_label_new": &g.newLabel, "gtk_label_set_text": &g.text,
-		"gtk_label_set_xalign": &g.align, "gtk_label_set_wrap": &g.wrap, "gtk_label_set_wrap_mode": &g.width,
+		"gtk_scrolled_window_get_vadjustment": &g.adjustment, "gtk_adjustment_get_value": &g.currentScroll, "gtk_adjustment_get_upper": &g.upperScroll, "gtk_adjustment_get_page_size": &g.pageSize,
+		"gtk_scrolled_window_set_child": &g.scroll, "gtk_label_new": &g.newLabel, "gtk_label_set_markup": &g.markup, "gtk_label_set_text": &g.text,
+		"gtk_label_set_ellipsize": &g.ellipsize, "gtk_label_set_xalign": &g.align, "gtk_label_set_wrap": &g.wrap, "gtk_label_set_wrap_mode": &g.width, "gtk_label_set_justify": &g.justify,
+		"gtk_toggle_button_new_with_label": &g.newToggle, "gtk_toggle_button_set_group": &g.toggleGroup, "gtk_toggle_button_set_active": &g.setActiveToggle,
 		"gtk_label_set_selectable": &g.selectable, "gtk_button_new_with_label": &g.newButton, "gtk_entry_new": &g.newEntry,
 		"gtk_password_entry_new": &g.newPassword, "gtk_entry_set_placeholder_text": &g.placeholder,
 		"gtk_window_get_focus": &g.focusedWidget, "gtk_widget_is_ancestor": &g.hasParent,
@@ -98,11 +120,16 @@ func (g *gtkUI) bind() error {
 		}
 		purego.RegisterFunc(f, p)
 	}
+	// Some GTK versions do not provide the optional entry emoji affordance.
+	if symbol, err := purego.Dlsym(lib, "gtk_entry_set_show_emoji_icon"); err == nil {
+		purego.RegisterFunc(&g.emojiIcon, symbol)
+	}
 	if g.init() == 0 {
 		return errors.New("A graphical session is required")
 	}
 	style := g.provider()
 	g.css(style, `
+ .unread {color:white;background-color:#cc1f36;border-radius:20px;font-size:12px;font-weight:700;min-width:10px;min-height:20px;padding:0 5px;}
  .valid {color:`+fcSuccess+`;font-weight:600;}
  .pending {color:#c16a13;font-weight:600;}
  .workspace {padding: 18px 32px 28px;}
@@ -110,17 +137,29 @@ func (g *gtkUI) bind() error {
  .rail button {padding: 10px 14px;min-height:22px;}
  .hero {font-size:25px;font-weight:700;margin-bottom:6px;}
  .heading {font-size:17px;font-weight:600;margin-top:12px;}
+ .incoming, .outgoing {padding:10px 14px;border-radius:14px;}
+ .incoming {margin-right:40px;background-color:alpha(@theme_fg_color,0.06);}
+ .outgoing {margin-left:40px;background-color:alpha(@theme_selected_bg_color,0.18);}
+ .messageInput {min-height:42px;border-radius:14px;}
  .note {color:alpha(@theme_fg_color,0.77);font-size:13px;}
  progressbar progress {background-color:`+fcBrand+`;border-radius:6px;}
  .delay {min-width:7em;}
+ .planArea {min-height:56px;padding:8px 0;}
  .status {color:alpha(@theme_fg_color,0.75);margin:6px 8px;min-height:20px;}
  .button,.primary {padding:8px 14px;min-height:24px;border-radius:12px;}
  .primary {font-weight:700;min-height:32px;background-image:none;background-color:`+fcBrand+`;color:white;}
  .primary:hover {background-color:#2645b0;}
+ .primary.power {min-width:142px;min-height:142px;padding:0;border-radius:999px;}
+ .primary.power.live {background-color:#048569;}
+ .primary.power.live:hover {background-color:#036f58;}
+ .power label {font-variant-numeric:tabular-nums;}
  .form {padding:6px 12px;min-height:29px;border-radius:10px;}
  .preview {min-height:230px;margin:6px;}
  `, -1)
 	g.install(g.screen(), style, 600)
+	g.palette = g.provider()
+	g.install(g.screen(), g.palette, 601)
+	g.unref(g.palette)
 	g.unref(style)
 	g.win = g.newWindow()
 	g.title(g.win, "FastCat")
@@ -153,6 +192,60 @@ func (g *gtkUI) bind() error {
 	g.signal(g.win, "close-request", g.close, 0, 0, 0)
 	return nil
 }
+
+// Only emit known Pango attributes. All user-supplied text is literal.
+func planMarkup(r item, dark bool, trimBreak bool) string {
+	var b strings.Builder
+	sizes := [...]string{"", "200%", "170%", "145%", "123%", "107%", "92%"}
+	for i, run := range r.runs {
+		if trimBreak && i == len(r.runs)-1 {
+			run.Text = strings.TrimSuffix(run.Text, "\n")
+		}
+		s := html.EscapeString(run.Text)
+		if run.Bold {
+			s = "<b>" + s + "</b>"
+		}
+		if run.Italic {
+			s = "<i>" + s + "</i>"
+		}
+		if run.Heading > 0 && run.Heading < len(sizes) {
+			s = `<span size="` + sizes[run.Heading] + `">` + s + "</span>"
+		}
+		if color := yn(dark, run.Dark, run.Light); color != "" {
+			s = `<span foreground="` + html.EscapeString(color) + `">` + s + "</span>"
+		}
+		if run.Link != "" {
+			s = `<a href="` + html.EscapeString(run.Link) + `">` + s + "</a>"
+		}
+		b.WriteString(s)
+	}
+	return b.String()
+}
+
+func (g *gtkUI) planDescription(parent uintptr, r item) {
+	area := g.newBox(1, 0)
+	g.style(area, "planArea")
+	g.append(parent, area)
+	block := g.newBox(1, 0)
+	g.vertical(block, 1)
+	g.valign(block, 3)
+	g.append(area, block)
+	for i := 0; i < len(r.runs); {
+		j := i + 1
+		for j < len(r.runs) && r.runs[j].Align == r.runs[i].Align {
+			j++
+		}
+		group := r
+		group.runs = r.runs[i:j]
+		markup := planMarkup(group, g.theme == "dark", j < len(r.runs))
+		label := g.label(block, "", "label")
+		g.align(label, 0.5)
+		g.justify(label, 2)
+		g.markup(label, markup)
+		i = j
+	}
+}
+
 func (g *gtkUI) label(parent uintptr, text, style string) uintptr {
 	w := g.newLabel(text)
 	g.align(w, 0)
@@ -167,11 +260,59 @@ func (g *gtkUI) label(parent uintptr, text, style string) uintptr {
 	g.append(parent, w)
 	return w
 }
+func (g *gtkUI) setBubble(label uintptr, n int) {
+	g.text(label, badgeText(n))
+	if n > 0 {
+		g.visible(label, 1)
+	} else {
+		g.visible(label, 0)
+	}
+}
 func (g *gtkUI) button(parent uintptr, r item, selected bool) {
 	w := g.newButton(r.text)
-	if !r.started.IsZero() {
-		g.clockButton = w
-		g.clockRow = r
+	if r.badged() {
+		box := g.newBox(0, 8)
+		title := g.newLabel(r.text)
+		g.append(box, title)
+		bubble := g.newLabel("")
+		g.style(bubble, "unread")
+		g.valign(bubble, 3)
+		g.append(box, bubble)
+		g.bubbles[w] = bubble
+		g.setBubble(bubble, g.badges.count(r.id))
+		g.buttonChild(w, box)
+	}
+	if r.detail == "tab-first" || r.detail == "tab-middle" || r.detail == "tab-last" {
+		g.horizontal(w, 1)
+	}
+	if r.detail == "banner-title" {
+		g.horizontal(w, 1)
+		title := g.newLabel(r.text)
+		g.align(title, 0)
+		g.ellipsize(title, 3) // PANGO_ELLIPSIZE_END
+		g.buttonChild(w, title)
+		g.tip(w, r.text)
+	}
+	if r.powerButton() {
+		g.halign(w, 3) // GTK_ALIGN_CENTER
+		g.style(w, "power")
+		g.tip(w, r.text)
+		content := g.newBox(1, 7)
+		g.valign(content, 3)
+		icon := g.powerIcon("system-shutdown-symbolic")
+		g.iconSize(icon, 48)
+		g.append(content, icon)
+		caption := r.powerCaption(time.Now())
+		if caption != "" {
+			text := g.newLabel(caption)
+			g.append(content, text)
+			if !r.started.IsZero() {
+				g.style(w, "live")
+				g.clockLabel, g.clockRow = text, r
+				g.clockRow.text = caption
+			}
+		}
+		g.buttonChild(w, content)
 	}
 	if r.id == "latency" {
 		g.retry = w
@@ -206,6 +347,18 @@ func (g *gtkUI) copyText(value string) bool {
 }
 
 func (g *gtkUI) display(p page) {
+	if !p.keep && p.delays == nil && g.theme != p.theme {
+		g.theme = p.theme
+		css := ""
+		if g.theme != "" {
+			bg, fg, card, muted := "#f4f6fb", "#16223a", "#ffffff", "#566982"
+			if g.theme == "dark" {
+				bg, fg, card, muted = "#10141d", "#edf2ff", "#1c2433", "#bbcae3"
+			}
+			css = fmt.Sprintf("window, .workspace { background-color:%s; color:%s; } button, entry, entry text { background-image:none; background-color:%s; color:%s; } .note, .status {color:%s;} .primary {background-color:%s;color:white;} button:hover {background-color:%s;color:white;}", bg, fg, card, fg, muted, fcBrand, fcBrand)
+		}
+		g.css(g.palette, css, -1)
+	}
 	if p.delays != nil {
 		for id, label := range p.delays {
 			if field := g.delayLabels[id]; field != 0 {
@@ -219,6 +372,12 @@ func (g *gtkUI) display(p page) {
 		return
 	}
 	if p.keep {
+		if g.badges != p.badges {
+			for w, label := range g.bubbles {
+				g.setBubble(label, p.badges.count(g.id[w]))
+			}
+			g.badges = p.badges
+		}
 		g.text(g.notice, p.notice)
 		return
 	}
@@ -229,7 +388,7 @@ func (g *gtkUI) display(p page) {
 		focus := g.focusedWidget(g.win)
 		for key, field := range g.fields {
 			draft[key] = g.get(field)
-			if p.section == "support" && focus != 0 && (focus == field || g.hasParent(focus, field) != 0) {
+			if (p.section == "support" || p.section == "toolLog") && focus != 0 && (focus == field || g.hasParent(focus, field) != 0) {
 				active = key
 				if g.selection(field, &start, &end) == 0 {
 					start = g.position(field)
@@ -238,6 +397,8 @@ func (g *gtkUI) display(p page) {
 			}
 		}
 	}
+	g.badges = p.badges
+	g.bubbles = map[uintptr]uintptr{}
 	g.id = map[uintptr]string{}
 	g.fields = map[string]uintptr{}
 	g.delayLabels = map[string]uintptr{}
@@ -258,13 +419,17 @@ func (g *gtkUI) display(p page) {
 	g.append(g.root, col)
 	g.notice = g.label(col, p.notice, "status")
 	scroll := g.newScroll()
+	g.chatScroll = 0
+	if p.chat.Thread != "" {
+		g.chatScroll = scroll
+	}
 	g.horizontal(scroll, 1)
 	g.vertical(scroll, 1)
 	g.append(col, scroll)
 	body := g.newBox(1, 10)
 	g.content = body
 	g.style(body, "workspace")
-	g.clockButton = 0
+	g.clockLabel = 0
 	header := g.newBox(0, 12)
 	g.horizontal(g.label(header, p.title, "hero"), 1)
 	if p.shortcut.id != "" {
@@ -272,6 +437,58 @@ func (g *gtkUI) display(p page) {
 	}
 	g.append(body, header)
 	for i, r := range p.rows {
+		if r.detail == "device-name" && i+1 < len(p.rows) {
+			row := g.newBox(0, 10)
+			g.horizontal(g.label(row, r.text, "heading"), 1)
+			g.button(row, p.rows[i+1], false)
+			g.append(body, row)
+			continue
+		}
+		if r.detail == "device-remove" {
+			continue
+		}
+		if r.detail == "tab-first" && i+2 < len(p.rows) {
+			tabs := g.newBox(0, 8)
+			for _, tab := range p.rows[i : i+3] {
+				g.button(tabs, tab, false)
+			}
+			g.append(body, tabs)
+			continue
+		}
+		if r.detail == "tab-middle" || r.detail == "tab-last" {
+			continue
+		}
+		if r.detail == "pair-left" || r.detail == "pair-right" || r.detail == "banner-title" || r.detail == "banner-close" {
+			if (r.detail == "pair-left" || r.detail == "banner-title") && i+1 < len(p.rows) {
+				if r.id == "routing-mode:rule" {
+					pair := g.newBox(0, 0)
+					g.style(pair, "linked")
+					var first uintptr
+					for _, mode := range p.rows[i : i+2] {
+						w := g.newToggle(mode.text)
+						if first == 0 {
+							first = w
+						} else {
+							g.toggleGroup(w, first)
+						}
+						if mode.kind == "primary" {
+							g.setActiveToggle(w, 1)
+						}
+						g.horizontal(w, 1)
+						g.id[w] = mode.id
+						g.signal(w, "clicked", g.click, 0, 0, 0)
+						g.append(pair, w)
+					}
+					g.append(body, pair)
+					continue
+				}
+				pair := g.newBox(0, 10)
+				g.button(pair, r, false)
+				g.button(pair, p.rows[i+1], false)
+				g.append(body, pair)
+			}
+			continue
+		}
 		if r.id == "recover" && i > 0 && p.rows[i-1].id == "register" {
 			continue
 		}
@@ -309,8 +526,17 @@ func (g *gtkUI) display(p page) {
 			} else {
 				field = g.newEntry()
 				g.placeholder(field, r.text)
+				if r.detail != "" {
+					g.set(field, r.detail)
+				}
 			}
 			g.style(field, "form")
+			if p.section == "support" && r.id == "text" {
+				g.style(field, "messageInput")
+				if g.emojiIcon != nil {
+					g.emojiIcon(field, 1)
+				}
+			}
 			g.tip(field, r.text)
 			if p.relabel {
 				g.set(field, draft[r.id])
@@ -325,7 +551,11 @@ func (g *gtkUI) display(p page) {
 				g.freeBytes(b)
 				if t != 0 {
 					var pic uintptr
-					if r.detail == "brand" {
+					if r.detail == "speaker" {
+						pic = g.iconPicture(t)
+						g.iconSize(pic, 30)
+						g.align(pic, 0)
+					} else if r.detail == "brand" {
 						pic = g.iconPicture(t)
 						g.iconSize(pic, 76)
 					} else {
@@ -336,8 +566,20 @@ func (g *gtkUI) display(p page) {
 					g.unref(t)
 				}
 			}
+		case "planText":
+			g.planDescription(body, r)
 		default:
-			g.label(body, r.text, r.kind)
+			w := g.label(body, r.text, r.kind)
+			if p.section == "support" && (r.kind == "label" || r.kind == "note") {
+				if r.detail == "outgoing" {
+					g.align(w, 1)
+				} else if r.detail == "notice" {
+					g.align(w, 0.5)
+				}
+				if r.kind == "label" && (r.detail == "incoming" || r.detail == "outgoing") {
+					g.style(w, r.detail)
+				}
+			}
 		}
 	}
 	if g.retry != 0 && p.measuring {
@@ -345,6 +587,11 @@ func (g *gtkUI) display(p page) {
 	}
 	g.scroll(scroll, body)
 	g.child(g.win, g.root)
+	if active == "" && p.chat.Thread != "" {
+		active = "text"
+		start = -1
+		end = -1
+	}
 	if field := g.fields[active]; field != 0 {
 		g.grabFocus(field)
 		g.selectText(field, start, end)
@@ -357,6 +604,13 @@ func (g *gtkUI) display(p page) {
 			}
 		}
 	}
+}
+func (g *gtkUI) atChatEnd() bool {
+	if g.chatScroll == 0 {
+		return true
+	}
+	adj := g.adjustment(g.chatScroll)
+	return g.pageSize(adj) > 0 && g.upperScroll(adj)-g.pageSize(adj)-g.currentScroll(adj) < 28
 }
 func (g *gtkUI) running(on bool) {
 	if on {
@@ -407,11 +661,11 @@ func runWindow(a *app) error {
 		}
 	}()
 	for g.w.tick() {
-		if g.clockButton != 0 {
-			label := g.clockRow.clockLabel()
+		if g.clockLabel != 0 {
+			label := g.clockRow.powerCaption(time.Now())
 			if label != g.clockRow.text {
 				g.clockRow.text = label
-				g.buttonText(g.clockButton, label)
+				g.text(g.clockLabel, label)
 			}
 		}
 		g.w.focus(g.isActive(g.win) != 0)

@@ -53,6 +53,7 @@ function Content({ page }: { page: PageKey }) {
       return <Alerts />
     case 'tasks':
       return <Tasks />
+    case 'noticeBroadcast':
     case 'members':
       return <Members />
     case 'permissions':
@@ -153,13 +154,7 @@ function PlanReader() {
             ['套餐名称', (p) => p.name],
             ['流量', (p) => bytes(p.quota)],
             ['设备数', (p) => p.devices],
-            [
-              '价格',
-              (p) =>
-                p.prices
-                  .map((x) => (x.months ? cycle(x.months) : '重置流量') + ' ' + money(x.amount))
-                  .join('、'),
-            ],
+            ['价格', (p) => p.prices.map((x) => cycle(x.months) + ' ' + money(x.amount)).join('、')],
           ]}
         />
       )}
@@ -258,7 +253,7 @@ function Inventory() {
     />
   )
   const periods = Array.from(
-    new Set([1, 3, 6, 12, 24, 36, 0, ...(editing?.prices ?? []).map((p) => p.months)]),
+    new Set([1, 3, 6, 12, 24, 36, ...(editing?.prices ?? []).map((p) => p.months).filter((n) => n > 0)]),
   )
   return (
     <div className="stack">
@@ -470,6 +465,7 @@ function Inventory() {
             </fieldset>
             <RichEditor
               name="description"
+              alignment
               label="套餐说明"
               initial={editing?.description}
               limit={1200}

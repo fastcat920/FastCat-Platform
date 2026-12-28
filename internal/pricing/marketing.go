@@ -14,7 +14,7 @@ func ValidKinds(kinds []string) bool {
 			return false
 		}
 		switch k {
-		case "first", "new", "renew", "change", "reset":
+		case "first", "new", "renew", "change":
 		default:
 			return false
 		}
@@ -31,7 +31,7 @@ func ValidScope(s api.OfferScope) bool {
 		}
 	}
 	for i, m := range s.Periods {
-		if m < 0 || m > 60 || slices.Contains(s.Periods[:i], m) {
+		if m < 1 || m > 60 || slices.Contains(s.Periods[:i], m) {
 			return false
 		}
 	}

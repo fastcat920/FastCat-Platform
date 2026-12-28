@@ -22,7 +22,6 @@ const staff = {
   roles: ['manager'],
   revision: 1,
 }
-const account = { id: 'user-1', email: 'employee@example.invalid', member_no: 22, revision: 19 }
 const template = {
   ...staff,
   member_no: 1,
@@ -43,7 +42,7 @@ const template = {
   start_min: 540,
   end_min: 1080,
   capacity: 5,
-  max_capacity: 50,
+  max_capacity: 5,
   chats: [],
   handled: 0,
   revision: 0,
@@ -99,10 +98,6 @@ await page.route('**/*', async (route) => {
   if (p === '/v1/admin/navigation') return reply({ staff, pages: ['seats', 'members'] })
   if (p === '/v1/admin/inbox') return reply({ items: [], unread: 0 })
   if (p === '/v1/admin/seats') return reply({ seats, waiting: 0, oldest: 0 })
-  if (p === '/v1/admin/seats/candidates') {
-    const { q } = req.postDataJSON()
-    return reply({ items: q === '22' ? [account] : [] })
-  }
   if (p === '/v1/admin/seats/open/return') {
     returns.push(req.postDataJSON())
     return reply({ ok: true })
@@ -111,27 +106,19 @@ await page.route('**/*', async (route) => {
     const body = req.postDataJSON()
     writes.push(body)
     if (conflict) return reply({ code: 'conflict' }, 409)
-    if (body.account)
-      seats.push({
-        ...template,
-        ...account,
-        id: 'new',
-        role: 'support',
-        employee: true,
-        self: false,
-        seat_only: true,
-        eligible: true,
-        name: body.name,
-        revision: 1,
-        mode: body.mode,
-        automatic: body.autoAssign,
-        dispatch_enabled: false,
-        start_min: body.start,
-        end_min: body.end,
-        max_capacity: body.capacity,
-        capacity: body.capacity,
-        capabilities: body.capabilities,
-      })
+    const seat = seats.find((s) => s.id === body.id)
+    Object.assign(seat, {
+      name: body.name,
+      revision: body.revision + 1,
+      mode: body.mode,
+      automatic: body.autoAssign,
+      eligible: true,
+      dispatch_enabled: false,
+      start_min: body.start,
+      end_min: body.end,
+      max_capacity: body.capacity,
+      capacity: body.capacity,
+    })
     return reply({ ok: true })
   }
   failures.push('Unexpected request ' + p)
@@ -163,10 +150,10 @@ try {
   await page.locator('input[name=password]').fill('testing-only-1234')
   await button(page, '登录').click()
   await row('接待中').getByText('可自动接待').waitFor()
-  await row('其他管理员').getByText('待本人加入').waitFor()
+  await row('其他管理员').getByText('账号不可接待').waitFor()
   await button(row('其他管理员'), '操作').click()
   await options.waitFor()
-  assert.equal(await button(options, '加入接待').count(), 0)
+  assert.equal(await button(options, '编辑坐席').count(), 0)
   await page.keyboard.press('Escape')
   await button(row('接待中'), '操作').click()
   await button(options, '查看会话').click()
@@ -176,10 +163,10 @@ try {
   assert.deepEqual(returns, [{ owner: 'current', round: 4 }])
   await page.keyboard.press('Escape')
   await panel.waitFor({ state: 'hidden' })
-  await edit(email, '加入接待')
+  await edit(email)
   await checkWidth()
   assert.equal(await panel.getByLabel('接待上限').inputValue(), '5')
-  await button(panel, '确认加入').click()
+  await button(panel, '保存').click()
   await panel.waitFor({ state: 'hidden' })
   assert.equal(writes[0].id, 'admin')
   assert.equal(writes[0].enabled, true)
@@ -194,52 +181,43 @@ try {
   await panel.waitFor({ state: 'hidden' })
   assert.equal(writes.length, 1)
 
-  await button(page, '添加坐席').click()
+  await button(page, '管理用户权限').waitFor()
+  assert.equal(await button(page, '添加坐席').count(), 0)
+  await edit(email)
   await checkWidth()
-  assert.ok(await button(panel, '添加坐席').isDisabled())
-  await panel.getByLabel('查找用户').fill('22')
-  await panel.getByLabel('关联用户').selectOption(account.id)
   await panel.getByLabel('坐席名称').fill('夜班客服')
-  await panel.getByLabel('值班方式').selectOption('schedule')
+  await panel.getByLabel('在线状态').selectOption('schedule')
   await panel.getByLabel('开始时间').fill('22:00')
   await panel.getByLabel('结束时间').fill('22:00')
-  assert.ok(await button(panel, '添加坐席').isDisabled())
+  assert.ok(await button(panel, '保存').isDisabled())
   await panel.getByLabel('结束时间').fill('06:30')
   await panel.getByText(/次日结束/).waitFor()
   await toggle('自动接待').check()
   await panel.getByLabel('接待上限').fill('7')
-  await panel
-    .locator('input[name=capabilities]')
-    .evaluateAll((fields) => fields.filter((f) => f.checked).forEach((f) => f.click()))
-  await button(panel, '添加坐席').click()
+  await button(panel, '保存').click()
   await panel.waitFor({ state: 'hidden' })
   assert.deepEqual(writes[1], {
-    account: account.id,
-    revision: 19,
+    id: 'admin',
+    revision: 1,
     name: '夜班客服',
     enabled: true,
-    supervisor: false,
     mode: 'schedule',
     start: 1320,
     end: 390,
     capacity: 7,
     autoAssign: true,
-    capabilities: [],
   })
 
   await page.setViewportSize({ width: 390, height: 844 })
   await row('夜班客服').getByText('全局派单暂停').waitFor()
   await edit('夜班客服')
   await checkWidth()
-  await panel.locator('input[name=capabilities][value=ai]').check()
-  await toggle('客服主管').check()
+  assert.equal(await panel.locator('input[name=capabilities]').count(), 0)
+  assert.equal(await toggle('客服主管').count(), 0)
   conflict = true
   await button(panel, '保存').click()
-  await panel.getByText(/账号或值班设置已变化/).waitFor()
-  assert.deepEqual(writes[2].capabilities, ['ai'])
-  assert.equal(writes[2].supervisor, true)
-  assert.equal(writes[2].id, 'new')
-  assert.equal(writes[2].revision, 1)
+  await panel.getByText(/账号或在线状态已变化/).waitFor()
+  assert.deepEqual(writes[2], { ...writes[1], revision: 2 })
   assert.deepEqual(failures, [])
   console.log('Seat management UI passed')
 } finally {

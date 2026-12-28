@@ -48,7 +48,7 @@ type seatWrite struct {
 }
 
 func (v dutyConfig) valid() bool {
-	return slices.Contains([]string{"auto", "on", "off", "schedule"}, v.Mode) &&
+	return slices.Contains([]string{"auto", "on", "busy", "off", "schedule"}, v.Mode) &&
 		v.Capacity >= 1 && v.Capacity <= 50 && v.Start >= 0 && v.Start < 1440 && v.End >= 0 && v.End < 1440 &&
 		(v.Mode != "schedule" || v.Start != v.End) && v.Revision >= 0
 }

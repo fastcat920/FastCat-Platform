@@ -30,6 +30,12 @@ object InterfaceLanguage {
         return token.replace(format) { args[it.groupValues[1].toInt()].toString() }
     }
 
+    fun select(owner: MainActivity, code: String) {
+        require(code in codes)
+        choice = code
+        owner.getSharedPreferences("interface", Context.MODE_PRIVATE).edit().putString(KEY, code).apply()
+    }
+
     fun choose(owner: MainActivity, refresh: () -> Unit) {
         AlertDialog.Builder(owner)
             .setTitle(tr("语言"))

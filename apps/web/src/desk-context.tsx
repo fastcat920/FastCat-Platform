@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { Check, Copy } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { bytes, label, money, useQuery, useApp } from './ui'
 import { timestamp } from './operators'
 import type { ChatMessage, KnowledgeMatch } from './contracts'
@@ -30,6 +31,7 @@ const reasons: Record<string, string> = {
   private: '涉及隐私',
 }
 export interface ContextData {
+  environment?: { kind: 'web' | 'client'; version: string; os: string }
   handoff?: string
   member: boolean
   channel: string
@@ -37,6 +39,9 @@ export interface ContextData {
   profile?: {
     member_no: number
     email: string
+    avatar?: string
+    balance?: number
+    commission?: number
     state: keyof typeof states
     plan: string
     quota: number
@@ -189,6 +194,31 @@ function TransferSummary({ base }: { base: string }) {
     </details>
   )
 }
+function EmailCopy({ email }: { email: string }) {
+  const [status, setStatus] = useState('')
+  useEffect(() => {
+    if (!status) return
+    const timer = window.setTimeout(() => setStatus(''), 2500)
+    return () => window.clearTimeout(timer)
+  }, [status])
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(email)
+      setStatus('已复制')
+    } catch {
+      setStatus('复制失败，请手动复制')
+    }
+  }
+  return (
+    <>
+      <button type="button" className="deskCopyEmail" onClick={copy} title={status || '复制邮箱'} aria-label="复制邮箱">
+        {status === '已复制' ? <Check size={16} /> : <Copy size={16} />}
+      </button>
+      <small role="status">{status}</small>
+    </>
+  )
+}
+
 function Profile({ data }: { data: ContextData }) {
   const p = data.profile
   return (
@@ -203,12 +233,20 @@ function Profile({ data }: { data: ContextData }) {
         <small>当前坐席无会员资料权限</small>
       ) : (
         <>
-          <div>
-            <strong>{p.email}</strong>
-            <br />
-            <small>会员 ID {p.member_no}</small>
+          <div className="deskIdentity">
+            {p.avatar && <img className="deskPortrait" src={'data:image/jpeg;base64,' + p.avatar} alt="" />}
+            <div className="deskEmail">
+              <strong>{p.email}</strong>
+              {p.email && <EmailCopy key={p.email} email={p.email} />}
+              <br />
+              <small>会员 ID {p.member_no}</small>
+            </div>
           </div>
           <dl>
+            <dt>佣金余额</dt>
+            <dd>{p.commission == null ? '—' : money(p.commission)}</dd>
+            <dt>钱包余额</dt>
+            <dd>{p.balance == null ? '—' : money(p.balance)}</dd>
             <dt>套餐</dt>
             <dd>{p.state === 'no_plan' ? '未开通' : p.plan + ' · ' + states[p.state]}</dd>
             {p.state !== 'no_plan' && (
@@ -217,6 +255,14 @@ function Profile({ data }: { data: ContextData }) {
                 <dd>
                   {bytes(p.remaining)} / {bytes(p.quota)}
                 </dd>
+                {p.quota > 0 && (
+                  <>
+                    <dt>剩余比例</dt>
+                    <dd>
+                      <meter min={0} max={p.quota} value={p.remaining} />
+                    </dd>
+                  </>
+                )}
                 <dt>到期时间</dt>
                 <dd>{p.expires > 0 ? timestamp(p.expires) : '—'}</dd>
                 <dt>设备</dt>
@@ -227,6 +273,14 @@ function Profile({ data }: { data: ContextData }) {
             )}
           </dl>
         </>
+      )}
+      {data.environment && (
+        <dl>
+          <dt>{data.environment.kind === 'web' ? '浏览器版本' : '客户端版本'}</dt>
+          <dd>{data.environment.version || '未上报'}</dd>
+          <dt>操作系统</dt>
+          <dd>{data.environment.os || '未上报'}</dd>
+        </dl>
       )}
       {data.orders && (
         <div>
@@ -255,10 +309,24 @@ export function DeskContext({
   onDraft,
   canViewHistory,
   readOnly = false,
-}: DraftProps & { readOnly?: boolean; thread: string; canViewHistory: boolean }) {
+  knowledge,
+  opened,
+}: DraftProps & {
+  knowledge?: boolean
+  opened?: () => void
+  readOnly?: boolean
+  thread: string
+  canViewHistory: boolean
+}) {
   const base = '/v1/admin/support/' + thread + '/'
   const { data, message } = useQuery<ContextData>(base + 'context', {})
   const [tab, select] = useState('客户')
+  useEffect(() => {
+    if (knowledge && !readOnly) {
+      select('知识')
+      opened?.()
+    }
+  }, [knowledge, readOnly, opened])
   const tabs = readOnly ? ['客户', '历史'] : canViewHistory ? ['客户', '历史', '知识'] : ['客户', '知识']
   const current = tabs.includes(tab) ? tab : '客户'
   return (

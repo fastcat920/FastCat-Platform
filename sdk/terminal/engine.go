@@ -20,10 +20,13 @@ import (
 
 	"fastcat.local/platform/api"
 	"fastcat.local/platform/internal/desktopvpn"
+	"fastcat.local/platform/internal/membudget"
 	"fastcat.local/platform/internal/staging"
 	"fastcat.local/platform/internal/sysproxy"
+	"fastcat.local/platform/internal/uplink"
 	"fastcat.local/platform/network/packet"
 	"fastcat.local/platform/sdk/client"
+	"fastcat.local/platform/sdk/plantext"
 	"fastcat.local/platform/sdk/remote"
 )
 
@@ -50,6 +53,8 @@ func (d device) Sign(msg []byte) ([]byte, error) {
 }
 
 type config struct {
+	RuleDir      string            `json:"rule_dir,omitempty"`
+	Preferences  string            `json:"preferences,omitempty"`
 	UpdateDir    string            `json:"update_dir,omitempty"`
 	OSS          *remote.Bootstrap `json:"oss,omitempty"`
 	Cache        string            `json:"remote_cache,omitempty"`
@@ -63,6 +68,7 @@ type config struct {
 	TestTarget   string            `json:"test_target,omitempty"`
 }
 type saved struct {
+	Tools          toolSettings       `json:"tools"`
 	Events         []api.DesktopEvent `json:"update_events,omitempty"`
 	Install        *pendingInstall    `json:"update_install,omitempty"`
 	Restart        *restartTicket     `json:"desktop_restart,omitempty"`
@@ -94,6 +100,13 @@ type publicSignup struct {
 }
 
 type Engine struct {
+	profiles                                          map[string]toolSettings
+	progress                                          atomic.Pointer[toolProgress]
+	lastMedia                                         mediaHistory
+	stopTool                                          atomic.Pointer[context.CancelFunc]
+	logPaused                                         bool
+	logDropped                                        int
+	toolEvents                                        []toolEvent
 	draftStream                                       *draftRun
 	chatFeed                                          *chatFeed
 	restoring                                         *restoreAttempt
@@ -114,8 +127,11 @@ type Engine struct {
 	options                                           config
 	c                                                 client.Client
 	sess                                              saved
+	policy                                            *liveTools
+	previousTools                                     *toolSettings
 	active                                            *client.Connection
 	packets                                           atomic.Pointer[packet.Stack]
+	releaseUplink                                     func()
 	adapter                                           *desktopvpn.Session
 	proxy                                             *proxy
 	line                                              api.Line
@@ -164,7 +180,7 @@ func New(settings string, key DeviceKey, stored string) (*Engine, error) {
 			return nil, invalid
 		}
 	}
-	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}, IdleConnTimeout: time.Minute, MaxIdleConnsPerHost: 4}
+	transport := &http.Transport{DialContext: uplink.Dial, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}, IdleConnTimeout: time.Minute, MaxIdleConnsPerHost: 4}
 	d := device{key}
 	pub, e := d.PublicKey()
 	if e != nil {
@@ -172,17 +188,36 @@ func New(settings string, key DeviceKey, stored string) (*Engine, error) {
 	}
 	c := client.Client{Version: opts.Target.Version, Build: opts.Target.Build, Platform: opts.Target.Platform, Key: d, Base: opts.Base, HTTP: &http.Client{Transport: transport, Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	var s saved
-	if json.Unmarshal([]byte(stored), &s) != nil || s.Desk != opts.Desk || s.Device != api.Hash(pub) || s.Base != realm || s.Session.Expires <= time.Now().Unix() {
+	if json.Unmarshal([]byte(stored), &s) != nil || s.Desk != opts.Desk || s.Device != api.Hash(pub) || s.Base != realm {
+		s = saved{Desk: opts.Desk, Device: api.Hash(pub), Base: realm}
+	}
+	profiles := map[string]toolSettings{}
+	if !opts.Desk {
+		_ = json.Unmarshal([]byte(opts.Preferences), &profiles)
+		if profiles == nil {
+			profiles = map[string]toolSettings{}
+		}
+		if s.Session.Device != "" {
+			profiles[s.toolKey()] = s.Tools
+		}
+	}
+	storedProfiles := opts.Preferences
+	opts.Preferences = ""
+	if s.Session.Expires <= time.Now().Unix() {
 		s = saved{Desk: opts.Desk, Device: api.Hash(pub), Base: realm}
 	}
 	if a := s.Install; a != nil && (a.When > time.Now().Unix() || time.Since(time.Unix(a.When, 0)) > 24*time.Hour) {
 		s.Install = nil
 	}
+	if !opts.Desk && s.Session.Token != "" {
+		c.Rules = client.NewRuleCache(opts.RuleDir, realm+"|"+s.Session.Device)
+	}
 	c.Token = s.Session.Token
 	if feed != nil {
 		c.Origins = &client.Origins{}
 	}
-	m := &Engine{options: opts, c: c, sess: s, feed: feed}
+	m := &Engine{profiles: profiles, options: opts, c: c, sess: s, feed: feed}
+	m.restoreLogs(storedProfiles)
 	m.restoreNotice()
 	// Restore a stale, owned proxy before the first network operation, including
 	// cold starts with no usable public configuration cache.
@@ -237,8 +272,17 @@ func (m *Engine) ReadInto(dst []byte, wait bool) int {
 	}
 	return p.ReadInto(dst, wait)
 }
+
+// WritePacketN accepts a reusable host buffer. Stack.Write copies the
+// valid prefix into the network stack before the host can reuse it.
+func (m *Engine) WritePacketN(b []byte, n int) bool {
+	return n > 0 && n <= len(b) && m.WritePacket(b[:n])
+}
 func (m *Engine) WritePacket(b []byte) bool { p := m.packets.Load(); return p != nil && p.Write(b) }
 func (m *Engine) stop() {
+	if m.policy != nil {
+		m.policy.stop()
+	}
 	m.cancelLatency()
 	if m.lease != nil && m.lease.Active() {
 		m.proxyWarning = m.lease.Restore() != nil
@@ -256,7 +300,13 @@ func (m *Engine) stop() {
 	}
 	if m.active != nil {
 		m.active.Close()
+		m.policy = nil
 		m.active = nil
+	}
+	if m.releaseUplink != nil {
+		m.releaseUplink()
+		m.releaseUplink = nil
+		m.c.HTTP.CloseIdleConnections()
 	}
 	m.line = api.Line{}
 }
@@ -269,6 +319,7 @@ func (m *Engine) Close() {
 	m.stopLocalInstaller()
 	m.transfer.Stop()
 	m.transfer = nil
+	m.c.Rules.Close()
 	m.c.HTTP.CloseIdleConnections()
 }
 func (m *Engine) clear() {
@@ -276,6 +327,8 @@ func (m *Engine) clear() {
 	m.stopDraft()
 	m.stop()
 	m.cancelRestart()
+	m.c.Rules.Close()
+	m.c.Rules = nil
 	m.c.Token = ""
 	m.networkCache = networkCache{}
 	m.marketingChecked = time.Time{}
@@ -287,6 +340,12 @@ func (m *Engine) clear() {
 	m.sess.PreferredLine = ""
 	m.sess.PreferredGroup = ""
 	m.sess.PreferredName = ""
+	m.previousTools = nil
+	m.sess.Tools = toolSettings{}
+	m.logPaused = false
+	m.logDropped = 0
+	m.toolEvents = nil
+	m.lastMedia = mediaHistory{}
 }
 
 func encode(data any, e error) string {
@@ -309,6 +368,15 @@ func encode(data any, e error) string {
 	return string(b)
 }
 func (m *Engine) Invoke(op, body string) string {
+	if op == "toolProgress" {
+		return encode(m.progress.Load(), nil)
+	}
+	if op == "stopTool" {
+		if cancel := m.stopTool.Load(); cancel != nil {
+			(*cancel)()
+		}
+		return "true"
+	}
 	if op == "chatWait" {
 		return m.chatWait()
 	}
@@ -330,8 +398,22 @@ func (m *Engine) Invoke(op, body string) string {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	deadline := 20 * time.Second
+	if op == "mediaCheck" || op == "lineCheck" {
+		deadline = 55 * time.Second
+		if op == "mediaCheck" {
+			deadline = 70 * time.Second
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
+	if op == "mediaCheck" || op == "lineCheck" || op == "toolStatus" || op == "mediaList" {
+		// Cancellation must not queue behind the diagnostic RPC holding mu.
+		m.progress.Store(&toolProgress{Stage: "preparing"})
+		defer m.progress.Store(nil)
+		m.stopTool.Store(&cancel)
+		defer m.stopTool.Store(nil)
+	}
 	data, e := m.run(ctx, op, raw)
 	// Retry one transient read with a new proof. Never resubmit a purchase.
 	if e != nil && op == "overview" && ctx.Err() == nil {
@@ -350,6 +432,14 @@ func (m *Engine) Invoke(op, body string) string {
 	if errors.As(e, &a) && a.Code == "unauthorized" && m.c.Token != "" && op != "password" {
 		m.clear()
 	}
+	if settings, ok := data.(toolSettings); ok && e == nil {
+		data = struct {
+			toolSettings
+			RulesHint string            `json:"rulesHint"`
+			Library   client.RuleStatus `json:"library"`
+		}{settings, m.rulesHint(), m.c.Rules.Status()}
+	}
+	m.noteTool(op, data, e)
 	return encode(data, e)
 }
 
@@ -361,7 +451,7 @@ var endpoints = map[string]string{
 	"noticeBot": "GET account/telegram", "noticeLink": "POST account/telegram/link", "noticeUnlink": "POST account/telegram/unlink",
 	"recoverCode": "POST auth/recover/code", "recover": "POST auth/recover", "emailCode": "POST account/email/code", "emailChange": "POST account/email", "avatar": "POST account/avatar", "closeAccount": "POST account/close",
 	"overview": "GET client/overview", "register": "POST auth/register", "registerCode": "POST auth/register/code", "account": "GET account", "devices": "GET devices",
-	"claimCoupon": "POST coupons/claim", "giftPreview": "POST wallet/gifts/preview", "giftHistory": "GET wallet/gifts", "rewards": "GET wallet/rewards", "marketingRead": "POST marketing/read",
+	"giftPreview": "POST wallet/gifts/preview", "giftHistory": "GET wallet/gifts", "rewards": "GET wallet/rewards", "marketingRead": "POST marketing/read",
 	"store": "GET store", "coupons": "GET coupons", "quote": "POST store/quote",
 	"orders": "GET orders", "checkout": "POST orders", "wallet": "GET wallet", "history": "GET wallet/history",
 	"invites": "POST wallet/invites", "withdrawals": "GET wallet/withdrawals", "withdraw": "POST wallet/withdraw", "transfer": "POST wallet/transfer",
@@ -370,10 +460,50 @@ var endpoints = map[string]string{
 }
 
 func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, error) {
+	if op == "toolLog" || op == "toolLogClear" || op == "toolLogPause" || op == "toolLogResume" {
+		if m.options.Desk || m.c.Token == "" {
+			return nil, invalid
+		}
+		switch op {
+		case "toolLogPause":
+			m.logPaused = true
+		case "toolLogResume":
+			m.logPaused = false
+		case "toolLogClear":
+			m.logDropped = 0
+			m.toolEvents = nil
+		}
+		return map[string]any{"events": m.toolEvents, "paused": m.logPaused, "dropped": m.logDropped}, nil
+	}
+	if op == "tools" || op == "toolChange" || op == "toolUndo" || op == "syncTools" || op == "checkResolvers" || op == "checkRule" {
+		if m.c.Token == "" || m.options.Desk {
+			return nil, invalid
+		}
+		if op == "tools" {
+			return m.sess.Tools, nil
+		}
+		switch op {
+		case "checkRule":
+			return m.checkRule(b)
+		case "checkResolvers":
+			return checkResolvers(b)
+		case "syncTools":
+			return m.syncTools(b)
+		case "toolUndo":
+			if m.previousTools == nil {
+				return nil, invalid
+			}
+			t := *m.previousTools
+			m.previousTools = nil
+			return m.installTools(t), nil
+		}
+		return m.changeTools(b)
+	}
 	switch op {
 	case "updateArm", "updateResume", "updateReconnect", "updateDiscard", "updateFailed", "updateShutdown":
 		return m.restart(ctx, op, b)
 	case "select", "selectRoute", "connect", "disconnect", "logout", "login", "claim":
+		m.lastMedia = mediaHistory{}
 		m.cancelRestart()
 	}
 	if op == "updateFeed" || op == "updateFeedClose" {
@@ -493,6 +623,8 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 		}
 		m.c.Token = s.Token
 		m.sess.Session = s
+		m.c.Rules = client.NewRuleCache(m.options.RuleDir, m.sess.Base+"|"+s.Device)
+		m.sess.Tools = m.profiles[m.sess.toolKey()]
 		m.reportRelease(ctx, true)
 		return m.status(), nil
 	}
@@ -533,6 +665,21 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 			m.marketingChecked = time.Now()
 		}
 		return map[string]bool{"changed": result.Version != "" && result.Version != input.Version}, nil
+	case "ruleCheck":
+		if c.Rules == nil || c.Token == "" {
+			return nil, invalid
+		}
+		c.Rules.ForceNext()
+		n, e := c.Network(ctx)
+		if e != nil {
+			return nil, e
+		}
+		m.rememberNetwork(n, true)
+		deadline := time.Now().Add(2 * time.Second)
+		for c.Rules.Status().State == "updating" && time.Now().Before(deadline) && ctx.Err() == nil {
+			time.Sleep(50 * time.Millisecond)
+		}
+		return m.sess.Tools, nil
 	case "networkSync":
 		var input struct {
 			Version string `json:"version"`
@@ -547,6 +694,11 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 			m.cancelLatency()
 		}
 		return m.selectRoute(ctx, a.Line, a.Group, op == "checkSelection")
+	case "mediaCheck", "lineCheck", "mediaList", "toolStatus":
+		if m.options.Desk || m.c.Token == "" {
+			return nil, invalid
+		}
+		return m.toolCheck(ctx, op, b)
 	case "network", "diagnose":
 		n, e := c.Network(ctx)
 		if e != nil {
@@ -591,6 +743,20 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 		if e != nil {
 			return nil, e
 		}
+		if a.Mode == "tun" {
+			if a.System || m.options.TestTarget != "" || m.options.Desk || m.feed == nil || (m.options.Target.Platform != "windows" && m.options.Target.Platform != "linux") {
+				return nil, invalid
+			}
+			release, err := uplink.Acquire()
+			if err != nil {
+				return nil, api.Error{Code: "adapter_unavailable"}
+			}
+			m.releaseUplink = release
+			m.c.HTTP.CloseIdleConnections()
+		}
+		if a.Mode == "vpn" || a.Mode == "adapter" || a.Mode == "tun" || a.Mode == "proxy" {
+			membudget.Start(m.options.Target.Platform)
+		}
 		live := &client.Connection{API: c, Timeout: 6 * time.Second, Line: a.Line, Group: a.Group, FallbackRoots: roots}
 		if m.feed != nil {
 			live.ApplyEndpoint(c.Base, time.Unix(m.feed.Last.Expires, 0))
@@ -600,33 +766,33 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 			live.LatencyVersion = measured.version
 			live.LatencyAt = measured.started
 		}
+		policy := &liveTools{rules: c.Rules}
+		live.OnRouting = policy.update
 		line, e := live.Connect(ctx)
 		if e != nil {
 			live.Close()
+			m.stop()
 			return nil, e
 		}
 		m.active = live
+		m.policy = policy
+		m.applyTools(m.sess.Tools)
 		live.StartRecovery()
 		m.line = line
 		switch a.Mode {
-		case "vpn", "adapter":
+		case "vpn", "adapter", "tun":
 			if a.Mode == "adapter" && (a.System || m.options.TestTarget != "" || m.options.Desk || m.feed == nil || (m.options.Target.Platform != "windows" && m.options.Target.Platform != "linux")) {
 				m.stop()
 				return nil, invalid
 			}
-			p, err := packet.New(func(ctx context.Context, network, target string) (packet.Pipe, error) {
-				s, e := live.Open(ctx, network, target)
-				if e != nil {
-					return nil, e
-				}
-				return packet.Stream{TrackedStream: s}, nil
-			})
+			p, err := packet.NewWithDNS(m.policy.open, m.sess.Tools.NoAAAA || m.sess.Tools.NoIPv6)
 			if err != nil {
 				m.stop()
 				return nil, err
 			}
-			if a.Mode == "adapter" {
-				m.adapter, err = desktopvpn.Start(p)
+			m.policy.stack = p
+			if a.Mode != "vpn" {
+				m.adapter, err = desktopvpn.StartMode(p, a.Mode == "tun")
 				if err != nil {
 					m.stop()
 					return nil, api.Error{Code: "adapter_unavailable"}
@@ -635,7 +801,7 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 				m.packets.Store(p)
 			}
 		case "proxy":
-			m.proxy, e = serveProxy(live)
+			m.proxy, e = serveProxy(m.policy.open)
 			if e == nil && a.System {
 				if m.lease == nil || m.lease.Start(m.proxy.addr) != nil {
 					e = api.Error{Code: "proxy_conflict"}
@@ -709,13 +875,12 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 	if op == "overview" && e == nil {
 		m.marketingChecked = time.Now()
 		var snapshot struct {
-			Network   *api.Network `json:"network"`
-			InviteURL string       `json:"invite_url"`
-			Wallet    api.Wallet   `json:"wallet"`
+			Network   *api.Network                         `json:"network"`
+			Store     []struct{ Plan, Description string } `json:"store"`
+			InviteURL string                               `json:"invite_url"`
+			Wallet    api.Wallet                           `json:"wallet"`
 		}
-		if json.Unmarshal(data, &snapshot) == nil && snapshot.Network != nil {
-			n := *snapshot.Network
-			m.rememberNetwork(n, false)
+		if json.Unmarshal(data, &snapshot) == nil {
 			// Normalize the directory even with an older panel. Retain unknown
 			// extensions elsewhere in the overview.
 			needsURL := snapshot.InviteURL == "" && snapshot.Wallet.Code != "" && m.feed != nil && len(m.feed.Last.Sites) > 0
@@ -728,7 +893,23 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 					overview["invite_url"], _ = json.Marshal("https://" + u.Host + "/#/register?invite=" + url.QueryEscape(snapshot.Wallet.Code))
 				}
 			}
-			overview["network"], e = json.Marshal(publicNetwork(n))
+			if snapshot.Network != nil {
+				n := *snapshot.Network
+				c.Rules.Poll(c, n.Library, false)
+				m.rememberNetwork(n, false)
+				overview["network"], e = json.Marshal(publicNetwork(n))
+				if e != nil {
+					return nil, e
+				}
+			}
+			// Generate runs locally so existing panels and saved plans work unchanged.
+			descriptions := make(map[string][]plantext.Run)
+			for _, p := range snapshot.Store {
+				if p.Description != "" {
+					descriptions[p.Plan] = plantext.Parse(p.Description)
+				}
+			}
+			overview["planText"], e = json.Marshal(descriptions)
 			if e != nil {
 				return nil, e
 			}
@@ -756,7 +937,7 @@ func (m *Engine) roots(n api.Network) (*x509.CertPool, error) {
 	return client.Trust(n.Trust).Pool()
 }
 func (m *Engine) status() map[string]any {
-	state := map[string]any{"preferred_name": m.sess.PreferredName, "preferred_line": m.sess.PreferredLine, "preferred_group": m.sess.PreferredGroup, "logged": m.c.Token != "", "connected": m.active != nil, "line": m.line.ID, "name": m.line.Name, "lab": m.options.TestTarget != ""}
+	state := map[string]any{"library": m.c.Rules.Status(), "rulesHint": m.rulesHint(), "transport": m.sess.Tools.Transport, "route_mode": m.policy.effectiveMode(m.sess.Tools.Mode), "preferred_name": m.sess.PreferredName, "preferred_line": m.sess.PreferredLine, "preferred_group": m.sess.PreferredGroup, "logged": m.c.Token != "", "connected": m.active != nil, "line": m.line.ID, "name": m.line.Name, "lab": m.options.TestTarget != ""}
 	if m.active != nil {
 		state["capacity"] = m.active.Stats()
 		state["recovering"] = m.active.Recovering()

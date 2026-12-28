@@ -632,7 +632,7 @@ export function CampaignForm({
             <select value={months} disabled={!!item} onChange={(e) => select(Number(e.target.value))}>
               {plan.prices.map((p) => (
                 <option key={p.months} value={p.months}>
-                  {p.months ? cycle(p.months) : '重置流量'} · {money(p.amount)}
+                  {cycle(p.months)} · {money(p.amount)}
                 </option>
               ))}
             </select>

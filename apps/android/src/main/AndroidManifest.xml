@@ -7,6 +7,9 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="false"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <queries>
+        <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+    </queries>
     <application android:allowBackup="false" android:usesCleartextTraffic="false"
         android:label="FastCat" android:icon="@drawable/fastcat_logo" android:theme="@style/FastCat">
         <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false"/>

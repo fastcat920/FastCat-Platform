@@ -59,7 +59,10 @@ struct OfferRecords<Row: View>: View {
   @State private var failed = false
 
   var body: some View {
-    Group {
+    ToolForm {
+      if endpoint == "giftHistory" {
+        Action(title: tr("兑换礼品卡"), icon: "gift") { model.sheet = .redeem }
+      }
       if let records {
         if records.isEmpty { Text(tr("暂无记录")).foregroundStyle(.secondary) }
         ForEach(records.indices, id: \.self) { index in row(records[index]) }
@@ -85,3 +88,4 @@ struct OfferRecords<Row: View>: View {
     }
   }
 }
+

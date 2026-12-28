@@ -69,3 +69,23 @@ CREATE TABLE IF NOT EXISTS notification_clients(
 );
 CREATE INDEX IF NOT EXISTS notification_client_account ON notification_clients(account_id,last_seen);
 CREATE INDEX IF NOT EXISTS notification_client_due ON notification_deliveries(endpoint,due) WHERE state IN ('queued','sending');
+
+-- Cancel only pending work. An in-flight provider request cannot be recalled.
+CREATE OR REPLACE FUNCTION notice_cancel_read() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ UPDATE notification_deliveries d SET state='skipped',code='READ',updated=NEW.read_at
+ WHERE d.message_id=NEW.id AND d.channel<>'inbox' AND d.state='queued'
+ AND (d.mode IN ('priority','unread') OR EXISTS(
+ SELECT FROM notification_events e WHERE e.id=NEW.event_id AND (e.kind='support.reply' OR e.kind LIKE 'announcement.%')));
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER notice_cancel_read AFTER UPDATE OF read_at ON notification_messages
+ FOR EACH ROW WHEN (OLD.read_at=0 AND NEW.read_at>0) EXECUTE FUNCTION notice_cancel_read();
+
+-- Preserve pre-split choices once, including existing opt-outs.
+INSERT INTO notification_preferences(account_id,revision,config)
+ SELECT 'work/'||p.account_id,p.revision,p.config FROM notification_preferences p
+ WHERE EXISTS(SELECT FROM staff s WHERE s.account_id=p.account_id)
+ AND NOT EXISTS(SELECT FROM notification_schedules WHERE name='work-preferences-v1')
+ ON CONFLICT DO NOTHING;
+INSERT INTO notification_schedules(name,next_at) VALUES('work-preferences-v1',0) ON CONFLICT DO NOTHING;

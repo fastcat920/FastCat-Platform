@@ -5,9 +5,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -22,18 +24,12 @@ var regionCode = regexp.MustCompile(`^[A-Z]{2}$`)
 // process opens its own authenticated, short-lived probe on the chosen line
 // or group. A region is displayed only when returned by that HTTPS service.
 func (m *Engine) serviceChecks(ctx context.Context, n api.Network) []client.Result {
-	link := m.active
-	if link == nil {
-		fallback, err := m.roots(api.Network{})
-		if err != nil {
-			return nil
-		}
-		link = &client.Connection{API: m.c, Line: m.sess.PreferredLine, Group: m.sess.PreferredGroup, FallbackRoots: fallback, Timeout: 4 * time.Second}
-		if m.feed != nil {
-			link.ApplyEndpoint(m.c.Base, time.Unix(m.feed.Last.Expires, 0))
-		}
-		defer link.Close()
-	}
+	rows, _ := m.checkServices(ctx, n, "")
+	return rows
+}
+func (m *Engine) checkServices(ctx context.Context, n api.Network, actual string) ([]client.Result, string) {
+	link, closeLink := m.checkLink(actual)
+	defer closeLink()
 	var labRoots *x509.CertPool
 	if m.options.TestTarget != "" {
 		labRoots, _ = m.roots(api.Network{})
@@ -44,20 +40,57 @@ func (m *Engine) serviceChecks(ctx context.Context, n api.Network) []client.Resu
 		for i, d := range n.Checks {
 			out[i] = client.Result{Service: d.Name, Stage: "quic", Status: "unreachable"}
 		}
-		return out
+		return out, ""
 	}
+	total := len(n.Checks)
+	if m.options.TestTarget == "" {
+		total++
+	}
+	m.step("services", 0, total)
+	var completed []client.Result
+	var count sync.Mutex
 	var wg sync.WaitGroup
+	// Leave time for the exit sample and for returning completed rows if
+	// several services time out. An explicit cancellation still stops the run.
+	samples, stop := context.WithTimeout(ctx, 37*time.Second)
+	defer stop()
 	limit := make(chan struct{}, 2)
 	for i, d := range n.Checks {
 		wg.Go(func() {
+			ctx := samples
 			r := client.Result{Service: d.Name, Stage: "destination", Line: line.ID, Status: "timeout"}
-			defer func() { out[i] = r }()
+			defer func() {
+				if slices.Contains(builtins, d) {
+					r.Stage = "media-" + d.Name
+				}
+				out[i] = r
+				count.Lock()
+				completed = append(completed, r)
+				m.partial("services", total, completed)
+				count.Unlock()
+			}()
 			select {
 			case <-ctx.Done():
 				return
 			case limit <- struct{}{}:
 			}
 			defer func() { <-limit }()
+			defer func() {
+				if r.Region != "" || r.HTTP == 0 || r.Status == "unreachable" || !slices.Contains(builtins, d) || m.options.TestTarget != "" {
+					return
+				}
+				for _, url := range regionalTargets(d.Name) {
+					if ctx.Err() != nil {
+						return
+					}
+					probe, finish := context.WithTimeout(ctx, 2*time.Second)
+					sample := webProbe(probe, link, webTarget{d.Name, "region", url, 200})
+					finish()
+					if applyRegion(&r, sample) {
+						break
+					}
+				}
+			}()
 			child, cancel := context.WithTimeout(ctx, 4*time.Second)
 			defer cancel()
 			start := time.Now()
@@ -105,11 +138,20 @@ func (m *Engine) serviceChecks(ctx context.Context, n api.Network) []client.Resu
 				}
 				return
 			}
-			resp.Body.Close()
+			defer resp.Body.Close()
 			r.HTTP = resp.StatusCode
 			r.Status = "http"
 			if r.HTTP >= 200 && r.HTTP < 300 {
 				r.Status = "ok"
+			}
+			if index := slices.Index(builtins, d); index >= 0 {
+				body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+				if err != nil {
+					r.Status = probeErr(err)
+					return
+				}
+				mediaResult(&r, string(body), resp.Header.Get("Location"))
+				r.Stage = "media-" + d.Name
 			}
 			if v := resp.Header.Values("X-FastCat-Region"); len(v) == 1 && regionCode.MatchString(v[0]) {
 				r.Region = v[0]
@@ -117,5 +159,14 @@ func (m *Engine) serviceChecks(ctx context.Context, n api.Network) []client.Resu
 		})
 	}
 	wg.Wait()
-	return out
+	region := ""
+	if m.options.TestTarget == "" && ctx.Err() == nil {
+		m.partial("region", total, out)
+		trace := webProbe(ctx, link, webTarget{"出口地区", "region", "https://www.cloudflare.com/cdn-cgi/trace", 200})
+		if trace.Line == line.ID && slices.IndexFunc(out, func(r client.Result) bool { return r.Line != line.ID }) < 0 {
+			region = trace.Region
+		}
+		m.progress.Store(&toolProgress{Stage: "region", Done: total, Total: total, Items: append([]client.Result(nil), out...)})
+	}
+	return out, region
 }

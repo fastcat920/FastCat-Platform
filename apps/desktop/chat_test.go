@@ -45,7 +45,7 @@ func TestChatStateAndSource(t *testing.T) {
 		{"new", "发送消息开始咨询", true},
 		{"ai", "AI 助手接待中", true},
 		{"waiting", "等待客服接入", false},
-		{"human", "当前客服    Alex", false},
+		{"human", "Alex", false},
 		{"closed", "会话已结束，可以发消息重新咨询", false},
 	} {
 		th.State = v.state
@@ -57,7 +57,7 @@ func TestChatStateAndSource(t *testing.T) {
 			t.Fatalf("state %s: %+v", v.state, p.rows[0])
 		}
 	}
-	for source, want := range map[string]string{"ai": "AI 助手", "system": "系统", "user": "我", "human": "客服 · Alex", "": "客服 · Alex"} {
+	for source, want := range map[string]string{"ai": "AI 助手", "system": "系统", "user": "我", "human": "Alex", "": "Alex"} {
 		got := chatSender(api.ChatMessage{Source: source, Name: "Alex", Staff: source != "user"})
 		if got != want {
 			t.Fatalf("source %s: %s", source, got)
@@ -68,6 +68,11 @@ func TestChatStateAndSource(t *testing.T) {
 		t.Fatal("unchanged chat forced a redraw")
 	}
 	next := old
+	next.PeerSeen++
+	if !chatChanged(old, next) {
+		t.Fatal("read receipt ignored")
+	}
+	next = old
 	next.Unread++
 	if !chatChanged(old, next) {
 		t.Fatal("same-second answer ignored")
@@ -191,5 +196,24 @@ func TestChatQueryDraft(t *testing.T) {
 	}
 	if _, ok := queryDraft("send", nil); ok {
 		t.Fatal("intercepted send")
+	}
+}
+
+func TestChatReadingOrderAndComposer(t *testing.T) {
+	a := &app{page: "support"}
+	p := a.renderChat(api.ChatPage{Thread: api.Thread{ID: "conversation", Round: 1}, Messages: []api.ChatMessage{
+		{Text: "question", Source: "user", Seq: 7}, {Text: "answer", Staff: true, Source: "human", Seq: 8},
+	}}, 0)
+	var order []string
+	for _, row := range p.rows {
+		if row.kind == "label" {
+			order = append(order, row.detail+":"+row.text)
+		}
+		if row.id == "text" || row.id == "send" {
+			order = append(order, row.id)
+		}
+	}
+	if strings.Join(order, ",") != "outgoing:question,incoming:answer,text,send" {
+		t.Fatal(order)
 	}
 }

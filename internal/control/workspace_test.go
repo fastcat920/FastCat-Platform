@@ -19,7 +19,7 @@ func TestWorkspaceJobIsolation(t *testing.T) {
 		name string
 		size int
 	}{
-		{"manager", 46}, {"operator", 8}, {"finance", 5}, {"support", 7}, {"ops", 15}, {"publisher", 7},
+		{"manager", 47}, {"operator", 8}, {"finance", 5}, {"support", 7}, {"ops", 15}, {"publisher", 7},
 	} {
 		staff, _ := f.staffAccount(t, r.name, r.name)
 		var m menu
@@ -31,7 +31,7 @@ func TestWorkspaceJobIsolation(t *testing.T) {
 		}
 		expect(t, !seen["site"], "retired site editor visible")
 		expect(t, !seen["domains"] && !seen["costs"], "%s has retired cloud pages", r.name)
-		for _, k := range []string{"noticeRules", "noticeTemplates", "noticeHistory"} {
+		for _, k := range []string{"noticeRules", "noticeTemplates", "noticeBroadcast", "noticeHistory"} {
 			expect(t, seen[k] == (r.name == "manager"), "%s notice access %s", r.name, k)
 		}
 		expect(t, seen["serviceStats"] == (r.name == "manager"), "%s service statistics access", r.name)

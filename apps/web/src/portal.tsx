@@ -2,12 +2,11 @@ import { copy } from './brand'
 import {
   useMarketingUpdates,
   Inbox,
-  ClaimCode,
   CouponChoices,
   ReferralHistory,
   ReferralTerms,
 } from './member-offers'
-import { PersonalInbox, InboxPreferences, InboxBot } from './notification-inbox'
+import { useMemberInbox, PersonalInbox, InboxPreferences, InboxBot } from './notification-inbox'
 import { GiftHistory, RedeemGift } from './gift-view'
 import { useState } from 'react'
 import {
@@ -24,6 +23,9 @@ import {
   House,
   KeyRound,
   Laptop,
+  Monitor,
+  Smartphone,
+  Tv,
   LogOut,
   MonitorSmartphone,
   ReceiptText,
@@ -47,6 +49,7 @@ import type {
 import { Checkout, Coupons, Orders, Shop, Highlight } from './commerce'
 import type { Selection } from './commerce'
 import {
+  UnreadBadge,
   at,
   bytes,
   Card,
@@ -67,9 +70,9 @@ import {
   useTask,
 } from './ui'
 import type { Screen } from './ui'
-import { Help, useUnread } from './chat'
+import { Help, useSupportUnread } from './chat'
 import { MemberBulletins } from './bulletins'
-import { Library } from './operators'
+import { timestamp, Library } from './operators'
 import { Downloads } from './downloads'
 const menu: Screen[] = [
   [copy.home, House],
@@ -80,7 +83,7 @@ const menu: Screen[] = [
   [copy.invite, UsersRound],
   ['设备与账户', MonitorSmartphone],
   [copy.support, Headset],
-  ['公告与指南', BookOpen],
+  ['文档', BookOpen],
   ['客户端下载', Download],
   [copy.account, CircleUserRound],
 ]
@@ -121,14 +124,20 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
     notify('订单已更新')
   }
   const account = v?.account
+  const renewable = plan && account && (v?.summary?.renew ?? (plan.renewable && account.expires > now()))
   const available = v?.coupons.filter((x) => x.state === 'available' && !x.blocked).length
-  const entries = useUnread(menu, 7, index === 7)
+  const chat = useSupportUnread()
+  const inbox = useMemberInbox()
+  const counts = inbox.summary?.unreadByTab
+  const assigned = (counts?.store || 0) + (counts?.invite || 0) + (counts?.profile || 0)
+  const home = Math.max(0, (inbox.summary?.unread || 0) - assigned) + (inbox.summary?.rewards ? 0 : v?.marketing?.unread || 0)
   const primary = [0, 1, 5, 10]
   const active = primary.includes(index) ? primary.indexOf(index) : 3
-  const tabs = primary.map((i) => entries[i])
+  const tabs = primary.map((i) => menu[i])
   return (
     <Shell
       menu={tabs}
+      unread={[home, counts?.store || 0, counts?.invite || 0, (counts?.profile || 0) + chat]}
       index={active}
       select={(i) => go(primary[i])}
       refreshing={loading}
@@ -141,7 +150,7 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
       {!primary.includes(index) && (
         <header className="memberSub">
           <button onClick={() => go(10)}>返回我的</button>
-          <h2>{entries[index][0]}</h2>
+          <h2>{menu[index][0]}</h2>
         </header>
       )}
       {message}
@@ -151,28 +160,23 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
             <div className="stack">
               <Card title="账号信息">
                 <strong style={{ overflowWrap: 'anywhere' }}>{account.email}</strong>
-                <Line icon={entries[6][1]} label={entries[6][0]} onClick={() => go(6)} />
+                <Line icon={menu[6][1]} label={menu[6][0]} onClick={() => go(6)} />
               </Card>
               <Card title="我的服务">
-                {[4, 2, 3].map((i) => (
-                  <Line key={i} icon={entries[i][1]} label={entries[i][0]} onClick={() => go(i)} />
+                {[4, 2, 3, 8].map((i) => (
+                  <Line key={i} icon={menu[i][1]} label={menu[i][0]} onClick={() => go(i)} />
                 ))}
               </Card>
-              <PersonalInbox go={go} />
+              <PersonalInbox go={go} {...inbox} />
               <Card title="帮助与支持">
-                {[7, 8].map((i) => (
-                  <Line key={i} icon={entries[i][1]} label={entries[i][0]} onClick={() => go(i)} />
-                ))}
+                <Line icon={menu[7][1]} label={menu[7][0]} onClick={() => go(7)}>
+                  <UnreadBadge count={chat} />
+                </Line>
               </Card>
             </div>
           )}
           {index === 7 && <Help />}
-          {index === 8 && (
-            <div className="stack">
-              <MemberBulletins list />
-              <Library />
-            </div>
-          )}
+          {index === 8 && <Library />}
           {index === 9 && <Downloads />}
           {index === 0 && (
             <div className="stack">
@@ -207,41 +211,21 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
                     </header>
                   </>
                 )}
-                <div className="actions">
-                  {plan && (v.summary?.renew ?? (plan.renewable && account.expires > now())) ? (
-                    <button onClick={() => buy({ product: plan })}>
-                      <RotateCw />
-                      续费套餐
-                    </button>
-                  ) : (
+                {!renewable && (
+                  <div className="actions">
                     <button onClick={() => go(1)}>
                       <ShoppingBag />
                       购买套餐
                     </button>
-                  )}
-                  {plan &&
-                    (v.summary?.reset ??
-                      (plan.prices.some((p) => p.months === 0) && account.expires > now())) && (
-                      <button
-                        className="translucent"
-                        onClick={() => buy({ product: plan, reset: true })}
-                      >
-                        重置流量
-                      </button>
-                    )}
-                  {v.can_advance && (
-                    <button className="translucent" onClick={() => ask(true)}>
-                      提前开启新周期
-                    </button>
-                  )}
-                </div>
+                  </div>
+                )}
               </section>
 
               <div className="memberOverview">
                 <Card title="我的设备" extra={<button onClick={() => go(6)}>管理设备</button>}>
                   {v.devices.slice(0, 2).map((d) => (
-                    <Line key={d.id} label={d.name} icon={Laptop}>
-                      {d.last_seen ? at(d.last_seen) : d.platform}
+                    <Line key={d.id} label={d.name} icon={deviceMeta(d).Icon}>
+                      {d.last_seen ? at(d.last_seen) : deviceMeta(d).platform}
                     </Line>
                   ))}
                   <p>
@@ -270,7 +254,7 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
                   <ArrowRight />
                 </a>
               </Card>
-              <PersonalInbox go={go} />
+              <PersonalInbox go={go} {...inbox} />
               <Highlight items={v.store} buy={buy} />
               <Card>
                 <Line icon={CircleUserRound} label={account.email} onClick={() => go(6)} />
@@ -279,9 +263,17 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
           )}
           {index === 1 && (
             <div className="stack">
+              <MemberBulletins store />
               <div className="shop-options">
                 <p>预计优惠价已计入可用优惠，旧套餐折抵和钱包余额在结算时扣除。</p>
                 <div className="actions">
+                  {renewable && (
+                    <button onClick={() => buy({ product: plan })}>
+                      <RotateCw />
+                      续费套餐
+                    </button>
+                  )}
+                  {v.can_advance && <button onClick={() => ask(true)}>开启新周期</button>}
                   <button onClick={() => go(3)}>
                     <Ticket />
                     我的优惠券{available ? ' · ' + available : ''}
@@ -298,7 +290,6 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
           {index === 2 && <Orders payment={returnRef} />}
           {index === 3 && (
             <div className="stack">
-              <ClaimCode />
               <Coupons
                 items={v.coupons}
                 use={(item) => {
@@ -309,13 +300,8 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
                   if (item.options?.length) {
                     const x = item.options[0]
                     const product = v.store.find((p) => p.plan === x.plan)
-                    if (
-                      product &&
-                      item.options.every(
-                        (o) => o.plan === x.plan && (o.months === 0) === (x.months === 0),
-                      )
-                    )
-                      buy({ product, months: x.months, reset: x.months === 0, coupon: item.id })
+                    if (product && item.options.every((o) => o.plan === x.plan && o.months > 0))
+                      buy({ product, months: x.months, coupon: item.id })
                     else setCoupon(item)
                     return
                   }
@@ -370,6 +356,62 @@ export function Portal({ tab, planID, payment }: { tab: string; planID?: string;
   )
 }
 
+function deviceMeta(d: Device) {
+  const platform = d.platform || ''
+  const Icon = ['ios', 'android'].includes(platform)
+    ? Smartphone
+    : platform === 'tvos'
+      ? Tv
+      : platform === 'macos'
+        ? Laptop
+        : Monitor
+  const names: Record<string, string> = {
+    ios: 'iOS',
+    android: 'Android',
+    tvos: 'tvOS',
+    macos: 'macOS',
+    windows: 'Windows',
+    linux: 'Linux',
+  }
+  const state =
+    d.session_state === 'active'
+      ? '登录有效'
+      : d.session_state === 'expired'
+        ? '登录已过期'
+        : d.session_state === 'signed_out'
+          ? '未登录'
+          : '已登记'
+  return { Icon, platform: names[platform] || '未知平台', state }
+}
+
+function DeviceRow({ device: d, remove }: { device: Device; remove: () => void }) {
+  const { Icon, platform, state } = deviceMeta(d)
+  return (
+    <div className="memberDevice">
+      <span className="deviceIcon">
+        <Icon aria-hidden="true" />
+      </span>
+      <div>
+        <div className="memberDeviceHeading">
+          <strong>{d.name || '未知设备'}</strong>
+          <small className={d.session_state === 'active' ? 'active' : ''}>{state}</small>
+        </div>
+        <small>
+          {platform}
+          {d.version && ' · FastCat ' + d.version + (d.build ? ' (' + d.build + ')' : '')}
+          {' · '}
+          <code>#{d.id.slice(-8)}</code>
+        </small>
+        <small>最近活跃 {d.last_seen ? timestamp(d.last_seen) : '暂无记录'}</small>
+      </div>
+      <button className="danger" aria-label={'移除 ' + d.name + ' #' + d.id.slice(-8)} onClick={remove}>
+        <Trash2 aria-hidden="true" />
+        <span>移除</span>
+      </button>
+    </div>
+  )
+}
+
 function Devices({ v, exit }: { v: WebOverview; exit: () => void }) {
   const { api, notify, reload } = useApp()
   const { busy, run, submit } = useTask()
@@ -386,15 +428,21 @@ function Devices({ v, exit }: { v: WebOverview; exit: () => void }) {
           </b>
         }
       >
+        {v.account.devices > 0 && (
+          <progress
+            className="deviceUsage"
+            aria-label="设备名额"
+            value={Math.min(v.devices.length, v.account.devices)}
+            max={v.account.devices}
+          />
+        )}
         {v.devices.length ? (
-          v.devices.map((d) => (
-            <Line key={d.id} label={d.name} icon={Laptop}>
-              <button className="danger" onClick={() => remove(d)}>
-                <Trash2 />
-                移除
-              </button>
-            </Line>
-          ))
+          <>
+            <small className="deviceUsageNote">网页登录不占名额。客户端退出登录仍占用名额，移除设备后释放。</small>
+            {v.devices.map((d) => (
+              <DeviceRow key={d.id} device={d} remove={() => remove(d)} />
+            ))}
+          </>
         ) : (
           <Empty>暂无设备，登录客户端后即可管理</Empty>
         )}
@@ -458,7 +506,9 @@ function Devices({ v, exit }: { v: WebOverview; exit: () => void }) {
       )}
       {target && (
         <Modal title="确认移除设备？" close={() => remove(undefined)} locked={busy}>
-          <p>移除后，{target.name} 将失去连接权限。</p>
+          <p>
+            移除后，{target.name}（#{target.id.slice(-8)}）将退出登录并失去连接权限。
+          </p>
           <button
             disabled={busy}
             className="danger"

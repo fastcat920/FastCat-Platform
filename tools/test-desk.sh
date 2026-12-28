@@ -38,13 +38,14 @@ PY
   done
   cat "$file"
   grep -qx "PASS $op" "$file"
-  if [[ "$op" == allow || "$op" == inspect ]];then
+  if [[ "$op" == allow || "$op" == inspect || "$op" == prompt ]];then
     sleep 1
     xcrun simctl io "$sim" screenshot "build/ui/support-$op.png"
   fi
 }
 run_exchange "$user" ask
 run_exchange "$desk" claim
+run_exchange "$user" prompt
 run_exchange "$user" allow
 run_exchange "$desk" inspect
 run_exchange "$user" apply

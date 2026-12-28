@@ -45,11 +45,14 @@ type Login struct {
 	Public   []byte `json:"public_key"`
 }
 type Device struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Current  bool   `json:"current"`
-	Platform string `json:"platform,omitempty"`
-	LastSeen int64  `json:"last_seen,omitempty"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Current      bool   `json:"current"`
+	Platform     string `json:"platform,omitempty"`
+	LastSeen     int64  `json:"last_seen,omitempty"`
+	SessionState string `json:"session_state,omitempty"`
+	Version      string `json:"version,omitempty"`
+	Build        int64  `json:"build,omitempty"`
 }
 type Session struct {
 	Token   string `json:"token"`
@@ -74,12 +77,15 @@ type Agent struct {
 	Secret string `json:"secret"`
 }
 type Network struct {
-	Unavailable string             `json:"unavailable,omitempty"`
-	Checks      []DiagnosticTarget `json:"checks,omitempty"`
-	Version     string             `json:"version"`
-	Lines       []Line             `json:"lines"`
-	Groups      []Group            `json:"groups,omitempty"`
-	Trust       []byte             `json:"trust,omitempty"`
+	Library       *RuleManifest      `json:"ruleLibrary,omitempty"`
+	Routing       *ClientRouting     `json:"routing,omitempty"`
+	RoutingDigest string             `json:"routingDigest,omitempty"`
+	Unavailable   string             `json:"unavailable,omitempty"`
+	Checks        []DiagnosticTarget `json:"checks,omitempty"`
+	Version       string             `json:"version"`
+	Lines         []Line             `json:"lines"`
+	Groups        []Group            `json:"groups,omitempty"`
+	Trust         []byte             `json:"trust,omitempty"`
 }
 type RequestGrant struct {
 	Line string `json:"line"`

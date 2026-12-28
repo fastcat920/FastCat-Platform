@@ -63,39 +63,6 @@ struct FeaturedOffer: View {
   }
 }
 
-struct CouponClaim: View {
-  @EnvironmentObject private var model: Member
-  @State private var code = ""
-  @State private var key = UUID().uuidString
-  @State private var busy = false
-  private var cleanCode: String { code.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-  var body: some View {
-    Block {
-      TextField(tr("优惠码"), text: $code)
-        .autocorrectionDisabled()
-        .onValueChange(code) { _, _ in key = UUID().uuidString }
-        .disabled(busy)
-      Button(tr("领取优惠券")) { Task { await claim() } }
-        .buttonStyle(.borderedProminent).disabled(cleanCode.isEmpty || busy)
-    }
-  }
-
-  private func claim() async {
-    guard !busy, !cleanCode.isEmpty else { return }
-    let generation = model.sessionGeneration
-    busy = true
-    defer { busy = false }
-    do {
-      _ = try await model.api.call("claimCoupon", ["code": .string(cleanCode), "key": .string(key)])
-      guard generation == model.sessionGeneration else { return }
-      code = ""
-      try await model.refresh()
-      if generation == model.sessionGeneration { model.message = tr("已领取优惠券") }
-    } catch { if generation == model.sessionGeneration { model.handle(error) } }
-  }
-}
-
 struct CouponDestinations: View {
   let item: Value
   @EnvironmentObject private var model: Member
@@ -117,13 +84,13 @@ struct CouponDestinations: View {
       }
     }
     return item["options"].items.compactMap { option in
-      guard let p = model.catalog.first(where: { $0.planID == option.planID }) else { return nil }
+      guard option["months"].int > 0, let p = model.catalog.first(where: { $0.planID == option.planID }) else { return nil }
       return Choice(plan: p, months: option["months"].int)
     }
   }
 
   private func use(_ choice: Choice) {
-    model.shop(choice.plan, reset: choice.months == 0, coupon: item.id, months: choice.months)
+    model.shop(choice.plan, coupon: item.id, months: choice.months)
   }
 
   var body: some View {
@@ -131,11 +98,12 @@ struct CouponDestinations: View {
     if list.isEmpty {
       Text(tr("当前没有适用套餐或周期")).foregroundStyle(.secondary)
     } else if list.count == 1, let choice = list.first {
-      Button(tr("去使用") + " · " + choice.title) { use(choice) }.buttonStyle(.borderedProminent)
+      Button(tr("去使用") + " · " + choice.title) { use(choice) }.clientRowAction()
     } else {
       Menu(tr("去使用")) {
         ForEach(list) { option in Button(option.title) { use(option) } }
-      }.buttonStyle(.borderedProminent)
+      }.clientRowAction()
     }
   }
 }
+

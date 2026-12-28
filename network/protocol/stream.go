@@ -96,6 +96,9 @@ func ReadPacket(r io.Reader, dst []byte) (int, error) {
 // ReadSizedPacket borrows scratch for common frames. Large frames allocate
 // only after the length is checked, without pinning a maximum buffer per flow.
 func ReadSizedPacket(r io.Reader, scratch []byte) ([]byte, error) {
+	return readSized(r, scratch, nil)
+}
+func readSized(r io.Reader, scratch []byte, lease *FrameLease) ([]byte, error) {
 	var header [2]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
 		return nil, err
@@ -105,9 +108,39 @@ func ReadSizedPacket(r io.Reader, scratch []byte) ([]byte, error) {
 		return nil, ErrFrame
 	}
 	if n > cap(scratch) {
-		scratch = make([]byte, n)
+		if lease != nil {
+			lease.pool = &jumbo
+			if n <= 8192 {
+				lease.pool = &medium
+			}
+			lease.buf = lease.pool.Get().(*[]byte)
+			scratch = *lease.buf
+		} else {
+			scratch = make([]byte, n)
+		}
 	}
 	b := scratch[:n]
 	_, err := io.ReadFull(r, b)
 	return b, err
+}
+
+// FrameLease owns oversized frames until the next Read or Release.
+// Release before waiting for the next header so idle streams hold no jumbo buffer.
+type FrameLease struct {
+	pool *sync.Pool
+	buf  *[]byte
+}
+
+var medium = sync.Pool{New: func() any { b := make([]byte, 8192); return &b }}
+var jumbo = sync.Pool{New: func() any { b := make([]byte, maxPayload); return &b }}
+
+func (l *FrameLease) Release() {
+	if l.buf != nil {
+		l.pool.Put(l.buf)
+		l.buf = nil
+	}
+}
+func (l *FrameLease) Read(r io.Reader, scratch []byte) ([]byte, error) {
+	l.Release()
+	return readSized(r, scratch, l)
 }

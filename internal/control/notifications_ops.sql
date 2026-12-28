@@ -37,3 +37,4 @@ DROP TRIGGER IF EXISTS notify_task_failure ON maintenance_tasks;
 CREATE TRIGGER notify_task_failure AFTER INSERT OR UPDATE OF state ON maintenance_tasks FOR EACH ROW EXECUTE FUNCTION notify_task_failure();
 DROP TRIGGER IF EXISTS notify_route_failure ON route_jobs;
 CREATE TRIGGER notify_route_failure AFTER INSERT OR UPDATE OF state ON route_jobs FOR EACH ROW EXECUTE FUNCTION notify_task_failure();
+

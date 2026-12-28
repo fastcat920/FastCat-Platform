@@ -7,23 +7,50 @@ private fun heading(article: JSONObject): String =
     when (article.optString("level")) {
         "urgent" -> tr("紧急公告")
         "important" -> tr("重要公告")
-        else -> tr("公告")
+        "maintenance" -> tr("节点维护")
+        "marketing" -> tr("优惠活动")
+        else -> tr("普通公告")
     }
 
-fun MainActivity.announcementBanner(parent: LinearLayout) {
-    val item = announcement ?: return
+fun MainActivity.announcementBanner(parent: LinearLayout, store: Boolean = false) {
+    val item = (if (store) storeAnnouncement else announcement) ?: return
     if (item.optLong("ends") in 1..(System.currentTimeMillis() / 1000)) return
-    val banner = label(heading(item) + "  ·  " + item.optString("title") + "  ›", 15, accent, true)
-    banner.background = box(tint, 16)
-    banner.pad(15, 12)
-    banner.setOnClickListener { openAnnouncement(item.getString("id")) }
-    parent.slot(banner, top = 12)
-    banner.post { if (banner.isShown) viewAnnouncement(item) }
+    val id = item.getString("id")
+    val strip = parent.row(top = 10) {
+        background = context.box(context.tint, 14)
+        val color = if (item.optString("level") == "urgent") context.bad else context.accent
+        val banner = context.label(heading(item) + " · " + item.optString("title"), 14, color, true).apply {
+            setSingleLine(true)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            pad(12, 0)
+            setOnClickListener { openAnnouncement(id) }
+        }
+        slot(banner, 0, context.dp(48), 1f)
+        slot(context.action("×") {
+            call("noticeArticleRead", obj("id" to id, "round" to item.optLong("round"),
+                "revision" to item.optLong("revision"), "dismiss" to true)) {
+                val current = if (store) storeAnnouncement else announcement
+                if (current?.optString("id") == id && current.optLong("round") == item.optLong("round")) {
+                    if (store) storeAnnouncement = null else announcement = null
+                    render()
+                }
+                syncAlerts()
+            }
+        }.apply {
+            contentDescription = tr("收起公告")
+            textSize = 18f
+            background = null
+            pad(0)
+        }, context.dp(48), context.dp(48))
+    }
+    strip.post { if (strip.isShown) viewAnnouncement(item, store) }
 }
 
 fun MainActivity.announcements() {
     call("noticeAnnouncements") { result ->
-        sheet(tr("全部公告")) {
+        sheet(tr("消息中心")) {
+            inboxTabs(this, InboxTab.ANNOUNCEMENTS)
             val items = result.list()
             if (items.isEmpty()) txt(tr("暂无公告"), 15, hint, 16)
             items.forEach { item ->
@@ -33,7 +60,6 @@ fun MainActivity.announcements() {
                     menu(dot + item.optString("title")) { openAnnouncement(item.getString("id")) }
                 }
             }
-            btn(tr("返回消息中心")) { accountMessages() }
         }
     }
 }
@@ -74,11 +100,13 @@ fun acknowledgeArticle(item: JSONObject) {
         "round" to item.getLong("round"), "revision" to item.getLong("revision"), "read" to true))
 }
 
-fun MainActivity.viewAnnouncement(item: JSONObject) {
+fun MainActivity.viewAnnouncement(item: JSONObject, store: Boolean = false) {
+    val activeTab = if (store) 1 else 0
+    fun current() = if (store) storeAnnouncement else announcement
     val id = item.optString("id")
     val key = id + "/" + item.optLong("round")
-    if (testing || !logged || !foreground || busy || modal != null || tab != 0 ||
-        id.isEmpty() || announcement?.optString("id") != id || alertClaim == key) return
+    if (testing || !logged || !foreground || busy || modal != null || tab != activeTab ||
+        id.isEmpty() || current()?.optString("id") != id || current()?.optLong("round") != item.optLong("round") || alertClaim == key) return
     val session = alertSession
     alertClaim = key
     Core.worker.execute {
@@ -93,12 +121,12 @@ fun MainActivity.viewAnnouncement(item: JSONObject) {
                 Core.main.postDelayed({
                     if (!isDestroyed && session == alertSession && alertClaim == key) {
                         alertClaim = ""
-                        announcement?.let { viewAnnouncement(it) }
+                        current()?.let { viewAnnouncement(it, store) }
                     }
                 }, delay.coerceIn(1000L, 90000L))
                 return@post
             }
-            if (response.optBoolean("prompt") && modal == null && !busy && foreground && tab == 0 &&
+            if (!store && item.optString("level") == "urgent" && response.optBoolean("prompt") && modal == null && !busy && foreground && tab == 0 &&
                 announcement?.optString("id") == id) {
                 sheet(tr("紧急公告")) {
                     txt(item.optString("title"), 18, ink, 14, bold = true)

@@ -32,17 +32,23 @@ function assign(i, owner) {
 }
 assign(1, 'me')
 assign(20, 'me')
+Object.assign(rows[20], { awaiting: true, unread: 0, preview: '已读仍需回复' })
 assign(21, 'other')
 Object.assign(rows[3], { closed: true, state: 'closed' })
 const calls = []
 const searches = []
 let supervisor = true
+let mode = 'on'
 const { page, browser, login, field, button, failures } = await supportPage(
   ['desk'],
   (p, req, ok, unhandled) => {
     if (!p.startsWith(base)) return unhandled()
     const action = p.slice(base.length)
     const body = req.method() === 'POST' ? req.postDataJSON() : {}
+    if (action === 'duty') {
+      mode = body.mode
+      return ok(true)
+    }
     if (action === 'heartbeat')
       return ok({
         supervisor,
@@ -50,7 +56,7 @@ const { page, browser, login, field, button, failures } = await supportPage(
         seat_enabled: true,
         active: true,
         capabilities: ['transfer', 'profile'],
-        settings: { mode: 'on', autoAssign: false, capacity: 5 },
+        settings: { mode, start: 540, end: 1080, revision: 1, autoAssign: false, capacity: 5 },
       })
     if (action === 'queue') {
       searches.push(body)
@@ -63,7 +69,9 @@ const { page, browser, login, field, button, failures } = await supportPage(
         all: visible,
         closed: visible.filter((x) => x.closed),
       }
-      const filtered = views[view] || []
+      const filtered = views[body.scope].filter(
+        (x) => body.status === 'any' || x.closed === (body.status === 'closed'),
+      )
       return ok({
         items: filtered.slice(offset, offset + limit),
         total: filtered.length,
@@ -101,6 +109,15 @@ const resize = async (width) => {
 const draft = page.getByLabel('消息', { exact: true })
 try {
   await login('desk')
+  await row(1).waitFor()
+  await page.locator('.deskRow[data-tone="awaiting"]').getByText('已读仍需回复').waitFor()
+  await page.locator('.deskRow[data-tone="replied"]').getByText('会话编号1', { exact: true }).waitFor()
+  await button('在线状态').click()
+  await page.getByLabel('接待状态', { exact: true }).selectOption('busy')
+  await button('保存在线状态').click()
+  await page.locator('.deskShift [data-state="忙碌"]').waitFor()
+  assert.equal(mode, 'busy')
+  await button('全部').click()
   await row(0).click()
   await button('接单').waitFor()
   await page.locator('.deskContextPane').waitFor()
@@ -111,14 +128,20 @@ try {
   await button('接单').click()
   await draft.fill('尚未发送')
   await button('会话设置').click()
+  await field('内部备注').fill('等待用户重试')
   await field('会话主题').fill('设备无法连接')
   await field('优先级').selectOption('3')
   await field('处理进度').selectOption('customer')
   await button('保存设置').click()
   await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  assert.equal(rows[0].note, '等待用户重试')
   assert.equal(rows[0].priority, 3)
   assert.equal(rows[0].progress, 'customer')
   assert.equal(rows[0].subject, '设备无法连接')
+  await page.locator('.deskContextPane').waitFor()
+  await button('收起资料').click()
+  assert.equal(await page.locator('.deskContextPane').count(), 0)
+  await button('展开资料').click()
   await page.locator('.deskContextPane').waitFor()
   const positions = await page
     .locator('.deskWorkspace > .deskQueue, .deskWorkspace > .talk, .deskWorkspace > .deskContextPane')
@@ -126,7 +149,17 @@ try {
   assert.ok(positions[0] < positions[1] && positions[1] < positions[2])
   await button('下一页').click()
   await row(21).waitFor()
-  assert.deepEqual(searches.at(-1), { q: '', view: 'open', offset: 20, limit: 20 })
+  assert.deepEqual(searches.at(-1), {
+    q: '',
+    scope: 'all',
+    status: 'open',
+    filters: [],
+    owner: '',
+    since: 0,
+    until: 0,
+    offset: 20,
+    limit: 20,
+  })
   assert.equal(await draft.inputValue(), '尚未发送')
   await row(21).click()
   await button('转交会话').click()
@@ -147,26 +180,36 @@ try {
   await page.keyboard.press('Escape')
   await resize(390)
   await button('返回接待队列').click()
-  await field('会话分类').selectOption('closed')
+  await field('会话状态').selectOption('closed')
   await row(3).click()
   await page.getByText('会话编号3的咨询').waitFor()
   assert.equal(await draft.count(), 0)
   assert.equal(await button('接单').count(), 0)
   assert.equal(await button('转交会话').count(), 0)
   await button('返回接待队列').click()
-  await field('会话分类').selectOption('all')
+  await field('会话状态').selectOption('any')
   await field('查找会话').fill('  thread21  ')
   await button('搜索会话').click()
   await page.getByText('第 1 页 · 共 1 条').waitFor()
   await row(21).waitFor()
-  assert.deepEqual(searches.at(-1), { q: 'thread21', view: 'all', offset: 0, limit: 20 })
+  assert.deepEqual(searches.at(-1), {
+    q: 'thread21',
+    scope: 'all',
+    status: 'any',
+    filters: [],
+    owner: '',
+    since: 0,
+    until: 0,
+    offset: 0,
+    limit: 20,
+  })
   await button('清除搜索').click()
   await row(0).waitFor()
   supervisor = false
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
-  await field('会话分类').locator('option[value=all]').waitFor({ state: 'detached' })
-  await row(0).waitFor()
-  assert.equal(await field('会话分类').locator('option[value=all]').count(), 0)
+  await button('全部').waitFor({ state: 'detached' })
+  await row(1).waitFor()
+  assert.equal(await button('全部').count(), 0)
   assert.deepEqual(failures, [])
   console.log(
     'Desk preview, claim, supervisor handoff, pagination, drafts, search and responsive views passed',

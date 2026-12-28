@@ -33,7 +33,7 @@ func workspacePages(employee api.Staff) []string {
 	add("ops", "servers", "lines", "egress", "cloud", "cloudHosts", "storage", "dns", "gtm", "cf", "certificates", "cloudConfig", "tgbot")
 	add("support", "desk", "replies", "knowledge")
 	add("publisher", "library", "documents", "versions", "config")
-	add("manager", "payments", "seats", "reception", "serviceStats", "assistant", "models", "audit", "settings", "push", "mail", "noticeRules", "noticeTemplates", "noticeHistory")
+	add("manager", "payments", "seats", "reception", "serviceStats", "assistant", "models", "audit", "settings", "push", "mail", "noticeRules", "noticeTemplates", "noticeBroadcast", "noticeHistory")
 	return pages
 }
 
@@ -278,11 +278,6 @@ func (s *Server) previewOffer(q *request) (any, error) {
 	}
 	cart := api.Cart{Action: "purchase", Plan: p.Plan, Months: f.Price.Months}
 	user := pricing.Status{}
-	if cart.Months == 0 {
-		cart.Action = "reset"
-		user.Plan = p.Plan
-		user.Expires = f.Price.Campaign.Until
-	}
 	result := []api.Quote{}
 	for idx := 0; idx < 4; idx++ {
 		trial := user

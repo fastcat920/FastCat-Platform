@@ -79,3 +79,4 @@ curl -fsS --max-time 10 http://127.0.0.1:18080/v1/ready
 snapshot_counts
 /usr/local/sbin/fcp-panel status
 REMOTE
+

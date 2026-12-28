@@ -59,13 +59,16 @@ func TestAnnouncementStats(t *testing.T) {
 	expect(t, rows[1].Cancelled && rows[1].PageViews == 2 && rows[0].Round == 2 && rows[0].PageViews == 0 && rows[0].Readers == 0, "stale receipt counted %+v", rows)
 	var id int64
 	must(t, f.svc.DB.QueryRow(ctx, "SELECT id FROM notification_messages WHERE resource='counters' AND ann_round=2 AND recipient=(SELECT id FROM accounts WHERE email=$1)", mail).Scan(&id))
+	// Simulate a lagging database clock on the legacy visibility path.
+	noticeCount(t, f, `SELECT count(*) FROM notification_messages m JOIN announcement_list a ON a.id=m.resource WHERE m.id=$1 AND NOT ann_inbox(m.recipient,'',m.resource,m.ann_round,a.starts-1) AND ann_inbox(m.recipient,'',m.resource,m.ann_round,a.starts)`, 1, id)
+	noticeExec(t, f, `CREATE OR REPLACE FUNCTION ann_inbox(uid text, dev text, item text, generation bigint) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT ann_inbox(uid,dev,item,generation,0::bigint) $$`)
 	must(t, c.Do(ctx, "POST", annInbox+"/receipt", annMap{"ids": []int64{id}, "read": true}, nil))
 	r := stats(2)[0]
 	expect(t, r.Readers == 1 && r.TargetReaders == 1 && r.Opened == 0 && r.Received == 1, "bulk read is not a view %+v", r)
 	push := false
 	for _, ch := range r.Channels {
 		if ch.Channel == "push" {
-			push = ch.Total >= 2 && ch.Waiting == 2
+			push = ch.Total >= 2 && ch.Waiting == 0 && ch.Skipped == ch.Total
 		}
 		if ch.Channel == "inbox" {
 			expect(t, ch.Accounts == ch.Accepted && ch.Total > 0, "inbox counters %+v", ch)

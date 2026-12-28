@@ -1,16 +1,3 @@
-.claimCode {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 12px;
-}
-.claimCode label {
-  flex: 1 1 220px;
-  min-width: 0;
-}
-.claimCode button {
-  min-height: 44px;
-}
 button.benefitNotice {
   display: grid;
   gap: 6px;
@@ -40,9 +27,4 @@ button.benefitNotice span:nth-child(2),
 .rewardRow .line {
   border: 0;
   padding-block: 2px;
-}
-@media (max-width: 560px) {
-  .claimCode button {
-    width: 100%;
-  }
 }

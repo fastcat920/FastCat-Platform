@@ -12,14 +12,39 @@ struct SheetView: View {
   @EnvironmentObject private var model: Member
   @State private var rows = [Value]()
   @State private var loading = false
-  @State private var removing: Value?
   @State private var failed = false
   var body: some View {
     Group {
       switch page {
+      #if os(iOS)
+        case .documents:
+          Form {
+            if loading || failed || rows.isEmpty {
+              records
+            } else {
+              ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
+                Section {
+                  VStack(alignment: .leading, spacing: 8) {
+                    Text(item["title"].string).font(.headline)
+                    Text(item["body"].string).textSelection(.enabled)
+                    Text(item["updated"].date).font(.footnote).foregroundStyle(.secondary)
+                  }
+                } header: {
+                  let category = item["category"].string
+                  if index == 0 || rows[index - 1]["category"].string != category {
+                    Text(category.isEmpty ? tr("文档") : category).textCase(nil)
+                  }
+                }
+              }
+            }
+          }.task(id: page) { await load() }
+      #endif
       case .support:
         Conversation(
-          api: model.api, refresh: { model.applyLines($0) }, failed: { model.handle($0) },
+          api: model.api, takeDiagnostic: {
+            defer { model.diagnosticDraft = "" }
+            return model.signedIn && model.supportEnabled ? model.diagnosticDraft : ""
+          }, refresh: { model.applyLines($0) }, failed: { model.handle($0) },
           onRead: {
             guard model.signedIn, model.sheet == .support else { return }
             model.unread = 0
@@ -27,51 +52,44 @@ struct SheetView: View {
           })
       case .signup: SignIn(register: true)
       case .qr: LoginCode()
-      case .scanner:
-        #if os(iOS)
-          Scanner()
-        #else
-          EmptyView()
-        #endif
+      case .checkout: Checkout()
+      case .inviteHistory: InviteHistory()
+      case .recovery, .emailChange, .closure: AccountVerification(page: page)
+      case .devices: DeviceManagement()
+      case .notices: MessageCenter()
+      case .article: AnnouncementView(id: model.selectedAnnouncement).id(model.selectedAnnouncement)
+      case .giftHistory: GiftHistory()
+      case .rewards: RewardHistory()
+      case .password, .deposit, .transfer, .withdraw: Editor(page: page)
+      #if os(iOS)
+        case .lines: RouteList()
+      #endif
       default:
-        ScrollView {
-          VStack(alignment: .leading, spacing: 18) {
-            switch page {
-            case .checkout: Checkout()
-            case .account: AccountDetails()
-            case .inviteHistory: InviteHistory()
-            case .recovery, .emailChange, .closure: AccountVerification(page: page)
-            case .avatar: AvatarEditor()
-            case .devices: devices
-            case .shop: Store()
+        ToolForm {
+          switch page {
+          case .account: AccountDetails()
+          case .avatar: AvatarEditor()
+          case .shop: Store()
+          #if !os(iOS)
             case .lines: RouteList()
-            case .wallet:
-              Block {
+          #endif
+          case .wallet:
+            Block {
+              VStack(alignment: .leading, spacing: 5) {
                 Text(tr("可用余额")).foregroundStyle(.secondary)
                 Text(model.wallet["balance"].price).font(.title.bold())
-                Button(tr("充值")) { model.sheet = .deposit }.buttonStyle(.borderedProminent)
-              }
-              Action(title: tr("兑换礼品卡"), icon: "gift") { model.sheet = .redeem }
-              Action(title: tr("礼品卡记录"), icon: "list.bullet.rectangle") { model.sheet = .giftHistory }
-              Action(title: tr("收支明细"), icon: "list.bullet") { model.sheet = .ledger }
-            case .news: MarketingInbox()
-            case .notices: AccountNotices()
-            case .announcements: AnnouncementView(id: "")
-            case .article: AnnouncementView(id: model.selectedAnnouncement).id(model.selectedAnnouncement)
-            case .noticeSettings: NotificationPreferences()
-            case .giftHistory: GiftHistory()
-            case .rewards: RewardHistory()
-            case .redeem: GiftRedemption()
-            case .password, .deposit, .transfer, .withdraw: Editor(page: page)
-            case .coupons: coupons
-            case .help:
-              Action(title: tr("全部公告"), icon: "megaphone") { model.sheet = .announcements }
-              records
-            case .orders, .ledger, .commission, .withdrawals: records
-            default: EmptyView()
+              }.padding(.vertical, 4)
+              Button(tr("充值")) { model.sheet = .deposit }.clientRowAction()
             }
+            Action(title: tr("兑换礼品卡"), icon: "gift") { model.sheet = .redeem }
+            Action(title: tr("礼品卡记录"), icon: "list.bullet.rectangle") { model.sheet = .giftHistory }
+            Action(title: tr("收支明细"), icon: "list.bullet") { model.sheet = .ledger }
+          case .news: MarketingInbox()
+          case .redeem: GiftRedemption()
+          case .coupons: coupons
+          case .documents, .orders, .ledger, .commission, .withdrawals: records
+          default: EmptyView()
           }
-          .frame(maxWidth: panelWidth).padding(20).frame(maxWidth: .infinity)
         }.task(id: page) { await load() }
       }
     }
@@ -80,7 +98,8 @@ struct SheetView: View {
     guard
       let op =
         ([
-          Sheet.ledger: "history", .commission: "history", .help: "content", .orders: "orders", .withdrawals: "withdrawals",
+          Sheet.ledger: "history", .commission: "history", .documents: "content", .orders: "orders",
+          .withdrawals: "withdrawals",
         ])[page]
     else { return }
     loading = true
@@ -92,7 +111,9 @@ struct SheetView: View {
       if op == "history" {
         let pocket = page == .commission ? "commission" : "balance"
         rows = list.filter { $0["pocket"].string == pocket }
-      } else { rows = page == .help ? list.filter { $0["kind"].string != "notice" } : list }
+      } else {
+        rows = page == .documents ? list.filter { $0["kind"].string == "guide" } : list
+      }
     } catch {
       if !Task.isCancelled {
         failed = true
@@ -110,10 +131,10 @@ struct SheetView: View {
     } else {
       ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
         switch page {
-        case .help:
+        case .documents:
           let category = item["category"].string
           if index == 0 || rows[index - 1]["category"].string != category {
-            Text(category.isEmpty ? tr("指南") : category).font(.headline)
+            Text(category.isEmpty ? tr("文档") : category).font(.headline)
           }
           Block {
             Text(item["title"].string).font(.headline)
@@ -140,40 +161,7 @@ struct SheetView: View {
       }
     }
   }
-  private var devices: some View {
-    ForEach(model.snapshot["devices"].items, id: \.id) { d in
-      Block {
-        HStack {
-          Label(d.name, systemImage: "display")
-          Spacer()
-          if d["current"].flag {
-            Text(tr("本机")).foregroundStyle(.secondary)
-          } else {
-            Button(tr("移除"), role: .destructive) { removing = d }
-          }
-        }
-      }
-    }
-    .alert(
-      tr("移除这台设备？"),
-      isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-      presenting: removing
-    ) { d in
-      Button(tr("取消"), role: .cancel) {}
-      Button(tr("移除"), role: .destructive) {
-        Task {
-          do {
-            _ = try await model.api.call("revoke", ["id": d["id"]])
-            try await model.refresh()
-          } catch { model.handle(error) }
-        }
-      }
-    } message: { d in
-      Text(tr("移除后，{0} 将失去连接权限。", d.name))
-    }
-  }
   @ViewBuilder private var coupons: some View {
-    CouponClaim()
     let all = model.snapshot["coupons"].items
     if all.isEmpty { Text(tr("暂无优惠券")).foregroundStyle(.secondary) }
     ForEach(all, id: \.id) { item in
@@ -189,12 +177,18 @@ struct SheetView: View {
           Spacer()
           Text(s == "pending" ? tr("待生效") : item["state"].status).font(.subheadline)
         }
-        .foregroundStyle(.white).padding(14).background(
-          Color.fast, in: RoundedRectangle(cornerRadius: 14))
+        #if os(iOS)
+          .foregroundStyle(ready ? Color.accentColor : Color.secondary)
+        #else
+          .foregroundStyle(.white).padding(14).background(
+            Color.fast, in: RoundedRectangle(cornerRadius: 14))
+        #endif
         Text(item["title"].string).font(.headline)
         if item["first_only"].flag { Text(tr("仅限首单")) }
         Text(tr("有效期至 {0}", item["until"].date)).foregroundStyle(.secondary)
-        if item["minimum"].int > 0 { Text(tr("最低消费 {0}", item["minimum"].price)).font(.subheadline) }
+        if item["minimum"].int > 0 {
+          Text(tr("最低消费 {0}", item["minimum"].price)).font(.subheadline)
+        }
         if ready { CouponDestinations(item: item) }
       }
       .opacity(ready || s == "pending" ? 1 : 0.55)
@@ -260,7 +254,7 @@ struct Editor: View {
     }
   }
   var body: some View {
-    VStack(alignment: .leading, spacing: 18) {
+    ToolForm {
       if page == .password {
         SecureField(tr("当前密码"), text: $text).textContentType(.password)
         SecureField(tr("新密码（至少 10 个字符）"), text: $extra).passwordPurpose(new: true)
@@ -280,15 +274,15 @@ struct Editor: View {
         }
       }
       Button {
-        if page == .transfer || page == .withdraw { confirming = true }
-        else { Task { await submit() } }
+        if page == .transfer || page == .withdraw {
+          confirming = true
+        } else {
+          Task { await submit() }
+        }
       } label: {
         Text(saving ? tr("正在提交…") : page.title).frame(maxWidth: .infinity)
-      }.buttonStyle(.borderedProminent).disabled(!allowed)
+      }.clientPrimaryAction().disabled(!allowed)
     }
-    #if os(iOS)
-      .controlSize(.large).textFieldStyle(.roundedBorder)
-    #endif
     .disabled(saving)
     .alert(page.title, isPresented: $confirming) {
       Button(tr("取消"), role: .cancel) {}
@@ -352,11 +346,12 @@ private struct AvatarEditor: View {
           draft = data
         }
       #endif
-      Button(tr("保存头像")) { if let draft { Task { await save(draft) } } }.buttonStyle(
-        .borderedProminent
-      ).disabled(draft == nil)
+      Button(tr("保存头像")) { if let draft { Task { await save(draft) } } }.clientPrimaryAction().disabled(draft == nil)
       if !current.isEmpty { Button(tr("恢复默认头像")) { Task { await save(Data()) } } }
     }.frame(maxWidth: .infinity).disabled(saving)
+      #if os(iOS)
+        .buttonStyle(.borderless).padding(.vertical, 12)
+      #endif
   }
   private func save(_ data: Data) async {
     guard !saving else { return }
@@ -389,12 +384,15 @@ private struct AccountVerification: View {
     return canSend && code.count == 6 && (!reset || password.count >= 10)
   }
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
+    ToolForm {
       if !closing {
         TextField(reset ? tr("登录邮箱") : tr("新邮箱"), text: $email)
           .textContentType(.username)
           #if !os(macOS)
             .textInputAutocapitalization(.never)
+              #if os(iOS)
+                .keyboardType(.emailAddress)
+              #endif
           #endif
           .autocorrectionDisabled()
           .onChange(of: email) { _ in code = "" }
@@ -422,13 +420,12 @@ private struct AccountVerification: View {
             Button(tr("确认注销"), role: .destructive) { Task { await submit() } }
           }
       } else {
-        Button(reset ? tr("重置密码") : tr("确认修改邮箱")) { Task { await submit() } }.buttonStyle(
-          .borderedProminent
-        ).disabled(!canSave)
+        Button(reset ? tr("重置密码") : tr("确认修改邮箱")) { Task { await submit() } }
+          .clientRowAction().disabled(!canSave)
       }
       if busy { ProgressView() }
     }
-    #if !os(tvOS)
+    #if os(macOS)
       .textFieldStyle(.roundedBorder).controlSize(.large)
     #endif
     .disabled(busy)

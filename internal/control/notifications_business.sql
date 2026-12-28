@@ -88,3 +88,4 @@ CREATE OR REPLACE TRIGGER notify_business_payment AFTER UPDATE OF status ON orde
 CREATE OR REPLACE TRIGGER notify_business_refund AFTER INSERT ON refunds FOR EACH ROW EXECUTE FUNCTION notice_finance();
 CREATE OR REPLACE TRIGGER notify_business_withdrawal AFTER INSERT ON withdrawals FOR EACH ROW EXECUTE FUNCTION notice_finance();
 CREATE INDEX IF NOT EXISTS notice_daily_receipts ON orders(paid) WHERE status='paid';
+

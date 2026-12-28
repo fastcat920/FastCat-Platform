@@ -404,10 +404,14 @@ func TestPushAssignmentAndRetries(t *testing.T) {
 			expect(t, ready == (i < count), "unexpected queue length, expected %d", count)
 		}
 	}
+	must(t, second.Do(ctx, "POST", "/v1/admin/support/duty", map[string]any{"mode": "busy", "capacity": 3}, nil))
+	seqBusy := message("busy")
+	noticeCount(t, f, "SELECT count(*) FROM push_jobs WHERE seq=$1", 1, seqBusy)
+	must(t, second.Do(ctx, "POST", "/v1/admin/support/duty", map[string]any{"mode": "on", "revision": 1, "capacity": 3}, nil))
 	message("start")
 	must(t, agent.Do(ctx, "POST", "/v1/admin/support/"+thread.ID+"/claim", nil, nil))
-	drain(2)
-	expect(t, len(mock.paths) == 1, "assignment change ignored")
+	drain(3)
+	expect(t, len(mock.paths) == 2, "assignment change ignored")
 	seq := message("transient")
 	for range 5 {
 		mock.next = 503
@@ -417,12 +421,12 @@ func TestPushAssignmentAndRetries(t *testing.T) {
 	}
 	var n int
 	must(t, f.db.QueryRow(ctx, "SELECT count(*) FROM push_jobs WHERE seq=$1 AND state='failed' AND attempts=5", seq).Scan(&n))
-	expect(t, n == 1 && len(mock.paths) == 6, "retry limit ignored")
+	expect(t, n == 1 && len(mock.paths) == 7, "retry limit ignored")
 	seq = message("expire")
 	_, e := f.db.Exec(ctx, "UPDATE push_jobs SET created=created-3601 WHERE seq=$1", seq)
 	must(t, e)
 	drain(1)
-	expect(t, len(mock.paths) == 6, "expired alert sent")
+	expect(t, len(mock.paths) == 7, "expired alert sent")
 	seq = message("visible")
 	_, e = (client.SupportPush{Client: agent, Staff: true}).Presence(ctx, api.PushPresence{DeviceID: "staff-installation-0", Thread: thread.ID, Foreground: true})
 	must(t, e)

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct Root: View {
   @StateObject private var model = Member()
+  @AppStorage("tools.theme") private var theme = "system"
   @AppStorage(InterfaceLanguage.key) private var language = "system"
   @Environment(\.scenePhase) private var phase
   @Environment(\.colorScheme) private var appearance
@@ -25,7 +26,11 @@ struct Root: View {
         .navigationBarTitleDisplayMode(.inline)
       #endif
       .toolbar {
-        ToolbarItem(placement: .confirmationAction) { closeButton }
+        #if os(iOS)
+          ToolbarItem(placement: .navigationBarTrailing) { closeButton }
+        #else
+          ToolbarItem(placement: .confirmationAction) { closeButton }
+        #endif
       }
   }
 
@@ -51,51 +56,76 @@ struct Root: View {
 
   private var detailSheet: Binding<Sheet?> {
     #if os(tvOS)
-      Binding(get: { model.sheet == .lines ? nil : model.sheet },
-              set: { if model.sheet != .lines { model.sheet = $0 } })
+      Binding(
+        get: { model.sheet == .lines ? nil : model.sheet },
+        set: { if model.sheet != .lines { model.sheet = $0 } })
     #else
       $model.sheet
     #endif
   }
 
+  @ViewBuilder private var configurationError: some View {
+    Image(systemName: "wifi.exclamationmark").font(.largeTitle)
+    Text(tr("暂时无法获取服务配置")).font(.title2)
+    Text(tr("请检查网络和系统时间后重试。")).foregroundStyle(.secondary)
+  }
+
   var body: some View {
     Group {
       if !model.ready {
-        ProgressView()
+        #if os(macOS) && !FCP_MAC_TUNNEL
+          MacStartupStatus()
+        #else
+          ProgressView()
+        #endif
       } else if model.missingConfiguration {
-        VStack(spacing: 20) {
-          Image(systemName: "wifi.exclamationmark").font(.largeTitle)
-          Text(tr("暂时无法获取服务配置")).font(.title2)
-          Text(tr("请检查网络和系统时间后重试。")).foregroundStyle(.secondary)
+        ClientStatus {
+          #if os(macOS) && !FCP_MAC_TUNNEL
+            if model.keychainUnavailable {
+              Image(systemName: "lock.trianglebadge.exclamationmark").font(.largeTitle)
+              Text(tr("无法访问安全存储")).font(.title2)
+              Text(tr("请确认登录钥匙串已解锁，再重试并处理系统授权提示。"))
+                .foregroundStyle(.secondary)
+            } else {
+              configurationError
+            }
+          #else
+            configurationError
+          #endif
           Button(tr("重新获取")) {
             model.ready = false
             Task { await model.start() }
-          }.buttonStyle(.borderedProminent)
+          }.clientPrimaryAction()
         }
       } else if model.update["required"].flag {
         RequiredUpdate()
       } else if !model.signedIn {
         SignIn()
       } else if model.profile.fields.isEmpty {
-        VStack(spacing: 24) {
+        ClientStatus(spacing: 24) {
           Text(tr("暂时无法读取账户信息"))
           Button(tr("重试")) { Task { await model.reload() } }
           Button(tr("退出登录")) { Task { await model.logout() } }
         }
       } else {
-        MainTabs().id(language)
+        MainTabs(language: language)
       }
     }
     #if !os(tvOS)
-    .tint(appearance == .dark ? Color(red: 173 / 255, green: 190 / 255, blue: 1) : .fast)
+      .tint(appearance == .dark ? Color(red: 173 / 255, green: 190 / 255, blue: 1) : .fast)
     #endif
+    .preferredColorScheme(theme == "dark" ? .dark : theme == "light" ? .light : nil)
     .environmentObject(model)
     .task {
       #if os(macOS)
         MacDelegate.member = model
       #endif
       NoticeBridge.shared.attach(model)
-      await model.start()
+      #if os(macOS) && !FCP_MAC_TUNNEL
+        if !model.ready { await model.start() }
+      #else
+        await model.start()
+      #endif
       #if DEBUG && (targetEnvironment(simulator) || os(macOS))
         if ProcessInfo.processInfo.arguments.contains("-FCPAcceptance") {
           await model.exercise()
@@ -164,7 +194,8 @@ struct Root: View {
       .disabled(model.installing)
       .overlay {
         if model.installing {
-          ProgressView(tr("正在安装更新…")).padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+          ProgressView(tr("正在安装更新…")).padding(24).background(
+            .regularMaterial, in: RoundedRectangle(cornerRadius: 16))
         }
       }
       .sheet(isPresented: $model.showDownload) {
@@ -185,24 +216,31 @@ struct Root: View {
       }
       Button(tr("关闭"), role: .cancel) {}
     } message: {
-      Text(model.selectionProblem == "group_empty"
-        ? model.selectionMessage : tr("组内线路连接失败，未切换到其他地区。"))
+      Text(
+        model.selectionProblem == "group_empty"
+          ? model.selectionMessage : tr("组内线路连接失败，未切换到其他地区。"))
     }
     #if os(tvOS)
-      .fullScreenCover(isPresented: Binding(
-        get: { model.sheet == .lines },
-        set: { if !$0 && model.sheet == .lines { model.sheet = nil } })
+      .fullScreenCover(
+        isPresented: Binding(
+          get: { model.sheet == .lines },
+          set: { if !$0 && model.sheet == .lines { model.sheet = nil } })
       ) {
         ZStack {
           Color(white: appearance == .dark ? 0.105 : 0.94).ignoresSafeArea()
           RouteList()
         }
-          .environmentObject(model)
-          .onExitCommand { model.sheet = nil }
-          .alert("FastCat", isPresented: Binding(
+        .environmentObject(model)
+        .onExitCommand { model.sheet = nil }
+        .alert(
+          "FastCat",
+          isPresented: Binding(
             get: { model.message != nil }, set: { if !$0 { model.message = nil } })
-          ) { Button(tr("好")) { model.message = nil } }
-            message: { Text(model.message ?? "") }
+        ) {
+          Button(tr("好")) { model.message = nil }
+        } message: {
+          Text(model.message ?? "")
+        }
       }
     #endif
     .sheet(item: detailSheet) { page in
@@ -233,6 +271,56 @@ struct Root: View {
     }
   }
 }
+
+#if os(macOS) && !FCP_MAC_TUNNEL
+  private struct MacStartupStatus: View {
+    @EnvironmentObject private var model: Member
+    @State private var waiting = false
+
+    var body: some View {
+      ClientStatus(spacing: 14) {
+        if waiting {
+          Image(systemName: "key.fill").font(.largeTitle).foregroundStyle(.secondary)
+          Text(tr("正在等待钥匙串响应")).font(.title2)
+          Text(tr("请查看 macOS 授权窗口，确认请求来自 FastCat。窗口可能在另一台显示器上。"))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 350)
+        } else {
+          ProgressView(model.signedIn ? tr("正在获取账户…") : tr("正在读取服务配置…"))
+        }
+      }
+      .task {
+        // Most reads finish immediately. Avoid flashing an authorization message.
+        while !Task.isCancelled {
+          let pending = Vault.accessingKeychain
+          do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+          waiting = pending && Vault.accessingKeychain
+        }
+      }
+    }
+  }
+#endif
+
+struct ClientStatus<Content: View>: View {
+  var spacing: CGFloat = 20
+  @ViewBuilder var content: () -> Content
+
+  var body: some View {
+    #if os(iOS)
+      Form {
+        Section {
+          VStack(spacing: spacing, content: content)
+            .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+            .padding(.vertical, 16).buttonStyle(.borderless)
+        }
+      }
+    #else
+      VStack(spacing: spacing, content: content)
+    #endif
+  }
+}
+
 struct SignIn: View {
   @AppStorage(InterfaceLanguage.key) private var language = "system"
   @EnvironmentObject private var model: Member
@@ -242,95 +330,160 @@ struct SignIn: View {
   @State private var invite = ""
   @State private var registrationCode = ""
   var body: some View {
-    GeometryReader { viewport in
-      ScrollView { form.frame(minHeight: viewport.size.height) }
-    }
+    #if os(iOS)
+      Form {
+        if !register {
+          VStack(spacing: 10) {
+            BrandLogo().frame(width: 72, height: 72).accessibilityHidden(true)
+            Text("FastCat").font(.largeTitle.bold())
+            if model.local { Text(tr("本地演练")).foregroundStyle(.secondary) }
+          }.frame(maxWidth: .infinity).padding(.vertical, 12).listRowBackground(Color.clear)
+        }
+        Section {
+          Label {
+            TextField(tr("邮箱"), text: $email)
+              .keyboardType(.emailAddress).textContentType(.username)
+              .textInputAutocapitalization(.never).autocorrectionDisabled()
+          } icon: {
+            Image(systemName: "envelope")
+          }
+          Label {
+            SecureField(tr("密码"), text: $password, prompt: Text(tr("密码至少 10 个字符")))
+              .passwordPurpose(new: register)
+          } icon: {
+            Image(systemName: "lock")
+          }
+          registrationFields
+        }
+        Section {
+          submitButton.controlSize(.large)
+            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        }
+        if !register {
+          Section {
+            if model.remote["features"]["registration"].flag {
+              Button(tr("注册账号")) { model.sheet = .signup }
+            }
+            Button(tr("忘记密码")) { model.sheet = .recovery }
+          }
+          PublicConfig()
+        }
+      }.id(language)
+    #else
+      GeometryReader { viewport in
+        ScrollView { form.frame(minHeight: viewport.size.height) }
+      }
+    #endif
   }
 
-  private var form: some View {
-    VStack(spacing: 16) {
-      if !register {
-        HStack(spacing: 12) {
-          BrandLogo()
-            .frame(width: 60, height: 60).accessibilityHidden(true)
-          Text("FastCat").font(.largeTitle.bold())
-        }.padding(.bottom, 8)
-        if model.local { Text(tr("本地演练")).foregroundStyle(.secondary) }
-      }
-      VStack(alignment: .leading, spacing: 8) {
-        Label(tr("邮箱"), systemImage: "envelope").font(.subheadline).foregroundStyle(.secondary)
-        #if os(tvOS) && targetEnvironment(simulator)
-          TVLoginField(value: $email, label: tr("邮箱"), hint: "name@example.com", secure: false)
-            .frame(height: 82)
-        #else
-      TextField(tr("邮箱"), text: $email, prompt: Text("name@example.com")).textContentType(.username)
-        #if !os(macOS)
-          .textInputAutocapitalization(.never)
-        #endif
-        .autocorrectionDisabled()
-        #endif
-      }
-      VStack(alignment: .leading, spacing: 8) {
-        Label(tr("密码"), systemImage: "lock").font(.subheadline).foregroundStyle(.secondary)
-        #if os(tvOS) && targetEnvironment(simulator)
-          TVLoginField(value: $password, label: tr("密码"), hint: tr("密码至少 10 个字符"), secure: true, registering: register)
-            .frame(height: 82)
-        #else
-        SecureField(tr("密码"), text: $password, prompt: Text(tr("密码至少 10 个字符"))).passwordPurpose(new: register)
-        #endif
-      }
-      if register {
-        TextField(model.remote["invite_required"].flag ? tr("邀请码") : tr("邀请码（选填）"), text: $invite)
-        if model.remote["verify_email"].flag {
-          TextField(tr("六位验证码"), text: $registrationCode)
-          Button(tr("发送验证码")) {
-            Task {
-              do {
-                _ = try await model.api.call("registerCode", ["email": .string(email.trimmingCharacters(in: .whitespacesAndNewlines))])
-                model.message = tr("验证码已发送")
-              } catch { model.handle(error) }
-            }
-          }.disabled(email.isEmpty || model.busy)
-        }
-      }
-      Button {
-        Task { await model.signIn(email, password, invite: register ? invite : nil, code: registrationCode) }
-      } label: {
-        Text(model.busy ? tr("正在登录…") : register ? tr("注册并登录") : tr("登录")).frame(
-          maxWidth: .infinity)
-      }
-      .buttonStyle(.borderedProminent).disabled(
-        !email.contains("@") || password.count < 10 || model.busy)
-      if !register {
-        #if !os(iOS)
-        Button { model.sheet = .qr } label: {
-          Label(tr("扫码登录"), systemImage: "qrcode").frame(maxWidth: .infinity)
-        }.buttonStyle(.bordered)
-        #endif
-        HStack {
-          if model.remote["features"]["registration"].flag {
-            Button(tr("注册账号")) { model.sheet = .signup }
+  @ViewBuilder private var registrationFields: some View {
+    if register {
+      TextField(model.remote["invite_required"].flag ? tr("邀请码") : tr("邀请码（选填）"), text: $invite)
+      if model.remote["verify_email"].flag {
+        TextField(tr("六位验证码"), text: $registrationCode)
+          #if os(iOS)
+            .keyboardType(.numberPad).textContentType(.oneTimeCode)
+          #endif
+        Button(tr("发送验证码")) {
+          Task {
+            do {
+              _ = try await model.api.call(
+                "registerCode",
+                ["email": .string(email.trimmingCharacters(in: .whitespacesAndNewlines))])
+              model.message = tr("验证码已发送")
+            } catch { model.handle(error) }
           }
-          Spacer()
-          Button(tr("忘记密码")) { model.sheet = .recovery }
-        }
-        #if !os(tvOS)
-          .buttonStyle(.borderless)
-        #endif
-        Divider().padding(.vertical, 4)
-        PublicConfig()
+        }.disabled(email.isEmpty || model.busy)
       }
     }
-    #if !os(tvOS)
-      .textFieldStyle(.roundedBorder).controlSize(.large)
-      .frame(maxWidth: 396)
-      .padding(22)
-      .background(.background, in: RoundedRectangle(cornerRadius: 24))
-      .overlay { RoundedRectangle(cornerRadius: 24).stroke(.secondary.opacity(0.18)) }
-    #endif
-    .id(language)
-    .frame(maxWidth: panelWidth).padding(16).frame(maxWidth: .infinity)
   }
+  private var submitButton: some View {
+    Button {
+      Task {
+        await model.signIn(email, password, invite: register ? invite : nil, code: registrationCode)
+      }
+    } label: {
+      Text(model.busy ? tr("正在登录…") : register ? tr("注册并登录") : tr("登录")).frame(
+        maxWidth: .infinity)
+    }
+    .clientPrimaryAction().disabled(
+      !email.contains("@") || password.count < 10 || model.busy)
+  }
+
+  #if !os(iOS)
+    private var form: some View {
+      VStack(spacing: 16) {
+        if !register {
+          HStack(spacing: 12) {
+            BrandLogo()
+              .frame(width: 60, height: 60).accessibilityHidden(true)
+            Text("FastCat").font(.largeTitle.bold())
+          }.padding(.bottom, 8)
+          if model.local { Text(tr("本地演练")).foregroundStyle(.secondary) }
+        }
+        VStack(alignment: .leading, spacing: 8) {
+          Label(tr("邮箱"), systemImage: "envelope").font(.subheadline).foregroundStyle(.secondary)
+          #if os(tvOS) && targetEnvironment(simulator)
+            TVLoginField(value: $email, label: tr("邮箱"), hint: "name@example.com", secure: false)
+              .frame(height: 82)
+          #else
+            TextField(tr("邮箱"), text: $email, prompt: Text("name@example.com")).textContentType(
+              .username
+            )
+            #if !os(macOS)
+              .textInputAutocapitalization(.never)
+            #endif
+            .autocorrectionDisabled()
+          #endif
+        }
+        VStack(alignment: .leading, spacing: 8) {
+          Label(tr("密码"), systemImage: "lock").font(.subheadline).foregroundStyle(.secondary)
+          #if os(tvOS) && targetEnvironment(simulator)
+            TVLoginField(
+              value: $password, label: tr("密码"), hint: tr("密码至少 10 个字符"), secure: true,
+              registering: register
+            )
+            .frame(height: 82)
+          #else
+            SecureField(tr("密码"), text: $password, prompt: Text(tr("密码至少 10 个字符"))).passwordPurpose(
+              new: register)
+          #endif
+        }
+        registrationFields
+        submitButton
+        if !register {
+          #if !os(iOS)
+            Button {
+              model.sheet = .qr
+            } label: {
+              Label(tr("扫码登录"), systemImage: "qrcode").frame(maxWidth: .infinity)
+            }.buttonStyle(.bordered)
+          #endif
+          HStack {
+            if model.remote["features"]["registration"].flag {
+              Button(tr("注册账号")) { model.sheet = .signup }
+            }
+            Spacer()
+            Button(tr("忘记密码")) { model.sheet = .recovery }
+          }
+          #if !os(tvOS)
+            .buttonStyle(.borderless)
+          #endif
+          Divider().padding(.vertical, 4)
+          PublicConfig()
+        }
+      }
+      #if !os(tvOS)
+        .textFieldStyle(.roundedBorder).controlSize(.large)
+        .frame(maxWidth: 396)
+        .padding(22)
+        .background(.background, in: RoundedRectangle(cornerRadius: 24))
+        .overlay { RoundedRectangle(cornerRadius: 24).stroke(.secondary.opacity(0.18)) }
+      #endif
+      .id(language)
+      .frame(maxWidth: panelWidth).padding(16).frame(maxWidth: .infinity)
+    }
+  #endif
 }
 extension View {
   @ViewBuilder func passwordPurpose(new: Bool) -> some View {
@@ -401,7 +554,9 @@ extension Color {
                 ForEach(0..<10, id: \.self) { column in
                   let i = row * 10 + column
                   if i < chars.count {
-                    Button { draft.append(chars[i]) } label: {
+                    Button {
+                      draft.append(chars[i])
+                    } label: {
                       Text(String(chars[i])).font(.title3.monospaced()).frame(width: 66)
                     }.focused($focus, equals: i)
                   }
@@ -410,12 +565,22 @@ extension Color {
             }
           }
           HStack(spacing: 22) {
-            Button(upper ? "abc" : "ABC") { symbols = false; upper.toggle() }
+            Button(upper ? "abc" : "ABC") {
+              symbols = false
+              upper.toggle()
+            }
             Button(symbols ? "abc123" : "#+=") { symbols.toggle() }
             Button("␣") { draft.append(" ") }
-            Button { if !draft.isEmpty { draft.removeLast() } } label: { Image(systemName: "delete.left") }
+            Button {
+              if !draft.isEmpty { draft.removeLast() }
+            } label: {
+              Image(systemName: "delete.left")
+            }
             Button(tr("取消")) { editing = false }
-            Button(tr("确定")) { value = draft; editing = false }.buttonStyle(.borderedProminent)
+            Button(tr("确定")) {
+              value = draft
+              editing = false
+            }.clientPrimaryAction()
           }
           if secure {
             SecureField(label, text: $draft).passwordPurpose(new: registering)

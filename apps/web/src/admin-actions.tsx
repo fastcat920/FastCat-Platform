@@ -329,7 +329,7 @@ export function AssignOrder({ done, initial }: { done: () => void; initial?: str
                 carried && email === initial && plan === trial?.plan && months === trial.months
                   ? trial.coupon || ''
                   : ''
-              const cart = { plan, months, action: months ? 'purchase' : 'reset', coupon }
+              const cart = { plan, months, action: 'purchase', coupon }
               const quote = await api.request<Quote>(path, { email, cart })
               set({ email, cart, quote, key: crypto.randomUUID() })
             })}
@@ -364,7 +364,7 @@ export function AssignOrder({ done, initial }: { done: () => void; initial?: str
                   ?.find((p) => p.plan === plan)
                   ?.prices.map((x) => (
                     <option key={x.months} value={x.months}>
-                      {x.months ? cycle(x.months) : '重置流量'}
+                      {cycle(x.months)}
                     </option>
                   ))}
               </select>
@@ -507,12 +507,14 @@ export function SortRecords({
   )
 }
 export function BatchMembers({
+  sending = false,
   more,
   allMatches,
   users: loaded,
   done,
 }: {
   more: boolean
+  sending?: boolean
   allMatches: () => Promise<import('./contracts').MemberInfo[]>
   users: import('./contracts').MemberInfo[]
   done: () => Promise<void>
@@ -526,13 +528,15 @@ export function BatchMembers({
   const users = snapshot ?? loaded
   const manager = api.staff?.role === 'manager'
 
-  const [action, change] = useState('suspend')
+  const [action, change] = useState(sending ? 'broadcast' : 'suspend')
+  const [batchKey, setKey] = useState('')
   const [ids, select] = useState<string[]>([])
   function exclusion(u: (typeof users)[number]) {
     if (u.closed) return '已注销'
     if (action === 'mail') return ''
     if (u.is_admin) return '管理员'
     if (u.is_staff) return '员工'
+    if (action === 'broadcast' && u.suspended) return '已停用'
     if (action === 'restore' && !u.suspended) return '未停用'
     if ((action === 'suspend' || action === 'signout') && u.suspended) return '已停用'
     return ''
@@ -557,20 +561,22 @@ export function BatchMembers({
       <button
         onClick={() => {
           resetScope()
+          setKey(crypto.randomUUID())
           mark([])
           open(true)
         }}
         disabled={!loaded.length}
       >
-        批量操作
+        {sending ? '新建群发' : '批量操作'}
       </button>
       {visible && (
-        <Modal title="批量管理用户" locked={busy} close={() => open(false)}>
+        <Modal title={sending ? '群发服务消息' : '批量管理用户'} locked={busy} close={() => open(false)}>
           <form
             className="stack"
             onSubmit={submit(async (f) => {
               if (!chosen.length || chosen.length > 100) return
               await api.request('/v1/admin/members/batch', {
+                batchKey: sending ? batchKey : undefined,
                 action,
                 reason: field(f, 'reason'),
                 subject: field(f, 'subject'),
@@ -586,7 +592,11 @@ export function BatchMembers({
                 move(0)
               } else open(false)
               notify(
-                (action === 'mail' ? '邮件已加入发送队列' : '操作已完成') +
+                (sending
+                  ? '群发已提交，实际投递请查看发送记录'
+                  : action === 'mail'
+                    ? '邮件已加入发送队列'
+                    : '操作已完成') +
                   ' · ' +
                   handled.length +
                   ' 人',
@@ -594,23 +604,43 @@ export function BatchMembers({
               await done()
             })}
           >
-            <select
-              aria-label="批量操作类型"
-              disabled={busy || !!processed.length}
-              value={action}
-              onChange={(e) => {
-                change(e.target.value)
-                select([])
-                move(0)
-              }}
-            >
-              <option value="suspend">批量停用</option>
-              <option value="restore">批量恢复</option>
-              <option value="mail">发送邮件</option>
-              {manager && <option value="group">修改权限组</option>}
-              <option value="signout">下线全部设备</option>
-              {api.staff?.role === 'manager' && <option value="close">注销用户</option>}
-            </select>
+            {sending ? (
+              <small>仅发送服务消息，按「服务群发」规则投递。推广请使用营销公告。</small>
+            ) : (
+              <select
+                aria-label="批量操作类型"
+                disabled={busy || !!processed.length}
+                value={action}
+                onChange={(e) => {
+                  change(e.target.value)
+                  select([])
+                  move(0)
+                }}
+              >
+                <option value="suspend">批量停用</option>
+                <option value="restore">批量恢复</option>
+                <option value="mail">发送邮件</option>
+                {manager && <option value="group">修改权限组</option>}
+                <option value="signout">下线全部设备</option>
+                {api.staff?.role === 'manager' && <option value="close">注销用户</option>}
+              </select>
+            )}
+            {sending && (
+              <>
+                <label>
+                  消息标题
+                  <input required maxLength={60} name="subject" />
+                </label>
+                <label>
+                  正文
+                  <textarea required maxLength={300} rows={5} name="body" />
+                </label>
+                <label>
+                  <input type="checkbox" required key={ids.join()} />
+                  已核对内容与接收范围
+                </label>
+              </>
+            )}
             {action === 'group' && (
               <label>
                 目标权限组

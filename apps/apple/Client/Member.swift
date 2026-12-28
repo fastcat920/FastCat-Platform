@@ -2,14 +2,14 @@ import Combine
 import Foundation
 
 enum Sheet: String, Identifiable {
-  case announcements, article, notices, noticeSettings, support, help, devices, shop, qr, signup, orders, lines, wallet, redeem, news, rewards, giftHistory,
+  case article, notices, support, documents, devices, shop, qr, signup, orders, lines, wallet, redeem, news, rewards, giftHistory,
     deposit, password, recovery, emailChange, closure, avatar,
-    transfer, withdraw, withdrawals, coupons, ledger, checkout, scanner, account, inviteHistory, commission
+    transfer, withdraw, withdrawals, coupons, ledger, checkout, account, inviteHistory, commission
   var id: String { rawValue }
   var title: String {
     switch self {
     case .support: tr("在线客服")
-    case .help: tr("公告与指南")
+    case .documents: tr("文档")
     case .account: tr("账号信息")
     case .inviteHistory: tr("邀请记录")
     case .commission: tr("佣金明细")
@@ -32,24 +32,22 @@ enum Sheet: String, Identifiable {
     case .withdrawals: tr("提现记录")
     case .coupons: tr("优惠券")
     case .news: tr("旧版权益消息")
-    case .announcements: tr("全部公告")
     case .article: tr("公告")
     case .notices: tr("消息中心")
-    case .noticeSettings: tr("通知偏好")
     case .rewards: tr("邀请奖励")
     case .giftHistory: tr("礼品卡记录")
     case .ledger: tr("收支明细")
     case .checkout: tr("确认订单")
-    case .scanner: tr("扫一扫")
     }
   }
 }
 @MainActor
 final class Member: ObservableObject {
   let api = API()
-  #if !os(macOS) || FCP_MAC_TUNNEL
+  #if !os(macOS) || FCP_MAC_TUNNEL || FCP_SYSTEM_TUNNEL
     let vpn = VPN()
-  #else
+  #endif
+  #if os(macOS) && !FCP_MAC_TUNNEL
     @Published var systemProxy = false
     @Published var endpoint = ""
   #endif
@@ -85,6 +83,19 @@ final class Member: ObservableObject {
     @Published var downloadedBuild = 0
   #endif
   @Published var checking = false
+  #if FCP_SYSTEM_TUNNEL
+    @Published var useTunnel = false
+  #endif
+  var tunnelActive: Bool {
+    #if FCP_SYSTEM_TUNNEL
+      guard #available(macOS 13, *) else { return false }
+      return useTunnel && !local
+    #elseif targetEnvironment(simulator) || (os(macOS) && !FCP_MAC_TUNNEL)
+      return false
+    #else
+      return true
+    #endif
+  }
   var mode: String {
     #if os(macOS) && !FCP_MAC_TUNNEL
       "proxy"
@@ -96,6 +107,7 @@ final class Member: ObservableObject {
   var visibleTabs: [Int] {
     [0,1,2,3].filter { !($0 == 1 && remote["hide_store"].flag || $0 == 2 && remote["hide_invite"].flag) }
   }
+  var diagnosticDraft = ""
   var supportEnabled: Bool { remote["features"]["support"].flag }
   func checkConfiguration(manual: Bool = false, pulse: Bool = false) async {
     guard !checking else { return }
@@ -133,6 +145,7 @@ final class Member: ObservableObject {
   }
   @Published var unifiedRewards = false
   var offerUnread: Int { unifiedRewards ? 0 : snapshot["marketing"]["unread"].int }
+  @Published var storeAnnouncement = Value.none
   @Published var announcement = Value.none
   @Published var announcementVersion = ""
   @Published var selectedAnnouncement = ""
@@ -142,7 +155,18 @@ final class Member: ObservableObject {
   @Published var pushDescription = tr("本机已关闭通知")
   var syncingNotices = false
   var localAlerts = false
-  var totalUnread: Int { unread + offerUnread + noticeUnread }
+  @Published var unreadByTab = Value.none
+  func tabUnread(_ index: Int) -> Int {
+    switch index {
+    case 0:
+      let assigned = unreadByTab["store"].int + unreadByTab["invite"].int + unreadByTab["profile"].int
+      return max(0, noticeUnread - assigned) + offerUnread
+    case 1: return unreadByTab["store"].int
+    case 2: return unreadByTab["invite"].int
+    case 3: return unreadByTab["profile"].int + (supportEnabled ? unread : 0)
+    default: return 0
+    }
+  }
   private var syncingOffers = false
   func syncOffers() async {
     guard signedIn, !busy, sheet == nil, !syncingOffers, !missingConfiguration, !update["required"].flag else { return }
@@ -174,7 +198,7 @@ final class Member: ObservableObject {
     } else if let fixed = network["lines"].items.first(where: { $0.id == selected }) {
       savedName = fixed.name
     }
-    #if !targetEnvironment(simulator) && (!os(macOS) || FCP_MAC_TUNNEL)
+    #if !targetEnvironment(simulator) && (!os(macOS) || FCP_MAC_TUNNEL || FCP_SYSTEM_TUNNEL)
       if network["version"].string != previous { vpn.refreshLines() }
     #endif
   }
@@ -222,13 +246,15 @@ final class Member: ObservableObject {
   @Published var message: String?
   @Published var sheet: Sheet?
   @Published var tab = 0
+  @Published var routingMode = "rule"
+  @Published var changingMode = false
   @Published var selected = ""
   @Published var group = ""
   @Published var product = Value.none
   @Published var coupon = ""
   private(set) var checkoutMonths = -1
   @Published var deposit = 0
-  @Published var reset = false
+  @Published var inboxTab: InboxTab = .all
   var profile: Value { snapshot["account"] }
   var wallet: Value { snapshot["wallet"] }
   var catalog: [Value] { snapshot["store"].items }
@@ -246,6 +272,8 @@ final class Member: ObservableObject {
     #endif
     NoticeBridge.shared.clear()
     noticeUnread = 0
+    unreadByTab = .none
+    storeAnnouncement = .none
     announcement = .none
     announcementVersion = ""
     selectedAnnouncement = ""
@@ -255,15 +283,24 @@ final class Member: ObservableObject {
     sessionGeneration += 1
     #if os(macOS) && !FCP_MAC_TUNNEL
       endpoint = ""
-    #else
+    #endif
+    #if !os(macOS) || FCP_MAC_TUNNEL || FCP_SYSTEM_TUNNEL
       vpn.disconnect()
     #endif
     unread = 0
     signedIn = false
+    diagnosticDraft = ""
     connected = false
     actualID = ""
     actualName = ""
     savedName = ""
+    routingMode = "rule"
+    #if os(macOS) && !FCP_MAC_TUNNEL
+      systemProxy = false
+      #if FCP_SYSTEM_TUNNEL
+        useTunnel = false
+      #endif
+    #endif
     recovering = false
     switchingTo = ""
     failedGroup = false
@@ -276,9 +313,22 @@ final class Member: ObservableObject {
     coupon = ""
     checkoutMonths = -1
     deposit = 0
-    reset = false
+    inboxTab = .all
   }
+  #if os(macOS) && !FCP_MAC_TUNNEL
+    @Published private(set) var keychainUnavailable = false
+    private var starting = false
+  #endif
+  private var firstLaunch = true
   func start() async {
+    #if os(macOS) && !FCP_MAC_TUNNEL
+      guard !starting else { return }
+      starting = true
+      defer { starting = false }
+      keychainUnavailable = false
+    #endif
+    let allowAuto = firstLaunch
+    firstLaunch = false
     do {
       let state = try await api.call("status")
       remote = state["remote"]
@@ -295,22 +345,37 @@ final class Member: ObservableObject {
       #if os(macOS) && !FCP_MAC_TUNNEL
         await consumeUpdateReceipt()
       #endif
-      #if !targetEnvironment(simulator) && (!os(macOS) || FCP_MAC_TUNNEL)
-        try await vpn.restore()
-        connected = vpn.connected
-        if signedIn && connected { await refreshTunnelStatus() }
-        if !signedIn && connected {
-          vpn.disconnect()
-          connected = false
+      #if !targetEnvironment(simulator) && (!os(macOS) || FCP_MAC_TUNNEL || FCP_SYSTEM_TUNNEL)
+        if tunnelActive {
+          try await vpn.restore()
+          connected = vpn.connected
+          if signedIn && connected { await refreshTunnelStatus() }
+          if !signedIn && connected {
+            vpn.disconnect()
+            connected = false
+          }
         }
       #endif
       if signedIn { try await refresh() }
     } catch {
+      #if os(macOS) && !FCP_MAC_TUNNEL
+        keychainUnavailable = remote.fields.isEmpty && (error as? Failure)?.code == "storage"
+      #endif
       missingConfiguration = remote.fields.isEmpty
       if !missingConfiguration { handle(error) }
     }
     ready = true
     if !missingConfiguration { await checkConfiguration() }
+    #if !targetEnvironment(simulator)
+    #if os(macOS) && !FCP_MAC_TUNNEL
+    guard !pendingRestore else { return }
+    #endif
+    if allowAuto, signedIn, !local, !profile.fields.isEmpty, !update["required"].flag,
+       !connected, !connecting, !missingConfiguration,
+       let tools = try? await api.call("tools"), tools["auto"].flag, !connected {
+      await toggle()
+    }
+    #endif
   }
   func refresh() async throws {
     let generation = sessionGeneration
@@ -354,14 +419,14 @@ final class Member: ObservableObject {
         values["invite"] = nil
         values["code"] = nil
       }
-      _ = try await api.call("login", values)
+      restoreChoice(try await api.call("login", values))
       signedIn = true
       sheet = nil
       try await refresh()
     } catch { handle(error) }
   }
   func logout() async {
-    #if !os(macOS) || FCP_MAC_TUNNEL
+    #if !os(macOS) || FCP_MAC_TUNNEL || FCP_SYSTEM_TUNNEL
       vpn.disconnect()
     #endif
     do {
@@ -369,11 +434,10 @@ final class Member: ObservableObject {
       clear()
     } catch { handle(error) }
   }
-  func shop(_ plan: Value, reset: Bool = false, coupon: String = "", deposit: Int = 0, months: Int = -1) {
+  func shop(_ plan: Value, coupon: String = "", deposit: Int = 0, months: Int = -1) {
     checkoutMonths = months
     self.product = plan
     self.coupon = coupon
-    self.reset = reset
     self.deposit = deposit
     sheet = .checkout
   }

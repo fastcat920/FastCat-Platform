@@ -70,7 +70,7 @@ type noticeEvent struct {
 func defaultNoticeRule(k string) noticeRule {
 	r := noticeRule{Enabled: true, Channels: []string{"inbox"}, Mode: "parallel", Delay: 300, Groups: []int64{}, Members: []string{}}
 	switch k {
-	case "desktop.alert", "discovery.alert":
+	case "desktop.alert", "discovery.alert", "rules.alert":
 		r.Channels = []string{"inbox", "telegram"}
 	case "client.update":
 		r.Channels = []string{"inbox", "push"}
@@ -222,6 +222,29 @@ func (s *Server) expandNotice(ctx context.Context, now int64) (bool, error) {
 		if !rule.Enabled {
 			return finish("disabled")
 		}
+		// Only fold default informational notices into the payment receipt.
+		// Preserve separately configured channels and standalone adjustments.
+		if key := e.Fields["purchase_tx"]; key != "" && !rule.saved && (e.Kind == "plan.changed" || e.Kind == "traffic.reset") {
+			paid, _, err := readNoticeRule(ctx, tx, "order.paid")
+			if err != nil {
+				return err
+			}
+			if paid.Enabled && slices.Contains(paid.Channels, "inbox") && paid.Cooldown == 0 {
+				pref, _, err := noticePrefs(ctx, tx, e.Target)
+				if err != nil {
+					return err
+				}
+				if !slices.Contains(pref.Muted, "order.paid") {
+					var linked bool
+					if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM notification_events WHERE kind='order.paid' AND target=$1 AND fields->>'purchase_tx'=$2)`, e.Target, key).Scan(&linked); err != nil {
+						return err
+					}
+					if linked {
+						return finish("merged")
+					}
+				}
+			}
+		}
 		if hold, err := holdConversation(ctx, tx, e, now); hold || err != nil {
 			return err
 		}
@@ -281,9 +304,15 @@ func (s *Server) fanOutNotice(ctx context.Context, tx pgx.Tx, e noticeEvent, spe
 	if ok, err := userNoticeFresh(ctx, tx, e.Kind, uid, e.Fields, now); err != nil || !ok {
 		return false, err
 	}
-	p, _, err := noticePrefs(ctx, tx, uid)
-	if err != nil || slices.Contains(p.Muted, e.Kind) {
+	p, _, err := noticePrefs(ctx, tx, preferenceOwner(uid, spec.Audience))
+	if err != nil {
 		return false, err
+	}
+	if slices.Contains(p.Muted, e.Kind) {
+		if !retainServiceRecord(e.Kind) || !slices.Contains(r.Channels, "inbox") {
+			return false, nil
+		}
+		r.Channels = []string{"inbox"}
 	}
 	if r.Cooldown > 0 && e.Fields["preview"] != "yes" {
 		if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "notify/"+e.Kind+"/"+uid); err != nil {
@@ -335,6 +364,12 @@ func (s *Server) fanOutNotice(ctx context.Context, tx pgx.Tx, e noticeEvent, spe
 	}
 	n = fillNotice(n, spec, e.Fields)
 	visible := !group && slices.Contains(r.Channels, "inbox") && !slices.Contains(p.Disabled, "inbox")
+	if e.Fields["early"] == "yes" {
+		if !visible {
+			return false, nil
+		}
+		r.Channels = []string{"inbox"}
+	}
 	var mid int64
 	err = tx.QueryRow(ctx, `INSERT INTO notification_messages(event_id,recipient,audience,title,body,destination,resource,visible,language,created,reward_id,read_at,received,ann_round)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13) ON CONFLICT DO NOTHING RETURNING id`, e.ID, uid, spec.Audience, n.Title, n.Body, target, e.Fields["resource"], visible, p.Language, e.Created, rewardID, readAt, annRound).Scan(&mid)
@@ -385,7 +420,7 @@ func (s *Server) fanOutNotice(ctx context.Context, tx pgx.Tx, e noticeEvent, spe
 						return false, err
 					}
 				} else {
-					endpoints, err = noticeBindings(ctx, tx, uid, spec.Audience, now)
+					endpoints, err = noticeBindings(ctx, tx, uid, spec.Audience, now, r.Mode)
 
 					if err != nil {
 						return false, err

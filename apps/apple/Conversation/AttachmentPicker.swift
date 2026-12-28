@@ -18,7 +18,7 @@
           Button {
             presented = true
           } label: {
-            Label(tr("添加图片"), systemImage: "photo").labelStyle(.iconOnly)
+            Label(tr("添加图片"), systemImage: "photo").labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(Rectangle())
           }
           .sheet(isPresented: $presented) {
             ImagePicker { selection in
@@ -61,7 +61,7 @@
 
     var body: some View {
       PhotosPicker(selection: $selection, matching: .images) {
-        Label(tr("添加图片"), systemImage: "photo").labelStyle(.iconOnly)
+        Label(tr("添加图片"), systemImage: "photo").labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(Rectangle())
       }.task(id: selection) {
         guard let selection else { return }
         await selected(try? await selection.loadTransferable(type: Data.self))

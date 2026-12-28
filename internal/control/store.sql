@@ -151,3 +151,27 @@ CREATE TABLE IF NOT EXISTS registration_codes (
  email text PRIMARY KEY, nonce text NOT NULL, expires bigint NOT NULL, attempts integer NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS orders_by_created_id ON orders(created DESC,id DESC);
+
+CREATE TABLE IF NOT EXISTS client_routing_versions(
+ revision bigint PRIMARY KEY, policy jsonb NOT NULL, platform text NOT NULL,
+ percent int NOT NULL CHECK(percent BETWEEN 1 AND 100),
+ created bigint NOT NULL, actor text NOT NULL);
+
+-- Compressed immutable objects travel with the panel database backup.
+CREATE TABLE IF NOT EXISTS rule_objects(
+ digest text PRIMARY KEY, body bytea NOT NULL CHECK(octet_length(body) BETWEEN 1 AND 3145728));
+CREATE TABLE IF NOT EXISTS rule_catalog(
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+ settings jsonb NOT NULL DEFAULT '{"check":true,"weekly":true,"notify":true,"day":1,"fetchAt":"04:00","publishAt":"04:30","platform":"","percent":100}',
+ candidate jsonb, tags jsonb, checked bigint NOT NULL DEFAULT 0, attempted bigint NOT NULL DEFAULT 0,
+ failures int NOT NULL DEFAULT 0, fault text NOT NULL DEFAULT '', warning text NOT NULL DEFAULT '',
+ scheduled bigint NOT NULL DEFAULT 0, requested boolean NOT NULL DEFAULT false, busy_until bigint NOT NULL DEFAULT 0);
+INSERT INTO rule_catalog(singleton) VALUES(true) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS rule_releases(
+ revision bigint PRIMARY KEY, manifest jsonb NOT NULL, platform text NOT NULL,
+ percent integer NOT NULL CHECK(percent BETWEEN 1 AND 100), created bigint NOT NULL,
+ kind text NOT NULL, actor text NOT NULL);
+
+CREATE TABLE IF NOT EXISTS rule_receipts(
+ device text PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+ desired bigint NOT NULL,revision bigint NOT NULL,state text NOT NULL,seen bigint NOT NULL);

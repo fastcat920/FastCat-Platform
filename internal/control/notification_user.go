@@ -14,20 +14,20 @@ func (s *Server) scanUserNotices(ctx context.Context, now int64) error {
  SELECT a.id,a.expires,a.period,a.used,p.quota+a.bonus_bytes AS total,p.name
  FROM accounts a JOIN plans p ON p.id=a.plan_id
  WHERE a.closed_at=0 AND NOT a.suspended AND a.expires>0 AND a.expires>$1::bigint-86400
- AND (a.expires<=$1+259200 OR a.used::numeric*100 >= (p.quota+a.bonus_bytes)::numeric*90)
+ AND (a.expires<=$1+604800 OR a.used::numeric*100 >= (p.quota+a.bonus_bytes)::numeric*80)
  ), due AS (
  SELECT m.id,t.k,t.tag,m.expires,m.period,m.name,m.total,m.used FROM members m
  CROSS JOIN LATERAL(VALUES
  ('plan.expired',m.expires::text,m.expires<=$1),
- ('plan.expiring',m.expires::text||CASE WHEN m.expires<=$1+86400 THEN '/1' ELSE '/3' END,m.expires>$1 AND m.expires<=$1+259200),
- ('traffic.low',m.period::text,m.expires>$1 AND m.used<m.total AND m.used::numeric*100>=m.total::numeric*90),
+ ('plan.expiring',m.expires::text||CASE WHEN m.expires<=$1+86400 THEN '/1' WHEN m.expires<=$1+259200 THEN '/3' ELSE '/7' END,m.expires>$1 AND m.expires<=$1+604800),
+ ('traffic.low',m.period::text||CASE WHEN m.used::numeric*100<m.total::numeric*90 THEN '/80' ELSE '' END,m.expires>$1 AND m.used<m.total AND m.used::numeric*100>=m.total::numeric*80),
  ('traffic.empty',m.period::text,m.expires>$1 AND m.used>=m.total)
  ) AS t(k,tag,needed)
  WHERE t.needed AND NOT EXISTS(SELECT FROM notification_events e WHERE e.kind=t.k AND e.target=m.id AND e.ref=t.tag)
  ORDER BY m.id,t.k LIMIT 2500
  )
  INSERT INTO notification_events(kind,ref,target,fields,created,due)
- SELECT k,tag,id,jsonb_build_object('plan_name',name,'period',period::text,'expires',expires::text,
+ SELECT k,tag,id,jsonb_build_object('early',CASE WHEN tag LIKE '%/7' OR tag LIKE '%/80' THEN 'yes' ELSE 'no' END,'plan_name',name,'period',period::text,'expires',expires::text,
  'expire_date',to_char(to_timestamp(expires) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI'),
  'remaining_days',greatest(1,ceil((expires-$1)::numeric/86400))::text,
  'remaining_traffic',notice_data_size(total-used)), $1,$1 FROM due ON CONFLICT DO NOTHING`, now)
@@ -45,11 +45,11 @@ func userNoticeFresh(ctx context.Context, db channelReader, kind, uid string, da
 	case "traffic.low", "traffic.empty", "traffic.reset", "plan.expiring", "plan.expired":
 		var ok bool
 		err := db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM accounts a JOIN plans p ON a.plan_id=p.id WHERE a.id=$1 AND
- CASE $2::text WHEN 'plan.expiring' THEN a.expires::text=$3 AND a.expires>$5
+ CASE $2::text WHEN 'plan.expiring' THEN a.expires::text=$3 AND a.expires>$5 AND ($6<>'yes' OR a.expires>$5+259200)
  WHEN 'plan.expired' THEN a.expires::text=$3 AND a.expires<=$5
- WHEN 'traffic.low' THEN a.period::text=$4 AND a.expires>$5 AND a.used<p.quota+a.bonus_bytes AND a.used::numeric*100>=(p.quota+a.bonus_bytes)::numeric*90
+ WHEN 'traffic.low' THEN a.period::text=$4 AND a.expires>$5 AND a.used<p.quota+a.bonus_bytes AND a.used::numeric*100>=(p.quota+a.bonus_bytes)::numeric*CASE WHEN $6='yes' THEN 80 ELSE 90 END AND ($6<>'yes' OR a.used::numeric*100<(p.quota+a.bonus_bytes)::numeric*90)
  WHEN 'traffic.empty' THEN a.period::text=$4 AND a.expires>$5 AND a.used>=p.quota+a.bonus_bytes
- ELSE a.period::text=$4 AND a.expires>$5 END)`, uid, kind, data["expires"], data["period"], now).Scan(&ok)
+ ELSE a.period::text=$4 AND a.expires>$5 END)`, uid, kind, data["expires"], data["period"], now, data["early"]).Scan(&ok)
 		return ok, err
 	}
 	return true, nil

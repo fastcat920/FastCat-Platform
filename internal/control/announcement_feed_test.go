@@ -93,6 +93,14 @@ func TestAnnouncementRelease(t *testing.T) {
 	republished := saveAnn(t, f, updated, "again")
 	issue(t, f, now+3)
 	id := inbox(c, 1, false)
+	var feed struct {
+		Items []struct{ Destination string }
+	}
+	must(t, c.Do(ctx, "POST", annInbox+"/list", annMap{"messagesOnly": true}, &feed))
+	for _, item := range feed.Items {
+		expect(t, item.Destination != "announcement", "announcement leaked into message tab")
+	}
+	inbox(c, 1, false)
 	must(t, c.Do(ctx, "POST", annInbox+"/receipt", annMap{"ids": []int64{id}, "read": true}, nil))
 	noticeCount(t, f, "SELECT count(*) FROM announcement_receipts WHERE article='member' AND read_at>0", 2)
 	saveAnn(t, f, republished, "hide")

@@ -106,13 +106,17 @@ func labDrive(w *window) error {
 			click{"home", "profile", "尚未开通套餐", nil}, click{"profile", "identity", "我的服务", nil}, click{"identity", "avatar", "更换头像", nil}, click{"avatar", "save-avatar", "保存头像", map[string]string{"file": fixture.photo}}, click{"profile", "store", "我的服务", nil}, click{"store", "purchase:pair", "立即购买", nil}, click{"checkout", "checkout", "¥19.00", nil}, click{"orders", "pay:", "模拟支付", nil}, click{"orders", "profile", "已支付", nil}, click{"profile", "support", "在线客服", nil},
 			click{"support", "send", "发送", map[string]string{"text": "FastCat desk exercise"}}, click{"support", "home", "FastCat desk exercise", nil})
 	}
-	steps = append(steps, click{"home", "profile", "", nil}, click{"profile", "inbox", "消息中心", nil})
+	steps = append(steps, click{"home", "inbox", "消息中心", nil})
 	if os.Getenv("FCP_TEST_ANNOUNCEMENTS") == "1" {
-		steps = append(steps, click{"inbox", "noticeAnnouncements", "全部公告", nil}, click{"noticeAnnouncements", "noticeArticle:lab-news", yn(fresh, "● 测试公告", "测试公告"), nil}, click{"noticeArticle", "inbox", "FastCat announcement preview", nil})
+		steps = append(steps, click{"inbox", "noticeMessages", "全部", nil}, click{"inbox", "noticeAnnouncements", "公告", nil}, click{"noticeAnnouncements", "noticeArticle:lab-news", yn(fresh, "● 测试公告", "测试公告"), nil}, click{"noticeArticle", "inbox", "FastCat announcement preview", nil})
 	}
-	steps = append(steps, click{"inbox", "noticeSettings", "通知偏好", nil}, click{"noticeSettings", "noticeQuiet", "免打扰", nil}, click{"noticeQuiet", "noticeSave", "开始时间", map[string]string{"start": "22:00", "end": "08:00"}}, click{"noticeSettings", "profile", "22:00", nil}, click{"profile", "devices", "设备管理", nil}, click{"devices", "profile", "本机", nil}, click{"profile", "orders", "订单记录", nil}, click{"orders", "profile", "已支付", nil}, click{"profile", "home", "", nil},
-		click{"home", "lines", "线路选择", nil}, click{"lines", "latency", delay, nil},
-		click{"lines", "home", delay, nil}, click{"home", "connect", "未连接", nil}, click{"home", "disconnect", "127.0.0.1:", nil}, click{"home", "profile", "未连接", nil}, click{"profile", "check", "配置 ", nil}, click{"profile", "", "已是最新版本", nil})
+	steps = append(steps, click{"inbox", "profile", "公告", nil},
+		click{"profile", "content", "文档", nil}, click{"content", "profile", "返回", nil},
+		click{"profile", "tools", "工具设置", nil}, click{"profile", "noticeSettings", "通知偏好", nil},
+		click{"noticeSettings", "noticeQuiet", "免打扰", nil}, click{"noticeQuiet", "noticeSave", "开始时间", map[string]string{"start": "22:00", "end": "08:00"}}, click{"noticeSettings", "tools", "22:00", nil}, click{"profile", "profile", "工具设置", nil}, click{"profile", "devices", "设备管理", nil}, click{"devices", "profile", "本机", nil}, click{"profile", "orders", "订单记录", nil}, click{"orders", "profile", "已支付", nil}, click{"profile", "home", "", nil},
+		click{"home", "lines", "选择线路", nil}, click{"lines", "latency", delay, nil},
+		click{"lines", "home", delay, nil}, click{"home", "connect", "未连接", nil}, click{"home", "routing-mode:global", "规则模式", nil}, click{"home", "routing-mode:rule", "全局模式", nil}, click{"home", "disconnect", "127.0.0.1:", nil}, click{"home", "profile", "未连接", nil}, click{"profile", "tools", "工具设置", nil},
+		click{"profile", "tool:about", "关于", nil}, click{"profile", "check", "配置 ", nil}, click{"profile", "", "已是最新版本", nil})
 	if w.step >= len(steps) {
 		return errors.New("unexpected end")
 	}
@@ -126,7 +130,7 @@ func labDrive(w *window) error {
 	if w.current.section != step.page || w.current.measuring || time.Since(w.since) < 400*time.Millisecond {
 		return nil
 	}
-	text := w.current.title + " " + w.current.notice
+	text := w.current.title + " " + w.current.notice + " " + w.current.shortcut.text
 	act := step.button
 	for _, r := range w.current.rows {
 		text += " " + r.text

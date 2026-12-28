@@ -105,8 +105,6 @@ export const errors: Record<string, string> = {
   change_disabled: '当前套餐不支持此变更，请选择其他套餐或续费',
   downgrade_disabled: '当前套餐不支持降级，可在到期后购买',
   insufficient_balance: '可用余额不足',
-  duplicate_promo_code: '优惠码已被其他模板使用',
-  invalid_promo_code: '优惠码无效，请检查后重试',
   transfer_disabled: '当前不可划转佣金',
   withdrawal_disabled: '当前不可提现',
   withdrawal_minimum: '未达到最低提现金额',

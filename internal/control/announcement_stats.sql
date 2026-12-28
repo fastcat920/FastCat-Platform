@@ -17,7 +17,7 @@ WITH item AS (
 ), recipients AS MATERIALIZED (
  SELECT r.round,e.id,e.target,e.processed
  FROM releases r JOIN notification_events e ON e.ref=$1||'/'||r.round::text
- AND e.kind IN ('announcement.normal','announcement.important','announcement.urgent','announcement.marketing')
+ AND e.kind IN ('announcement.normal','announcement.important','announcement.maintenance','announcement.urgent','announcement.marketing')
  AND NOT e.fields @> '{"preview":"yes"}'::jsonb
 ), activity AS (
  SELECT coalesce(e.round,a.round) AS round,

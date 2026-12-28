@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -33,7 +34,7 @@ func chatStatus(t api.Thread) string {
 		return tr("会话已结束，可以发消息重新咨询")
 	case t.Assigned || t.State == "human":
 		if t.Owner != "" {
-			return tr("当前客服    ") + t.Owner
+			return t.Owner
 		}
 		return tr("客服")
 	case t.State == "ai":
@@ -60,7 +61,7 @@ func chatSender(m api.ChatMessage) string {
 	if m.Name == "" {
 		return tr("客服")
 	}
-	return tr("客服") + " · " + m.Name
+	return m.Name
 }
 
 // latest is a timestamp, not a message sequence. Unread can change twice
@@ -68,7 +69,7 @@ func chatSender(m api.ChatMessage) string {
 func chatChanged(old, next api.Thread) bool {
 	return old.ID != next.ID || old.Round != next.Round || old.Latest != next.Latest ||
 		old.Rating != next.Rating || old.CanRate != next.CanRate ||
-		old.Unread != next.Unread || old.State != next.State || old.Closed != next.Closed ||
+		old.PeerSeen != next.PeerSeen || old.Unread != next.Unread || old.State != next.State || old.Closed != next.Closed ||
 		old.Assigned != next.Assigned || old.OwnerID != next.OwnerID || old.Owner != next.Owner ||
 		old.RefreshUntil != next.RefreshUntil || old.DiagnoseUntil != next.DiagnoseUntil ||
 		next.RefreshID != ""
@@ -125,10 +126,6 @@ func (a *app) renderChat(batch api.ChatPage, before int64) page {
 	if before == 0 && canRequestHuman(t) {
 		p.button(tr("转人工"), "chat-human")
 	}
-	p.field(tr("消息"), "text")
-	p.field(tr("附图路径（选填，PNG 或 JPEG，最多 512 KB）"), "file")
-	p.primary(tr("发送"), "send")
-	p.button(tr("刷新消息"), "support")
 	if t.Closed && before == 0 {
 		if t.Rating > 0 {
 			p.note(strings.Replace(tr("本次评价 · {0}/5"), "{0}", strconv.Itoa(t.Rating), 1))
@@ -157,19 +154,52 @@ func (a *app) renderChat(batch api.ChatPage, before int64) page {
 			}
 		}
 	}
-	for i := len(batch.Messages) - 1; i >= 0; i-- {
-		m := batch.Messages[i]
-		p.note(chatSender(m) + "    " + time.Unix(m.At, 0).Format("01/02 15:04"))
+	if batch.More && len(batch.Messages) > 0 {
+		p.button(tr("查看较早的消息"), "earlier:"+strconv.FormatInt(batch.Messages[0].Seq, 10))
+	}
+	var day string
+	for i, m := range batch.Messages {
+		stamp := time.Unix(m.At, 0)
+		date := stamp.Format("2006-01-02")
+		newDay := day != date
+		if newDay {
+			day = date
+			p.add("note", day, "", "notice")
+		}
+		side := "incoming"
+		if !m.Staff && m.Source != "system" && m.Source != "ai" {
+			side = "outgoing"
+		}
+		if m.Source == "system" {
+			side = "notice"
+		}
+		if side == "incoming" {
+			if i == 0 || newDay || batch.Messages[i-1].Source != m.Source || batch.Messages[i-1].Actor != m.Actor || batch.Messages[i-1].Name != m.Name || m.At-batch.Messages[i-1].At >= 300 {
+				if portrait := batch.Portraits[batch.Speakers[strconv.FormatInt(m.Seq, 10)]]; len(portrait) > 0 && len(portrait) <= 65536 {
+					p.rows = append(p.rows, item{kind: "image", image: portrait, detail: "speaker"})
+				}
+				p.add("note", chatSender(m), "", side)
+			}
+		}
 		if m.Text != "" {
-			p.label(m.Text)
+			p.add("label", m.Text, "", side)
 		}
 		if m.File != "" {
 			p.button(tr("查看图片"), "image:"+m.File)
 		}
+		meta := stamp.Format("15:04")
+		if side == "outgoing" {
+			meta += yn(m.Seq > 0 && m.Seq <= t.PeerSeen, "  ✓✓ "+tr("已读"), "  ✓ "+tr("已发送"))
+		}
+		p.add("note", meta, "", side)
 	}
-	if batch.More && len(batch.Messages) > 0 {
-		p.button(tr("查看较早的消息"), "earlier:"+strconv.FormatInt(batch.Messages[0].Seq, 10))
+	p.button(tr("刷新消息"), "support")
+	p.field(tr("消息"), "text")
+	if runtime.GOOS == "windows" {
+		p.button("☺ "+tr("表情"), "chat-emoji")
 	}
+	p.field(tr("附图路径（选填，PNG 或 JPEG，最多 512 KB）"), "file")
+	p.primary(tr("发送"), "send")
 	return p
 }
 
@@ -217,9 +247,15 @@ func (a *app) send(fields map[string]string) (page, error) {
 	if v.Text == "" && len(v.Image) == 0 {
 		return page{}, errors.New("invalid_input")
 	}
+	fingerprint := api.Hash([]byte(v.Thread + "|" + strconv.FormatInt(a.chatSnapshot.Round, 10) + "|" + api.Hash(v.Image) + "|" + v.Text))
+	if a.chatRetryHash == fingerprint && a.chatRetryKey != "" {
+		v.Key = a.chatRetryKey
+	}
+	a.chatRetryHash, a.chatRetryKey = fingerprint, v.Key
 	if e := a.call("supportSend", v, nil); e != nil {
 		return page{}, e
 	}
+	a.chatRetryHash, a.chatRetryKey = "", ""
 	p, err := a.chat(0)
 	p.relabel = false
 	return p, err

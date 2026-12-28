@@ -45,9 +45,6 @@ func (x *saleFixture) adminPost(path string, body any) {
 func (x *saleFixture) prepare(plan string, n int, key string) (api.Quote, api.Checkout) {
 	x.t.Helper()
 	cart := api.Cart{Plan: plan, Action: "purchase", Months: n}
-	if n == 0 {
-		cart.Action = "reset"
-	}
 	var q api.Quote
 	must(x.t, x.user.Do(x.t.Context(), "POST", "/v1/store/quote", cart, &q))
 	return q, api.Checkout{Cart: cart, Expected: q.Version, Expires: q.ValidUntil, Key: key}
@@ -124,7 +121,7 @@ func TestPlanSwitchPolicy(t *testing.T) {
 	x.used(300)
 	q, _ := x.prepare("gold", 1, "preview")
 	expect(t, q.Change.Current == 0 && q.Change.Future == 22000 && q.Change.FutureMonths == 11, "annual savings %+v", q.Change)
-	x.purchase("silver", 0, "reset")
+	expect(t, x.user.Do(ctx, "POST", "/v1/store/quote", api.Cart{Plan: "silver", Action: "reset"}, nil) != nil, "reset accepted")
 	q, _ = x.prepare("gold", 1, "afterreset")
 	expect(t, q.Change.Current == 0 && q.Change.Future == 22000, "reset inflated savings")
 	var p api.OrderPolicy

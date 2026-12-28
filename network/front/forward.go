@@ -15,6 +15,20 @@ import (
 	"time"
 )
 
+// Bound live packet queues across all listeners in this Agent. This is
+// separate from the per-listener cap and the bounded idle buffer caches.
+const processQueueLimit = 128 << 20
+
+var processQueued atomic.Int64
+
+func reserveQueued(n int64) bool {
+	if processQueued.Add(n) > processQueueLimit {
+		processQueued.Add(-n)
+		return false
+	}
+	return true
+}
+
 type Forwarder struct {
 	queued                    atomic.Int64
 	free                      chan []byte
@@ -140,7 +154,8 @@ func (f *Forwarder) Run(ctx context.Context, ln net.PacketConn) error {
 			})
 		}
 		// This listener is the sole producer. Check capacity before copying.
-		if len(m.send) == cap(m.send) || f.queued.Load()+int64(max(n, 1536)) > 16<<20 {
+		cost := int64(max(n, 1536))
+		if len(m.send) == cap(m.send) || f.queued.Load()+cost > 16<<20 || !reserveQueued(cost) {
 			f.dropped.Add(1)
 		} else {
 			var buf []byte
@@ -307,6 +322,7 @@ func packetReader(ln net.PacketConn) func() ([]byte, *net.UDPAddr, error) {
 
 func (f *Forwarder) recycle(b []byte) {
 	f.queued.Add(-int64(cap(b)))
+	processQueued.Add(-int64(cap(b)))
 	if cap(b) == 1536 {
 		select {
 		case f.free <- b[:cap(b)]:

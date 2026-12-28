@@ -108,6 +108,11 @@ func TestBatchMailProtectedRecipients(t *testing.T) {
 	batch := func(action string) error {
 		return manager.Do(ctx, "POST", "/v1/admin/members/batch", map[string]any{"reason": "test", "action": action, "subject": "test", "body": "test", "members": []map[string]any{{"id": u.ID, "revision": u.Revision}}}, nil)
 	}
+	for range 2 {
+		must(t, manager.Do(ctx, "POST", "/v1/admin/members/batch", map[string]any{"reason": "service", "action": "broadcast", "batchKey": "delivery-test-123456", "subject": "service", "body": "hello", "members": []any{target}}, nil))
+	}
+	noticeDrain(t, f, time.Now().Unix()+3)
+	noticeCount(t, f, "SELECT count(*) FROM notification_messages WHERE recipient=$1 AND title='service' AND body='hello'", 1, u.ID)
 	for _, admin := range []bool{false, true} {
 		must(t, manager.Do(ctx, "POST", "/v1/admin/members/"+u.ID+"/rights", map[string]any{"revision": u.Revision, "is_admin": admin, "is_staff": !admin}, nil))
 		u.Revision++

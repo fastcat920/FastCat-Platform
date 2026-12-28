@@ -2,10 +2,55 @@ package com.fastcat.platform.fastcat
 
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Typeface
+import android.text.SpannableStringBuilder
+import android.view.Gravity
+import android.text.Spanned
+import android.text.method.LinkMovementMethod
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
+import android.text.style.URLSpan
 import android.widget.Space
 import android.widget.LinearLayout
 import org.json.JSONObject
+
+private fun LinearLayout.planDescription(runs: List<JSONObject>) {
+    val content = SpannableStringBuilder()
+    val sizes = floatArrayOf(1f, 2f, 1.7f, 1.45f, 1.23f, 1.07f, 0.92f)
+    var hasLinks = false
+    for (run in runs) {
+        val start = content.length
+        content.append(run.optString("text"))
+        if (start == content.length) continue
+        fun span(style: Any) = content.setSpan(style, start, content.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        val heading = run.optInt("heading")
+        if (heading in 1..6) span(RelativeSizeSpan(sizes[heading]))
+        if (run.optBoolean("bold")) span(StyleSpan(Typeface.BOLD))
+        if (run.optBoolean("italic")) span(StyleSpan(Typeface.ITALIC))
+        val color = run.optString(if (context.dark) "dark" else "light")
+        if (color.isNotEmpty()) span(ForegroundColorSpan(Color.parseColor(color)))
+        val url = run.optString("link")
+        if (url.startsWith("https://") || url.startsWith("http://")) {
+            span(URLSpan(url))
+            hasLinks = true
+        }
+    }
+    if (content.isNotEmpty()) {
+        slot(context.label("").apply {
+            gravity = Gravity.CENTER
+            minHeight = context.dp(72)
+            setPadding(0, context.dp(8), 0, context.dp(8))
+            text = content
+            if (hasLinks) {
+                setLinkTextColor(context.accent)
+                movementMethod = LinkMovementMethod.getInstance()
+            }
+        })
+    }
+}
 
 fun MainActivity.store(body: LinearLayout) {
     val plans = snapshot.list("store").filter { it.optBoolean("visible") }
@@ -51,7 +96,7 @@ fun MainActivity.store(body: LinearLayout) {
                     cycle(price.optInt("months")), 20, ink, 8, true)
             }
             txt(tr("{0} / 月   ·   {1} 台设备", traffic(p.optLong("quota")), p.optInt("devices")), 15, hint, 8)
-            if (p.optString("description").isNotEmpty()) txt(p.optString("description"), 15, ink, 8)
+            planDescription(snapshot.part("planText").list(p.optString("plan")))
             when {
                 offer.optString("blocked").isNotBlank() -> txt(failText(offer.optString("blocked")), 14, hint, 12)
                 price == null -> txt(tr("此套餐暂无可用周期"), 14, hint, 12)
@@ -70,18 +115,13 @@ fun MainActivity.purchase(
     val periods = product.part("offer").list("periods").ifEmpty { product.list("prices") }
     val available = periods.map { it.optInt("months") }.filter { it > 0 }.distinct().sorted()
     val active =
-        if (deposit > 0 || months == 0) 0
+        if (deposit > 0) 0
         else if (months in available) months else available.firstOrNull()
     if (active == null) {
         notice(tr("此套餐暂无可用周期"))
         return
     }
-    val action =
-        when {
-            deposit > 0 -> "deposit"
-            active == 0 -> "reset"
-            else -> "purchase"
-        }
+    val action = if (deposit > 0) "deposit" else "purchase"
     val cart =
         obj(
             "action" to action,
@@ -156,7 +196,7 @@ fun MainActivity.purchase(
                 if (q.optLong("estimated_until") > 0) pair(tr("预计到期时间"), day(q.optLong("estimated_until")))
                 changeSummary(q)
                 pair(
-                    if (action == "deposit") tr("充值金额") else if (action == "reset") tr("重置费用") else tr("套餐原价"),
+                    if (action == "deposit") tr("充值金额") else tr("套餐原价"),
                     money(q.optLong("original")),
                     top = 5,
                 )
@@ -376,29 +416,18 @@ fun MainActivity.records(kind: String) {
                 "orders" to tr("订单记录"),
                 "history" to tr("收支明细"),
                 "commission" to tr("佣金明细"),
-                "content" to tr("公告与指南"),
                 "withdrawals" to tr("提现记录"),
             )
             .getValue(kind)
     call(if (kind == "commission") "history" else kind) { r ->
         val items = when (kind) {
-            "content" -> r.list().filter { it.optString("kind") != "notice" }
             "commission" -> r.list().filter { it.optString("pocket") == "commission" }
             "history" -> r.list().filter { it.optString("pocket") == "balance" }
             else -> r.list()
         }
         sheet(title) {
-            if (kind == "content") btn(tr("全部公告")) { announcements() }
             if (items.isEmpty()) txt(tr("暂无记录"), 15, hint, 16)
-            var previousCategory: String? = null
             items.forEach { v ->
-                if (kind == "content") {
-                    val category = v.optString("category")
-                    if (category != previousCategory) {
-                        txt(category.ifBlank { tr("指南") }, 18, bold = true)
-                        previousCategory = category
-                    }
-                }
                 panel {
                     when (kind) {
                         "orders" -> {
@@ -456,10 +485,6 @@ fun MainActivity.records(kind: String) {
                         "withdrawals" -> {
                             txt(money(v.optLong("amount")), 18, bold = true)
                             pair(stateLabel(v.optString("state")), day(v.optLong("created")))
-                        }
-                        "content" -> {
-                            txt(v.optString("title"), 17, bold = true)
-                            txt(v.optString("body"), 15, ink, 8)
                         }
                     }
                 }

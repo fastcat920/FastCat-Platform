@@ -67,7 +67,8 @@ struct DeskPreview: View {
     }
     .task(id: phase == .active && !transferring ? retry : nil) {
       guard phase == .active, !transferring else { return }
-      while !Task.isCancelled {
+      for await _ in await model.api.deskEvents() {
+        if Task.isCancelled { return }
         let generation = model.sessionGeneration
         do {
           let page = try await model.api.call("deskPreview", ["id": .string(route.id)])
@@ -91,7 +92,6 @@ struct DeskPreview: View {
           }
           return
         }
-        await model.api.waitForChat(fallback: 6)
       }
     }
   }
@@ -103,7 +103,7 @@ struct DeskTranscript: View {
     switch message["source"].string {
     case "system": tr("系统")
     case "ai": tr("AI 助手")
-    case "human": tr("客服")
+    case "human": message.name.isEmpty ? tr("客服") : message.name
     default: tr("用户")
     }
   }

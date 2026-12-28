@@ -116,7 +116,40 @@ func TestNativeDesktop(t *testing.T) {
 				}
 				time.Sleep(100 * time.Millisecond)
 			}
-			step("noticeSettings", nil)
+			hasButton := func(p page, id string) bool {
+				for _, row := range p.rows {
+					if row.id == id {
+						return true
+					}
+				}
+				return false
+			}
+			inboxPage := step("inbox", nil)
+			if !hasButton(inboxPage, "noticeMessages") || !hasButton(inboxPage, "noticeAnnouncements") || hasButton(inboxPage, "noticeSettings") {
+				t.Fatal("unexpected inbox actions")
+			}
+			if a.alerts.messagesOnly || !hasButton(step("noticeMessages", nil), "inbox") || !a.alerts.messagesOnly {
+				t.Fatal("inbox should default to all and allow filtering to messages")
+			}
+			if !hasButton(step("noticeAnnouncements", nil), "inbox") {
+				t.Fatal("missing messages tab")
+			}
+			step("inbox", nil)
+			if !hasButton(step("profile", nil), "content") {
+				t.Fatal("documentation missing from profile")
+			}
+			docs := step("content", nil)
+			if hasButton(docs, "noticeAnnouncements") || !hasButton(docs, "profile") || hasButton(docs, "tools") {
+				t.Fatal("unexpected document actions")
+			}
+			step("profile", nil)
+			menu := step("tools", nil)
+			if !hasButton(menu, "noticeSettings") || hasButton(menu, "content") {
+				t.Fatal("unexpected tools menu")
+			}
+			if !hasButton(step("noticeSettings", nil), "tools") {
+				t.Fatal("preferences must return to tools")
+			}
 			step("noticeToggle:1", nil)
 			if noticeOptions[1].on(&a.alerts.prefs) {
 				t.Fatal("mail still enabled")
@@ -176,21 +209,18 @@ func TestNativeDesktop(t *testing.T) {
 				t.Fatal("order")
 			}
 			step("pay:"+orders[0].ID, nil)
-			// Drive the same user actions as the Windows and Linux views against an isolated server.
-			template := api.CouponTemplate{Trigger: "code", Enabled: true, Code: "LAB" + platform, Days: 30, PerUser: 1, Offer: api.Coupon{Title: "Native renewal", Discount: api.Discount{Type: "amount", Value: 50}, Kinds: []string{"renew"}}}
-			must(t, s.Admin.Do(t.Context(), "POST", "/v1/admin/coupon-templates", template, nil))
-			step("claimCoupon", nil)
-			// Lose the first response and retry from the same form. A fresh
-			// operation key would hit the per-customer limit instead of succeeding.
-			a.couponClaim = api.CouponClaim{Code: strings.ToUpper(template.Code), Key: nonce()}
-			must(t, a.call("claimCoupon", a.couponClaim, nil))
-			step("submit:claimCoupon", map[string]string{"code": " " + template.Code + " "})
-			if a.couponClaim.Key != "" || a.couponClaim.Code != "" {
-				t.Fatal("claim persisted after form closed")
+			template := api.CouponTemplate{Trigger: "manual", Enabled: true, Days: 30, PerUser: 1, Offer: api.Coupon{Title: "Native renewal", Discount: api.Discount{Type: "amount", Value: 50}, Kinds: []string{"renew"}}}
+			must(t, s.Admin.Do(t.Context(), "POST", "/v1/admin/coupon-templates", template, &template))
+			batch := api.CouponBatch{Key: nonce(), TemplateID: template.ID, Revision: template.Revision, Scope: "emails", Emails: []string{credentials["email"]}, Offer: template.Offer}
+			var review api.BatchReview
+			must(t, s.Admin.Do(t.Context(), "POST", "/v1/admin/campaigns/preview", batch, &review))
+			must(t, s.Admin.Do(t.Context(), "POST", "/v1/admin/campaigns/issue", api.BatchApproval{Batch: batch, Review: review}, nil))
+			if hasButton(step("coupons", nil), "claimCoupon") {
+				t.Fatal("retired code form")
 			}
 			step("news", nil)
 			if a.overview.Marketing.Unread == 0 || len(a.overview.Coupons) == 0 {
-				t.Fatal("no claimed coupon or unread message")
+				t.Fatal("no issued coupon or unread message")
 			}
 			step("markNews", nil)
 			if a.overview.Marketing.Unread != 0 {
@@ -225,6 +255,66 @@ func TestNativeDesktop(t *testing.T) {
 					t.Fatal("standalone diagnostic screen")
 				}
 			}
+			step("tools", nil)
+			if a.page != "tools" {
+				t.Fatal("settings did not open a new page")
+			}
+			step("tool:theme", nil)
+			step("tool:appearance:dark", nil)
+			step("tool:auto", nil)
+			step("tool:rules", nil)
+			step("tool:direct", map[string]string{"destination": "www.example.org"})
+			step("tool:proxy", map[string]string{"destination": "192.0.2.0/24"})
+			step("tool:up:1", nil)
+			step("tool:flip:0", nil)
+			step("tool:dns", nil)
+			step("tool:save", map[string]string{"resolver": "https://dns.example.org/dns-query,tls://1.1.1.1"})
+			if len(a.tools.Rules) != 2 || !a.tools.Rules[0].Direct || a.tools.DNS == "" || a.theme != "dark" || !a.tools.Auto {
+				t.Fatal("tools not applied")
+			}
+			step("tool:edit:0", nil)
+			step("tool:changeProxy:0", map[string]string{"destination": "changed.example.org"})
+			step("tool:down:0", nil)
+			if a.tools.Rules[1].Host != "changed.example.org" || a.tools.Rules[1].Direct {
+				t.Fatal("edit or move")
+			}
+			step("tool:defaults", nil)
+			step("tool:remove:0", nil)
+			step("tool:remove:0", nil)
+			step("tool:auto", nil)
+			step("tool:appearance:", nil)
+			diagnostics := step("tool:network", nil)
+			var report string
+			for _, row := range diagnostics.rows {
+				if row.id == "copy:report" {
+					report = row.detail
+				}
+			}
+			if report == "" || strings.Contains(report, credentials["email"]) {
+				t.Fatal("missing or unsafe report")
+			}
+			if a.status.Remote.Features.Support {
+				preview := step("tool:reportChat", map[string]string{"draft": report})
+				found := false
+				for _, row := range preview.rows {
+					if row.id == "text" && row.detail == report {
+						found = true
+					}
+				}
+				if !found || preview.section != "support" {
+					t.Fatal("missing support draft")
+				}
+				var sent int
+				must(t, s.API.DB.QueryRow(t.Context(), "SELECT count(*) FROM support_messages WHERE body=$1", report).Scan(&sent))
+				if sent != 0 {
+					t.Fatal("draft sent without confirmation")
+				}
+				step("tools", nil)
+			}
+			step("tool:toolLog", nil)
+			step("tool:toolLogClear", nil)
+			step("tool:back", nil)
+			step("profile", nil)
 			step("devices", nil)
 			countGrants := func() int {
 				var count int
@@ -575,5 +665,81 @@ func TestMarketingCouponHeadings(t *testing.T) {
 		if !strings.Contains(text, part) {
 			t.Fatalf("missing %q in %q", part, text)
 		}
+	}
+}
+
+func TestPlanCardActions(t *testing.T) {
+	for _, tc := range []struct {
+		renew, advance bool
+		want           string
+	}{
+		{true, true, "purchase:p,advance"},
+		{true, false, "purchase:p"},
+		{false, true, "advance"},
+		{false, false, ""},
+	} {
+		a := &app{}
+		a.overview.Account.Plan = "p"
+		a.overview.Account.Expires = time.Now().Add(45 * 24 * time.Hour).Unix()
+		a.overview.Summary.Active = true
+		a.overview.Summary.Renew = tc.renew
+		a.overview.CanAdvance = tc.advance
+		var p page
+		var home page
+		a.planCard(&home, false)
+		for _, row := range home.rows {
+			if row.id != "" {
+				t.Fatalf("unexpected home plan action %s", row.id)
+			}
+		}
+		a.planCard(&p, true)
+		var ids []string
+		for _, row := range p.rows {
+			if row.id != "" {
+				ids = append(ids, row.id)
+			} else if len(ids) > 0 {
+				t.Fatal("plan information below actions")
+			}
+		}
+		if got := strings.Join(ids, ","); got != tc.want {
+			t.Errorf("plan actions = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestPowerCaption(t *testing.T) {
+	start := time.Unix(1_000, 0)
+	row := item{kind: "primary", id: "connect", text: tr("点击连接")}
+	if !row.powerButton() || row.powerCaption(start) != row.text {
+		t.Fatal("missing connection prompt")
+	}
+	row.id, row.text = "disconnect", tr("断开连接")
+	if row.powerCaption(start) != "" {
+		t.Fatal("timer shown while recovering")
+	}
+	row.started = start
+	for seconds, want := range map[int]string{-1: "00:00:00", 0: "00:00:00", 67: "00:01:07", 3601: "01:00:01", 90062: "25:01:02"} {
+		if got := row.powerCaption(start.Add(time.Duration(seconds) * time.Second)); got != want {
+			t.Errorf("elapsed %d: got %s, want %s", seconds, got, want)
+		}
+	}
+}
+
+func TestTunnelPreference(t *testing.T) {
+	a := &app{}
+	for _, value := range []string{"tun", "system", "adapter", "proxy"} {
+		a.restoreTransport(value)
+		want := value
+		if value == "system" {
+			want = "proxy"
+		}
+		if a.transportMode() != want || a.system != (value == "system") {
+			t.Fatal(value)
+		}
+	}
+	a.restoreTransport("tun")
+	a.lab = true
+	if a.transportMode() != "proxy" {
+		t.Fatal("lab changed routes")
 	}
 }

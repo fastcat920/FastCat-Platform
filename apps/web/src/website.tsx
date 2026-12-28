@@ -260,7 +260,7 @@ export function Website({ signedIn, guide = '' }: { signedIn: boolean; guide?: s
                         最多 {p.devices} 台设备
                       </li>
                     </ul>
-                    {p.description && <RichText body={p.description} />}
+                    {p.description && <div className="planDescription"><RichText body={p.description} /></div>}
                     <a href={member + '?tab=shop&plan=' + encodeURIComponent(p.plan)}>
                       {signedIn ? '前往商店' : '登录查看优惠'}
                       <ArrowRight />

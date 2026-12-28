@@ -320,14 +320,14 @@ try {
       }
     }
     await visit(q, '在线客服', '在线会话', 1330)
-    await button(q, '值班设置').click()
+    await button(q, '在线状态').click()
     const shift = q.locator('dialog[open]')
-    await shift.getByLabel('接收时间').selectOption('schedule')
+    await shift.getByLabel('接待状态').selectOption('schedule')
     await shift.getByLabel('开始时间').fill('23:00')
     await shift.getByLabel('结束时间').fill('07:00')
-    await shift.getByLabel('值班期间自动接待').check()
+    await shift.getByLabel('在线时自动接待').check()
     await shift.getByLabel('最多同时接待').fill('2')
-    await button(shift, '保存值班设置').click()
+    await button(shift, '保存在线状态').click()
     await shift.waitFor({ state: 'hidden' })
     await button(q, '后台收件箱').click()
     await button(shift, '接收设置').click()

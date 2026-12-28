@@ -32,6 +32,11 @@ def current_ui():
     # and leave the previous XML in place. Never tap or verify that old tree.
     path = "/data/local/tmp/fcp-ui.xml"
     for _ in range(3):
+        if os.getenv("FCP_OS_PROBE") == "1":
+            screen = adb("shell", "am", "instrument", "-w", "com.fastcat.platform.osprobe/.LabScreen")
+            tree = re.search(r"tree=(<node.*</node>)", screen, re.S)
+            if tree:
+                return ElementTree.fromstring(tree.group(1))
         if path in adb("shell", "uiautomator", "dump", path):
             return ElementTree.fromstring(adb("exec-out", "cat", path))
         time.sleep(0.35)
@@ -80,6 +85,7 @@ def button(label):
                     and row.get("package") == "com.fastcat.platform.fastcat.local"
                     and any(d.get("text") in (label, catalog[label]) for d in row.iter("node"))):
                 return tree, row
+        time.sleep(0.5)
     raise SystemExit("Missing Android button " + label)
 
 
@@ -90,8 +96,9 @@ def check_routes():
         tree, retry = button("重新检测")
         selected = next(r for r in tree.iter("node")
                         if r.get("selected") == "true" and r.get("clickable") == "true"
-                        and any(d.get("text", "").startswith("✓") for d in r))
-        name, delay = selected
+                        and any(d.get("text", "").startswith("✓") for d in r.iter("node")))
+        title, delay = selected
+        name = next(d for d in title.iter("node") if d.get("text", "").startswith("✓"))
         x1, y1, x2, y2 = bounds(name)
         left, top, right, bottom = bounds(delay)
         assert x1 < x2 <= left < right and max(y1, top) < min(y2, bottom)
@@ -116,7 +123,13 @@ if sys.argv[1] == "connect":
 elif sys.argv[1] == "disconnect":
     find("断开连接", True)
     find("点击连接")
+elif sys.argv[1] == "modes":
+    for label in ("全局模式", "规则模式"):
+        tap(button(label)[1])
+        find("断开连接")
+        assert button(label)[1].get("selected") == "true"
+    print("PASS Android live global and rule mode")
 elif sys.argv[1] == "lines":
     check_routes()
 elif sys.argv[1] != "verify":
-    raise SystemExit("Expected verify, connect, lines or disconnect")
+    raise SystemExit("Expected verify, connect, lines, modes or disconnect")

@@ -8,7 +8,6 @@ import (
 	"fastcat.local/platform/internal/pricing"
 	"fmt"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,7 +19,6 @@ func (s *Server) couponRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/admin/coupon-templates", s.wrap(s.saveCouponTemplate, "admin"))
 	m.HandleFunc("POST /v1/admin/coupon-templates/impact", s.wrap(s.couponImpact, "admin"))
 	m.HandleFunc("POST /v1/admin/coupon-templates/revoke", s.wrap(s.voidCoupons, "admin"))
-	m.HandleFunc("POST /v1/coupons/claim", s.wrap(s.claimCoupon, "user"))
 }
 
 const templateJSON = `config||jsonb_build_object('id',id,'revision',revision)`
@@ -34,6 +32,11 @@ func (s *Server) couponTemplates(q *request) (any, error) {
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (v api.CouponTemplateRow, err error) {
 		err = r.Scan(&v.CouponTemplate, &v.Issued, &v.Used, &v.Voided, &v.Revocable)
+		// Retain revocation and accounting for issued coupons, never expose retired codes.
+		if v.Trigger == "code" {
+			v.Enabled = false
+			v.Code = ""
+		}
 		return
 	})
 }
@@ -52,20 +55,15 @@ func validPlans(ctx context.Context, tx pgx.Tx, plans []string) error {
 	return nil
 }
 func checkTemplate(t *api.CouponTemplate, now int64) error {
-	t.Code = strings.ToUpper(strings.TrimSpace(t.Code))
 	t.Offer.Title = strings.TrimSpace(t.Offer.Title)
 	if t.ID < 0 || t.Revision < 0 || (t.ID == 0) != (t.Revision == 0) || t.Limit < 0 || t.Limit > 10000000 || t.PerUser < 1 || t.PerUser > 1000 || t.Days < 0 || t.Days > 3650 || t.Offer.ID != "" || t.Offer.FirstOnly || t.Offer.Plan != "" || t.Offer.From != 0 {
 		return bad
 	}
-	if t.Trigger != "code" && t.Code != "" || t.Trigger != "before" && t.Trigger != "after" && t.OffsetDays != 0 {
+	if t.Code != "" || t.Trigger != "before" && t.Trigger != "after" && t.OffsetDays != 0 {
 		return bad
 	}
 	switch t.Trigger {
 	case "manual", "signup", "first", "referral":
-	case "code":
-		if len(t.Code) < 4 || !shortName.MatchString(t.Code) {
-			return bad
-		}
 	case "before", "after":
 		if t.OffsetDays < 1 || t.OffsetDays > 365 {
 			return bad
@@ -101,16 +99,12 @@ func (s *Server) saveCouponTemplate(q *request) (any, error) {
 		}
 		e := tx.QueryRow(q, `UPDATE coupon_templates SET config=$3,revision=revision+1,
  enabled_at=CASE WHEN config->>'enabled'='false' OR config->>'trigger'<>$3::jsonb->>'trigger' THEN $4 ELSE enabled_at END
- WHERE id=$1 AND revision=$2 AND ($5::int=0 OR issued<=$5) RETURNING revision`, t.ID, t.Revision, t, now, t.Limit).Scan(&t.Revision)
+ WHERE id=$1 AND revision=$2 AND config->>'trigger'<>'code' AND ($5::int=0 OR issued<=$5) RETURNING revision`, t.ID, t.Revision, t, now, t.Limit).Scan(&t.Revision)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return conflict
 		}
 		return e
 	})
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.Code == "23505" {
-		return nil, api.Error{Code: "duplicate_promo_code"}
-	}
 	return t, err
 }
 
@@ -131,7 +125,7 @@ func (s *Server) couponImpact(q *request) (any, error) {
 	var v couponEffect
 	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		var ok bool
-		if e := tx.QueryRow(q, "SELECT EXISTS(SELECT FROM coupon_templates WHERE id=$1 AND revision=$2 AND config->>'enabled'='false')", ref.ID, ref.Revision).Scan(&ok); e != nil {
+		if e := tx.QueryRow(q, "SELECT EXISTS(SELECT FROM coupon_templates WHERE id=$1 AND revision=$2 AND (config->>'enabled'='false' OR config->>'trigger'='code'))", ref.ID, ref.Revision).Scan(&ok); e != nil {
 			return e
 		}
 		if !ok {
@@ -189,7 +183,7 @@ func (s *Server) voidCoupons(q *request) (any, error) {
 	}
 	var n int64
 	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
-		tag, e := tx.Exec(q, `UPDATE coupon_templates SET revision=revision+1 WHERE id=$1 AND revision=$2 AND config->>'enabled'='false'`, in.ID, in.Revision)
+		tag, e := tx.Exec(q, `UPDATE coupon_templates SET revision=revision+1 WHERE id=$1 AND revision=$2 AND (config->>'enabled'='false' OR config->>'trigger'='code')`, in.ID, in.Revision)
 		if e != nil {
 			return e
 		}
@@ -238,7 +232,7 @@ func loadStock(ctx context.Context, tx pgx.Tx, tid int64, lock bool) (c couponSt
 }
 func (c couponStock) available(now int64, n int) bool {
 	t := c.Template
-	return t.Enabled && (t.Days > 0 || t.Offer.Until > now) && (t.Limit == 0 || c.Issued+n <= t.Limit)
+	return t.Enabled && t.Trigger != "code" && (t.Days > 0 || t.Offer.Until > now) && (t.Limit == 0 || c.Issued+n <= t.Limit)
 }
 func couponSnapshot(t api.CouponTemplate, now int64) api.Coupon {
 	c := t.Offer
@@ -268,46 +262,6 @@ func awardTemplate(ctx context.Context, tx pgx.Tx, uid string, stock *couponStoc
 	stock.Issued++
 	return true, marketingEvent(ctx, tx, uid, "coupon", c.ID, "收到优惠券", c.Title, now)
 }
-func (s *Server) claimCoupon(q *request) (any, error) {
-	var v api.CouponClaim
-	if q.decode(&v) != nil || !shortName.MatchString(v.Key) {
-		return nil, bad
-	}
-	v.Code = strings.ToUpper(strings.TrimSpace(v.Code))
-	if !shortName.MatchString(v.Code) {
-		return nil, bad
-	}
-	if !s.throttle(q.r, "coupon:"+q.account, 20) {
-		return nil, api.Error{Code: "retry_later"}
-	}
-	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
-		if e := lockAccount(q, tx, q.account); e != nil {
-			return e
-		}
-		if old, e := recordOnce(q, tx, "coupon", v.Key, v); e != nil || old {
-			return e
-		}
-		var c couponStock
-		e := tx.QueryRow(q, `SELECT `+templateJSON+`,issued FROM coupon_templates WHERE config->>'trigger'='code' AND config->>'code'=$1 FOR UPDATE`, v.Code).Scan(&c.Template, &c.Issued)
-		if errors.Is(e, pgx.ErrNoRows) {
-			return api.Error{Code: "invalid_promo_code"}
-		}
-		if e != nil {
-			return e
-		}
-		now := time.Now().Unix()
-		if !c.available(now, 1) {
-			return api.Error{Code: "coupon_unavailable"}
-		}
-		ok, e := awardTemplate(q, tx, q.account, &c, "claim:"+v.Key, now)
-		if e == nil && !ok {
-			return api.Error{Code: "coupon_limit"}
-		}
-		return e
-	})
-	return api.Result{OK: true}, err
-}
-
 func autoCoupons(ctx context.Context, tx pgx.Tx, uid, trigger string, now int64) error {
 	return applyAutoCoupons(ctx, tx, uid, trigger, now, 0)
 }

@@ -9,7 +9,9 @@ import (
 	"net/netip"
 	"time"
 
+	"fastcat.local/platform/internal/membudget"
 	"fastcat.local/platform/internal/racing"
+	"fastcat.local/platform/internal/uplink"
 	"github.com/quic-go/quic-go"
 )
 
@@ -77,7 +79,9 @@ func DialPeer(ctx context.Context, addr, serverName string, roots *x509.CertPool
 	if ip, err := netip.ParseAddr(host); err == nil {
 		ips = []netip.Addr{ip}
 	} else {
-		resolved, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		start := time.Now()
+		resolved, err := uplink.Resolver().LookupNetIP(ctx, "ip", host)
+		recordStage(ctx, "entryDNS", start, err)
 		if err != nil {
 			return nil, err
 		}
@@ -91,8 +95,29 @@ func DialPeer(ctx context.Context, addr, serverName string, roots *x509.CertPool
 		// QUIC PING/ACK validates a quiet path without opening a billable
 		// stream or sending application data to a third-party probe target.
 		settings := config()
+		// Keep existing credit and normal bandwidth-delay growth. Under memory
+		// pressure withhold only additional receive credit, never close a stream.
+		settings.AllowConnectionWindowIncrease = func(_ *quic.Conn, delta uint64) bool { return !membudget.Pressure(delta) }
 		settings.KeepAlivePeriod = 5 * time.Second
 		settings.MaxIdleTimeout = 15 * time.Second
-		return quic.DialAddr(ctx, target, &tls.Config{ServerName: serverName, RootCAs: roots, MinVersion: tls.VersionTLS13, NextProtos: []string{ALPN}}, settings)
+		cfg := &tls.Config{ServerName: serverName, RootCAs: roots, MinVersion: tls.VersionTLS13, NextProtos: []string{ALPN}}
+		addr, err := netip.ParseAddrPort(target)
+		if err != nil {
+			return nil, err
+		}
+		pc, err := uplink.Packet(ctx, addr.Addr().Is6())
+		if err != nil {
+			return nil, err
+		}
+		if pc == nil {
+			return quic.DialAddr(ctx, target, cfg, settings)
+		}
+		conn, err := quic.Dial(ctx, pc, net.UDPAddrFromAddrPort(addr), cfg, settings)
+		if err != nil {
+			pc.Close()
+			return nil, err
+		}
+		context.AfterFunc(conn.Context(), func() { pc.Close() })
+		return conn, nil
 	}, func(c *quic.Conn) { _ = c.CloseWithError(0, "unused") })
 }

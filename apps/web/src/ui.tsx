@@ -449,9 +449,18 @@ export function Brand() {
     </div>
   )
 }
+export function UnreadBadge({ count = 0 }: { count?: number }) {
+  if (count <= 0) return null
+  return (
+    <span className="memberUnread" aria-label={count + ' 条未读'}>
+      {count > 99 ? '99+' : count}
+    </span>
+  )
+}
 export type Screen = [string, LucideIcon]
 export function Shell({
   menu,
+  unread,
   index,
   select,
   children,
@@ -459,6 +468,7 @@ export function Shell({
   staffTools,
 }: {
   menu: Screen[]
+  unread?: number[]
   index: number
   select: (i: number) => void
   children: ReactNode
@@ -552,10 +562,12 @@ export function Shell({
               key={name}
               onClick={() => select(i)}
               title={admin ? name : undefined}
-              aria-label={admin ? name : undefined}
+              aria-label={admin || unread?.[i] ? name : undefined}
+              aria-description={unread?.[i] ? unread[i] + ' 条未读' : undefined}
             >
               <Icon />
               {admin ? <span>{name}</span> : name}
+              {!admin && <UnreadBadge count={unread?.[i]} />}
             </button>
           ))}
         </nav>

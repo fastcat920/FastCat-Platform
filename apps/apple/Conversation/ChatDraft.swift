@@ -7,6 +7,15 @@ struct ChatDraft {
   var image: Data?
   var serial = UUID().uuidString
   var reply = Value.none
+  private(set) var quote = Value.none
+  mutating func reference(_ message: Value) {
+    guard message["seq"].int != quote["seq"].int else { return }
+    quote = message["seq"].int == 0 ? .none : .object([
+      "seq": message["seq"], "round": message["round"], "name": message["name"],
+      "source": message["source"], "text": .string(String(message["text"].string.prefix(160)))
+    ])
+    changed()
+  }
   var failed = false
   var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && image == nil }
 
@@ -27,6 +36,10 @@ struct ChatDraft {
   }
   func payload(for chat: Value, desk: Bool) -> Fields {
     var post: Fields = ["thread": chat["id"], "text": .string(text), "key": .string(serial)]
+    if quote["seq"].int > 0 {
+      post["reply_to"] = quote["seq"]
+      post["round"] = quote["round"]
+    }
     if textFile { post["text_file"] = true }
     if let image { post["image"] = .string(image.base64EncodedString()) }
     if desk {
@@ -61,7 +74,7 @@ struct ChatDraft {
     func save(_ draft: ChatDraft, for chat: Value) {
       guard chat["mine"].flag, !chat["closed"].flag else { return }
       entries.removeAll { $0.id == chat.id }
-      if draft.empty { return }
+      if draft.empty && draft.quote["seq"].int == 0 { return }
       if entries.count >= 50 { entries.removeFirst() }
       entries.append(
         Entry(id: chat.id, owner: chat["owner_id"].string, round: chat["round"].int, draft: draft))

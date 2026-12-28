@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fastcat.local/platform/sdk/remote"
 	"net/http"
+	"slices"
 	"time"
 
 	"fastcat.local/platform/api"
@@ -50,6 +51,10 @@ func (s *Server) clientFeatures(q *request) (any, error) {
 	return api.Result{OK: true}, nil
 }
 func (s *Server) webRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /v1/admin/client-routing/library", s.wrap(s.ruleAdmin, "admin"))
+	m.HandleFunc("POST /v1/admin/client-routing/library", s.wrap(s.ruleAdmin, "admin"))
+	m.HandleFunc("GET /v1/admin/client-routing", s.wrap(s.clientRouting, "admin"))
+	m.HandleFunc("POST /v1/admin/client-routing", s.wrap(s.clientRouting, "admin"))
 	m.HandleFunc("GET /v1/admin/client-features", s.wrap(s.clientFeatures, "admin"))
 	m.HandleFunc("POST /v1/admin/client-features", s.wrap(s.clientFeatures, "admin"))
 	m.HandleFunc("GET /v1/public/features", func(w http.ResponseWriter, r *http.Request) {
@@ -138,12 +143,20 @@ func (s *Server) inventory(q *request) (any, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (inventoryItem, error) {
 		var p inventoryItem
 		err := r.Scan(&p.Product, &p.Name, &p.Devices, &p.Quota, &p.Users, &p.ActiveUsers, &p.LineCount, &p.EnabledLines, &p.Signup, &p.Groups, &p.Version)
+		subscriptionPrices(&p.Product)
 		return p, err
 	})
 }
+
+// Old product records may still contain a one-off data reset price.
+func subscriptionPrices(p *api.Product) {
+	p.Prices = slices.DeleteFunc(p.Prices, func(price api.Price) bool { return price.Months == 0 })
+}
+
 func catalogRow(r pgx.CollectableRow) (api.CatalogItem, error) {
 	var p api.CatalogItem
 	e := r.Scan(&p.Product, &p.Name, &p.Devices, &p.Quota)
+	subscriptionPrices(&p.Product)
 	return p, e
 }
 func (s *Server) lookup(q *request) (any, error) {

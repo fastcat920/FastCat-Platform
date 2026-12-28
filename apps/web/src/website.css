@@ -143,6 +143,42 @@
 .site-section .reading {
   margin-top: 12px;
 }
+.member-products > .card > .details:has(> .reading:not(:empty)),
+.product-grid article > .planDescription {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  margin-block: 0;
+  min-width: 0;
+}
+:is(.member-products .details, .product-grid .planDescription) .reading,
+:is(.member-products .details, .product-grid .planDescription) .reading :is([data-align], li) {
+  text-align: center;
+}
+:is(.member-products .details, .product-grid .planDescription) .reading :is(ul, ol) {
+  list-style-position: inside;
+  padding-inline-start: 0;
+}
+:is(.member-products .details, .product-grid .planDescription) .reading li > p:first-child {
+  display: inline;
+}
+.member-products .details > .reading:not(:empty),
+.product-grid .planDescription > .reading {
+  margin: 0;
+  padding: 0.6rem 0;
+  min-height: 4.5rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  white-space: normal;
+}
+:is(.member-products .details, .product-grid .planDescription) .reading > :first-child {
+  margin-top: 0;
+}
+:is(.member-products .details, .product-grid .planDescription) .reading > :last-child {
+  margin-bottom: 0;
+}
 .product-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr));
@@ -168,7 +204,7 @@
   gap: 12px;
   flex-wrap: wrap;
 }
-.product-grid article p {
+.product-grid article > p {
   font-size: 0.94rem;
   white-space: pre-line;
   margin-bottom: 22px;
@@ -183,13 +219,13 @@
   margin: 0;
   flex-basis: 100%;
 }
-.product-grid ul {
+.product-grid article > ul {
   list-style: none;
   margin: 24px 0 16px;
   padding: 16px 0 0;
   border-top: 1px solid var(--border);
 }
-.product-grid li {
+.product-grid article > ul > li {
   line-height: 2.1;
   display: flex;
   gap: 10px;
@@ -199,7 +235,7 @@
   width: 17px;
   color: var(--primary);
 }
-.product-grid article a,
+.product-grid article > a,
 .release a,
 .site-help a {
   display: inline-flex;
@@ -212,7 +248,7 @@
   padding: 12px 16px;
   margin-top: auto;
 }
-.product-grid article a:hover,
+.product-grid article > a:hover,
 .release a:hover,
 .site-help a:hover {
   background: var(--bg2);
@@ -541,24 +577,24 @@
     grid-area: offer;
     margin: 10px 0 0;
   }
-  .product-grid article:only-child ul {
+  .product-grid article:only-child > ul {
     grid-area: limits;
     padding: 0;
     margin: 0;
     border: none;
   }
-  .product-grid article:only-child p {
+  .product-grid article:only-child > .planDescription {
     grid-area: desc;
-    margin: 8px 0 0;
+    align-self: stretch;
   }
-  .product-grid article:only-child a {
+  .product-grid article:only-child > a {
     grid-area: buy;
     margin: 0;
     background: var(--primary);
     color: var(--on);
     padding: 14px 21px;
   }
-  .product-grid article:only-child a:hover {
+  .product-grid article:only-child > a:hover {
     filter: brightness(0.91);
   }
 }
@@ -677,6 +713,71 @@
 .memberPlan:after {
   pointer-events: none;
   z-index: -1;
+}
+.deviceUsageNote {
+  display: block;
+  margin: 10px 0 16px;
+  line-height: 1.6;
+}
+.deviceUsage {
+  display: block;
+  width: 100%;
+  height: 7px;
+  accent-color: var(--primary);
+}
+.memberDevice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  border-top: 1px solid var(--border);
+  padding-block: 16px;
+}
+.memberDevice > .deviceIcon {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+}
+.memberDevice > div {
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.memberDeviceHeading {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.memberDeviceHeading small {
+  border-radius: 6px;
+  padding: 2px 6px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.memberDeviceHeading small.active {
+  color: var(--primary);
+}
+@media (max-width: 540px) {
+  .memberDevice {
+    align-items: start;
+    gap: 8px;
+  }
+  .memberDevice > .deviceIcon {
+    width: 32px;
+    height: 32px;
+  }
+  .memberDevice button {
+    width: 44px;
+    min-height: 44px;
+    padding: 0;
+  }
+  .memberDevice button span {
+    display: none;
+  }
 }
 .memberOverview {
   display: grid;

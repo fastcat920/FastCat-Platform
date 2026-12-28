@@ -1,7 +1,54 @@
 import Foundation
 
 extension Member {
+  func setRoutingMode(_ mode: String) async {
+    guard signedIn, !connecting, !changingMode, ["rule","global"].contains(mode) else { return }
+    changingMode = true
+    defer { changingMode = false }
+    let generation = sessionGeneration
+    do {
+      let prefs = try await api.call("toolChange", ["action": "mode", "mode": .string(mode)])
+      guard generation == sessionGeneration, signedIn else { return }
+      #if !targetEnvironment(simulator) && (!os(macOS) || FCP_MAC_TUNNEL || FCP_SYSTEM_TUNNEL)
+        if tunnelActive && connected {
+          let reply = await vpn.routeStatus("sync-tools")
+          guard generation == sessionGeneration, signedIn else { return }
+          if reply?["ok"].flag != true {
+            _ = try await api.call("toolUndo")
+            let restored = await vpn.routeStatus("sync-tools")
+            message = restored?["ok"].flag == true ? tr("同步失败，已恢复原设置") : tr("已恢复本地设置，请重新连接以同步隧道")
+            return
+          }
+        }
+      #endif
+      routingMode = prefs["mode"].string
+    } catch { if generation == sessionGeneration { handle(error) } }
+  }
+
+  #if os(macOS) && !FCP_MAC_TUNNEL
+    private func restoreTransport(_ value: String) {
+      systemProxy = value == "system"
+      #if FCP_SYSTEM_TUNNEL
+        useTunnel = value == "tun"
+      #endif
+    }
+    func changeTransport(_ transport: String) async {
+      guard signedIn, !connected, !connecting, !changingMode, !pendingRestore else { return }
+      let generation = sessionGeneration
+      changingMode = true
+      defer { changingMode = false }
+      do {
+        let result = try await api.call("toolChange", ["action":"transport", "transport":.string(transport)])
+        if generation == sessionGeneration { restoreTransport(result["transport"].string) }
+      } catch { if generation == sessionGeneration { handle(error) } }
+    }
+  #endif
+
   func restoreChoice(_ state: Value) {
+    #if os(macOS) && !FCP_MAC_TUNNEL
+      if !connected { restoreTransport(state["transport"].string) }
+    #endif
+    if !state["route_mode"].string.isEmpty { routingMode = state["route_mode"].string }
     selected = state["preferred_line"].string
     group = state["preferred_group"].string
     savedName = state["preferred_name"].string
@@ -10,9 +57,15 @@ extension Member {
   private func preference(_ id: String, _ groupID: String) -> String {
     if !groupID.isEmpty {
       let name = network["groups"].items.first { $0.id == groupID }?.name ?? ""
+      #if os(iOS)
+        if !name.isEmpty { return name }
+        if groupID == group, !savedName.isEmpty, savedName != groupID { return savedName }
+        return network["sections"].items.first { $0.id == groupID }?.name ?? groupID
+      #else
       if !name.isEmpty { return name + " · " + tr(FCBrand.group) }
       if groupID == group, !savedName.isEmpty, savedName != groupID { return savedName + " · " + tr(FCBrand.group) }
       return tr("分组优选")
+      #endif
     }
     guard !id.isEmpty else { return tr(FCBrand.auto) }
     let name = network["lines"].items.first { $0.id == id }?.name ?? (id == selected ? savedName : "")
@@ -55,6 +108,7 @@ extension Member {
 
   func applyLink(_ response: Value) {
     connected = response["connected"].flag
+    if !response["route_mode"].string.isEmpty { routingMode = response["route_mode"].string }
     actualID = response["line"].string
     actualName = response["name"].string
     recovering = response["recovering"].flag
@@ -64,9 +118,10 @@ extension Member {
     #endif
   }
 
-  #if !targetEnvironment(simulator) && (!os(macOS) || FCP_MAC_TUNNEL)
+  #if !targetEnvironment(simulator) && (!os(macOS) || FCP_MAC_TUNNEL || FCP_SYSTEM_TUNNEL)
     func refreshTunnelStatus() async {
       guard let info = await vpn.routeStatus(), signedIn, vpn.connected else { return }
+      if !changingMode && !info["route_mode"].string.isEmpty { routingMode = info["route_mode"].string }
       actualID = info["line"].string
       actualName = info["name"].string
       recovering = info["recovering"].flag
@@ -99,10 +154,24 @@ extension Member {
         return
       }
     }
-    if signedIn && !group.isEmpty && !connected { failedGroup = true }
+    guard signedIn, !connected else { return }
+    if failure.code == "group_empty" || failure.code == "group_unreachable" {
+      failedGroup = true
+    } else {
+      handle(error)
+    }
   }
 
   private func startLink() async throws {
+    #if FCP_SYSTEM_TUNNEL
+      if tunnelActive {
+        try await vpn.start(line: selected, group: group)
+        guard signedIn else { vpn.disconnect(); return }
+        connected = vpn.connected
+        await refreshTunnelStatus()
+        return
+      }
+    #endif
     #if targetEnvironment(simulator) || (os(macOS) && !FCP_MAC_TUNNEL)
       #if targetEnvironment(simulator)
         guard local else { throw Failure("simulator") }
@@ -121,8 +190,16 @@ extension Member {
     #endif
   }
 
+  func applyToolChanges() async {
+    guard signedIn, connected, !connecting else { return }
+    let generation = sessionGeneration
+    await toggle()
+    guard signedIn, generation == sessionGeneration, !connected, !connecting else { return }
+    await toggle()
+  }
+
   func toggle() async {
-    guard signedIn, !connecting else { return }
+    guard signedIn, !changingMode, !connecting else { return }
     #if os(macOS) && !FCP_MAC_TUNNEL
       if pendingRestore { await cancelResume(); return }
     #endif
@@ -135,6 +212,9 @@ extension Member {
         return
       }
       #if targetEnvironment(simulator) || (os(macOS) && !FCP_MAC_TUNNEL)
+        #if FCP_SYSTEM_TUNNEL
+          if tunnelActive { try await vpn.stopForSwitch(); applyLink(.none); return }
+        #endif
         applyLink(try await api.call("disconnect"))
       #else
         try await vpn.stopForSwitch()
@@ -149,12 +229,21 @@ extension Member {
     guard signedIn, !connecting else { return }
     let generation = sessionGeneration
     #if targetEnvironment(simulator) || (os(macOS) && !FCP_MAC_TUNNEL)
+      #if FCP_SYSTEM_TUNNEL
+        if tunnelActive {
+          let lost = connected && !vpn.connected
+          connected = vpn.connected
+          if connected { await refreshTunnelStatus() }
+          else if lost { await reportConnectionFailure(Failure("tunnel_interrupted")) }
+          return
+        }
+      #endif
       guard connected else { return }
       do {
         let status = try await api.call("health")
         guard generation == sessionGeneration, !connecting else { return }
         applyLink(status)
-        if !connected { await reportConnectionFailure(Failure("no_line")) }
+        if !connected { await reportConnectionFailure(Failure("tunnel_interrupted")) }
       } catch {
         guard generation == sessionGeneration, !connecting else { return }
         applyLink(.none)
@@ -164,12 +253,12 @@ extension Member {
       let lost = connected && !vpn.connected
       connected = vpn.connected
       if connected { await refreshTunnelStatus() }
-      else if lost { await reportConnectionFailure(Failure("no_line")) }
+      else if lost { await reportConnectionFailure(Failure("tunnel_interrupted")) }
     #endif
   }
 
   func choose(_ id: String, group newGroup: String = "", connect: Bool = false) async {
-    guard signedIn, !connecting else { return }
+    guard signedIn, !connecting, !changingMode else { return }
     let live = connected
     #if os(macOS) && !FCP_MAC_TUNNEL
       if pendingRestore { await cancelResume() }
@@ -193,6 +282,9 @@ extension Member {
       guard generation == sessionGeneration, signedIn else { return }
       restoreChoice(next)
       #if targetEnvironment(simulator) || (os(macOS) && !FCP_MAC_TUNNEL)
+        #if FCP_SYSTEM_TUNNEL
+          if live && tunnelActive { try await vpn.stopForSwitch() }
+        #endif
         applyLink(next)
       #else
         if live {
@@ -209,6 +301,9 @@ extension Member {
         restoreChoice(status)
         #if targetEnvironment(simulator) || (os(macOS) && !FCP_MAC_TUNNEL)
           applyLink(status)
+          #if FCP_SYSTEM_TUNNEL
+            if tunnelActive { connected = vpn.connected; await refreshTunnelStatus() }
+          #endif
         #else
           connected = vpn.connected
         #endif

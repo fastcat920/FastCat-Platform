@@ -124,20 +124,17 @@ func (a *app) profile() page {
 		p.picture(image)
 	}
 	p.button(o.Account.Email+"  ›", "identity")
-	a.planCard(&p, false)
+	a.planCard(&p, true)
 	p.heading(tr("我的服务"))
 	p.button(fmt.Sprintf(tr("设备管理     %d / %d"), len(o.Devices), o.Account.Devices), "devices")
 	p.button(tr("钱包余额    ")+money(o.Wallet.Balance), "wallet")
 	p.button(tr(fcOrders), "orders")
 
 	p.button(tr("兑换礼品卡"), "redeem")
+	p.button(tr("文档"), "content")
 	p.button(tr("工具设置"), "tools")
 	if a.status.Remote.Features.Support {
-		p.shortcut = item{kind: "button", text: yn(a.unread > 0, fmt.Sprintf(tr("客服 · %d"), a.unread), tr(fcSupport)), id: "support"}
-	}
-	if a.toolsOpen {
-		p.button(tr("公告与指南"), "content")
-		a.config(&p)
+		p.shortcut = item{kind: "button", text: tr(fcSupport), id: "support"}
 	}
 	return p
 }
@@ -153,7 +150,7 @@ func (a *app) identity() page {
 	return p
 }
 func (a *app) form(op string) page {
-	title := map[string]string{"deposit": tr("钱包充值"), "withdraw": tr("申请提现"), "transfer": tr("划转到钱包"), "password": tr("修改密码"), "redeem": tr("兑换礼品卡"), "claimCoupon": tr("领取优惠券")}[op]
+	title := map[string]string{"deposit": tr("钱包充值"), "withdraw": tr("申请提现"), "transfer": tr("划转到钱包"), "password": tr("修改密码"), "redeem": tr("兑换礼品卡")}[op]
 	p := a.frame(title)
 	switch op {
 	case "password":
@@ -162,8 +159,6 @@ func (a *app) form(op string) page {
 		p.add("password", tr("再次输入新密码"), "repeat", "")
 	case "redeem":
 		p.add("password", tr("礼品卡兑换码"), "code", "")
-	case "claimCoupon":
-		p.field(tr("优惠码"), "code")
 	default:
 		if op != "deposit" {
 			p.label(tr("可用佣金    ") + money(a.overview.Wallet.Commission))
@@ -174,10 +169,6 @@ func (a *app) form(op string) page {
 		}
 	}
 	p.primary(yn(op == "redeem", tr("预览权益"), yn(op == "deposit", tr("下一步"), tr("确认 ")+title)), "submit:"+op)
-	if op == "claimCoupon" {
-		p.button(tr("返回"), "coupons")
-		return p
-	}
 	p.button(tr("返回"), yn(op == "withdraw" || op == "transfer", "invite", "profile"))
 	return p
 }
@@ -198,22 +189,6 @@ func (a *app) submit(op string, fields map[string]string) (page, error) {
 		return p, nil
 	case "redeem":
 		return a.previewGift(strings.TrimSpace(fields["code"]))
-	case "claimCoupon":
-		code := strings.ToUpper(strings.TrimSpace(fields["code"]))
-		if code == "" || a.page != "claimCoupon" {
-			return page{}, bad
-		}
-		// A timeout can happen after the server has recorded the claim.
-		// Reuse its key until the code changes or this form closes.
-		if a.couponClaim.Code != code {
-			a.couponClaim = api.CouponClaim{Code: code, Key: nonce()}
-		}
-		if e := a.call("claimCoupon", a.couponClaim, nil); e != nil {
-			return page{}, e
-		}
-		p, e := a.open("coupons")
-		p.notice = tr("已领取优惠券")
-		return p, e
 	case "deposit":
 		if n <= 0 {
 			return page{}, bad
@@ -299,17 +274,8 @@ func (a *app) recipients(index int) (page, error) {
 	return p, nil
 }
 
-func (a *app) devices() page {
-	p := a.frame(tr(fcDevices))
-	for _, d := range a.overview.Devices {
-		p.heading(d.Name + yn(d.Current, tr(" · 本机"), ""))
-		p.button(tr("移除设备"), "remove:"+d.ID)
-	}
-	p.button(tr("返回"), "profile")
-	return p
-}
 func (a *app) records(op string) (page, error) {
-	p := a.frame(map[string]string{"commission": tr("佣金明细"), "history": tr("收支明细"), "withdrawals": tr("提现记录"), "orders": tr(fcOrders), "content": tr("公告与指南")}[op])
+	p := a.frame(map[string]string{"commission": tr("佣金明细"), "history": tr("收支明细"), "withdrawals": tr("提现记录"), "orders": tr(fcOrders), "content": tr("文档")}[op])
 	switch op {
 	case "history", "commission":
 		var list []api.Entry
@@ -344,15 +310,14 @@ func (a *app) records(op string) (page, error) {
 		if e := a.call(op, nil, &docs); e != nil {
 			return p, e
 		}
-		p.button(tr("全部公告"), "noticeAnnouncements")
 		var previous string
 		for _, v := range docs {
-			if v.Kind == "notice" {
+			if v.Kind != "guide" {
 				continue
 			}
 			category := v.Category
 			if category == "" {
-				category = tr("指南")
+				category = tr("文档")
 			}
 			if previous != category {
 				p.heading(category)

@@ -213,9 +213,9 @@ func TestStoreLifecycle(t *testing.T) {
 	expect(t, b.Period == a.Period+1 && b.Used == 0, "period %+v", b)
 	_, e = f.db.Exec(ctx, "UPDATE accounts SET used=5000 WHERE email=$1", user)
 	must(t, e)
-	o = place(prepare("reset", api.Cart{Plan: "pro", Action: "reset"}))
+	expect(t, c.Do(ctx, "POST", "/v1/store/quote", api.Cart{Plan: "pro", Action: "reset"}, nil) != nil, "retired reset accepted")
 	a = account()
-	expect(t, a.Used == 0 && a.Expires == b.Expires && o.State == "paid", "reset %+v", a)
+	expect(t, a.Used == 5000 && a.Expires == b.Expires, "unexpected reset %+v", a)
 	var mismatch int
 	must(t, f.db.QueryRow(ctx, `SELECT count(*) FROM accounts a WHERE balance<>COALESCE((SELECT SUM(delta) FROM money_ledger WHERE account_id=a.id AND pocket='balance'),0)
  OR commission<>COALESCE((SELECT SUM(delta) FROM money_ledger WHERE account_id=a.id AND pocket='commission'),0)`).Scan(&mismatch))

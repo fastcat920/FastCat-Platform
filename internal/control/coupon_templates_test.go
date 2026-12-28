@@ -31,19 +31,26 @@ func (x *saleFixture) walletCoupons() []api.WalletCoupon {
 	must(x.t, x.user.Do(x.t.Context(), "GET", "/v1/coupons", nil, &a))
 	return a
 }
+func (x *saleFixture) issueCoupon(v api.CouponTemplate, key string) error {
+	x.t.Helper()
+	batch := api.CouponBatch{Key: key, TemplateID: v.ID, Revision: v.Revision, Scope: "emails", Emails: []string{mail}, Offer: v.Offer}
+	var review api.BatchReview
+	if err := x.admin.Do(x.t.Context(), "POST", "/v1/admin/campaigns/preview", batch, &review); err != nil {
+		return err
+	}
+	approval := api.BatchApproval{Batch: batch, Review: review}
+	return x.admin.Do(x.t.Context(), "POST", "/v1/admin/campaigns/issue", approval, nil)
+}
 func TestMarketingCouponClaims(t *testing.T) {
 	x := sale(t)
 	ctx := t.Context()
-	v := template("code")
+	expect(t, x.admin.Do(ctx, "POST", templateURL, template("code"), nil) != nil, "retired code template accepted")
+	expect(t, x.user.Do(ctx, "POST", "/v1/coupons/claim", map[string]string{"code": "CATPRO", "key": "legacy"}, nil) != nil, "retired code claim accepted")
+	v := template("manual")
 	v.Limit = 2
 	v.PerUser = 5
 	v = x.saveTemplate(v)
-	expect(t, v.ID > 0 && v.Revision == 1, "missing ID")
-	expect(t, x.admin.Do(ctx, "POST", templateURL, template("code"), nil) != nil, "duplicate code")
-	claim := func(k string) error {
-		return x.user.Do(ctx, "POST", "/v1/coupons/claim", api.CouponClaim{Key: k, Code: " catpro "}, nil)
-	}
-	must(t, claim("one"))
+	claim := func(k string) error { return x.issueCoupon(v, k) }
 	must(t, claim("one"))
 	results := make(chan error, 6)
 	for i := range 6 {
@@ -92,6 +99,27 @@ func TestMarketingCouponClaims(t *testing.T) {
 	expect(t, q.CouponID == "", "void coupon quoted")
 	x.adminPost("marketing", map[string]any{"view": "coupons", "kind": fmt.Sprint(v.ID)})
 }
+func TestMarketingRetiredCode(t *testing.T) {
+	x := sale(t)
+	ctx := t.Context()
+	v := x.saveTemplate(template("manual"))
+	must(t, x.issueCoupon(v, "issued"))
+	// Simulate an enabled template left by a server from before retirement.
+	_, err := x.db.Exec(ctx, "UPDATE coupon_templates SET config=$1 WHERE id=$2", template("code"), v.ID)
+	must(t, err)
+	var rows []api.CouponTemplateRow
+	must(t, x.admin.Do(ctx, "GET", templateURL, nil, &rows))
+	expect(t, len(rows) == 1 && !rows[0].Enabled && rows[0].Code == "" && rows[0].Revocable == 1, "retired template")
+	expect(t, x.admin.Do(ctx, "POST", templateURL, v, nil) != nil, "reactivated legacy template")
+	q, _ := x.prepare("silver", 1, "legacy")
+	expect(t, q.Coupon == 450, "issued coupon lost")
+	ref := api.TemplateRef{ID: v.ID, Revision: v.Revision}
+	var impact struct{ Scope string }
+	must(t, x.admin.Do(ctx, "POST", templateURL+"/impact", ref, &impact))
+	must(t, x.admin.Do(ctx, "POST", templateURL+"/revoke", map[string]any{"id": v.ID, "revision": v.Revision, "scope": impact.Scope}, nil))
+	expect(t, x.walletCoupons()[0].State == "void", "legacy coupon not revoked")
+}
+
 func TestMarketingCouponBatch(t *testing.T) {
 	x := sale(t)
 	ctx := t.Context()

@@ -25,7 +25,11 @@ func TestDeskContextAccessAndHistory(t *testing.T) {
 		t.Helper()
 		must(t, member.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: th.ID, Key: key, Text: "如何切换节点"}, nil))
 	}
+	member.Platform, member.Version = "ios", "1.2.3"
 	send("initial")
+	var sentPage api.ChatPage
+	must(t, member.Do(ctx, "POST", "/v1/support/messages", api.ChatCursor{Thread: th.ID}, &sentPage))
+	expect(t, len(sentPage.OwnKeys) == 1, "author missing reconciliation key")
 	expect(t, seat.Do(ctx, "POST", path+"context", empty, nil) != nil, "unassigned seat read personal data")
 	must(t, seat.Do(ctx, "POST", path+"claim", nil, nil))
 	noticeExec(t, f, "UPDATE staff SET pending_review=true WHERE id=$1", staff.ID)
@@ -35,17 +39,20 @@ func TestDeskContextAccessAndHistory(t *testing.T) {
 	must(t, manager.Do(ctx, "POST", path+"context", empty, nil))
 	must(t, manager.Do(ctx, "POST", path+"history", empty, nil))
 	noticeExec(t, f, "UPDATE staff SET pending_review=false WHERE id=$1", staff.ID)
-	noticeExec(t, f, `UPDATE accounts SET used=128 WHERE email=$1`, mail)
+	noticeExec(t, f, `UPDATE accounts SET used=128,balance=1234,commission=567,avatar=decode('abcd','hex') WHERE email=$1`, mail)
 	noticeExec(t, f, `INSERT INTO orders(id,account_id,op_key,request_hash,quote,status,created,expires,order_no,payment_ref)
  SELECT 'hidden-order',id,'key','hash','{"plan_name":"双设备","kind":"renew","payable":1900}'::jsonb,'paid',1,2,'20261226123456','hidden-payment' FROM accounts WHERE email=$1`, mail)
 	var raw json.RawMessage
 	must(t, seat.Do(ctx, "POST", path+"context", empty, &raw))
-	for _, secret := range []string{mail, "hidden-order", "20261226123456", "hidden-payment", "password", "token", "balance", "payment_ref"} {
+	for _, secret := range []string{"hidden-order", "20261226123456", "hidden-payment", "password", "token", "commission_debt", "payment_ref"} {
 		expect(t, !bytes.Contains(raw, []byte(secret)), "exposed %s", secret)
 	}
 	var summary struct {
-		Member  bool
-		Profile struct {
+		Environment struct{ OS, Version string }
+		Member      bool
+		Profile     struct {
+			Avatar                                 []byte
+			Balance, Commission                    int64
 			Email, Plan, State                     string
 			Remaining, Quota, Used, Limit, Devices int64
 		}
@@ -55,8 +62,9 @@ func TestDeskContextAccessAndHistory(t *testing.T) {
 		}
 	}
 	must(t, json.Unmarshal(raw, &summary))
+	expect(t, summary.Environment.OS == "iOS" && summary.Environment.Version == "1.2.3", "missing source %+v", summary.Environment)
 	p := summary.Profile
-	expect(t, summary.Member && p.Email == "d***@example.invalid" && p.Plan == "双设备" && p.State == "active" && p.Devices == 1 && p.Limit == 2 && p.Used == 128 && p.Remaining == (1<<30)-128, "bad profile %+v", p)
+	expect(t, summary.Member && p.Email == mail && p.Balance == 1234 && p.Commission == 567 && bytes.Equal(p.Avatar, []byte{0xab, 0xcd}) && p.Plan == "双设备" && p.State == "active" && p.Devices == 1 && p.Limit == 2 && p.Used == 128 && p.Remaining == (1<<30)-128, "bad profile %+v", p)
 	expect(t, len(summary.Orders) == 1 && summary.Orders[0].Number == "123456" && summary.Orders[0].Payable == 1900, "bad order projection %+v", summary.Orders)
 	expect(t, seat.Do(ctx, "POST", path+"context", map[string]string{"email": mail}, nil) != nil, "client supplied lookup accepted")
 	noticeExec(t, f, `INSERT INTO support_messages(thread_id,actor,from_staff,sender,body,op_key,fingerprint,created,round_no)
@@ -74,7 +82,7 @@ func TestDeskContextAccessAndHistory(t *testing.T) {
 	}
 	caps("{orders}")
 	must(t, seat.Do(ctx, "POST", path+"context", empty, &raw))
-	expect(t, !bytes.Contains(raw, []byte("profile")) && bytes.Contains(raw, []byte("orders")), "orders-only leaked profile")
+	expect(t, !bytes.Contains(raw, []byte("environment")) && !bytes.Contains(raw, []byte("profile")) && bytes.Contains(raw, []byte("orders")), "orders-only leaked profile")
 	expect(t, seat.Do(ctx, "POST", path+"history", empty, nil) != nil, "orders-only exposed transcript")
 	caps("{profile}")
 	must(t, seat.Do(ctx, "POST", path+"context", empty, &raw))
@@ -170,4 +178,33 @@ func TestDeskLinkInFlight(t *testing.T) {
 			expect(t, seat.Do(ctx, "POST", "/v1/admin/support/"+id+"/"+op, struct{}{}, nil) != nil, "former visitor seat retained access")
 		}
 	}
+}
+
+func TestDeskSpeakerPortrait(t *testing.T) {
+	ctx := t.Context()
+	f := newFixture(t, time.Minute)
+	seat, agent := f.staffAccount(t, "portraitagent", "support")
+	member := f.device(t)
+	_, err := member.Login(ctx, mail, pass, "Mobile")
+	must(t, err)
+	var th api.Thread
+	must(t, member.Do(ctx, "POST", "/v1/support/open", nil, &th))
+	must(t, member.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: th.ID, Key: "customer-only", Text: "转人工"}, nil))
+	must(t, seat.Do(ctx, "POST", "/v1/admin/support/"+th.ID+"/claim", nil, nil))
+	noticeExec(t, f, "UPDATE accounts SET avatar=decode('abcd','hex') WHERE id=(SELECT account_id FROM staff WHERE id=$1)", agent.ID)
+	var profile api.Staff
+	must(t, seat.Do(ctx, "GET", "/v1/admin/me", nil, &profile))
+	expect(t, profile.ID == agent.ID && bytes.Equal(profile.Avatar, []byte{0xab, 0xcd}), "incorrect desk profile photo")
+	for _, k := range []string{"desk-only1", "desk-only2"} {
+		must(t, seat.Do(ctx, "POST", "/v1/admin/support/send", api.ChatPost{Thread: th.ID, Key: k, Text: "你好"}, nil))
+	}
+	var page api.ChatPage
+	must(t, member.Do(ctx, "POST", "/v1/support/messages", api.ChatCursor{Thread: th.ID}, &page))
+	expect(t, len(page.Portraits) == 1 && len(page.Speakers) == 2 && len(page.OwnKeys) == 1, "unexpected presentation %+v", page)
+	for _, key := range page.Speakers {
+		expect(t, bytes.Equal(page.Portraits[key], []byte{0xab, 0xcd}), "wrong photo")
+	}
+	page.Thread = api.Thread{} // OwnerID is part of the existing consent protocol.
+	raw, _ := json.Marshal(page)
+	expect(t, !bytes.Contains(raw, []byte("desk-only")) && !bytes.Contains(raw, []byte(agent.ID)), "private staff data disclosed")
 }

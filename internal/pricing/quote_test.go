@@ -72,7 +72,20 @@ func TestQuoteMatrix(t *testing.T) {
 	check(0, 0, 0, 15960, 0)
 	ask.Action = "reset"
 	ask.Months = 0
-	check(0, 0, 0, 900, 0)
+	if _, e := Build(s, p, ask, 100); e != Unavailable {
+		t.Fatal("legacy reset price accepted", e)
+	}
+	c.FirstOnly = false
+	s.Coupons = []api.Coupon{c}
+	options := CouponOptions(s, p, 100)[c.ID]
+	if len(options) == 0 {
+		t.Fatal("no subscription periods for a valid coupon")
+	}
+	for _, option := range options {
+		if option.Months <= 0 {
+			t.Fatal("legacy reset offered as a coupon option", option)
+		}
+	}
 	s.Expires = 99
 	if _, e := Build(s, p, ask, 100); e != Unavailable {
 		t.Fatal(e)
@@ -104,7 +117,6 @@ func TestPurchaseTypes(t *testing.T) {
 		{"beta", 200, false, "purchase", "first", 1}, {"alpha", 200, false, "purchase", "first", 1},
 		{"alpha", 100, true, "purchase", "new", 1}, {"beta", 99, true, "purchase", "new", 1},
 		{"alpha", 101, true, "purchase", "renew", 1}, {"beta", 101, true, "purchase", "change", 1},
-		{"alpha", 101, false, "reset", "reset", 0},
 	} {
 		s := Status{Account: "a", Plan: v.plan, Expires: v.expires, Purchased: v.prior, Balance: 2000, Coupons: []api.Coupon{{ID: "c", Title: "新人", FirstOnly: true, Until: 300, Discount: api.Discount{Type: "amount", Value: 10}}}}
 		q, e := Build(s, product, api.Cart{Plan: "alpha", Action: v.action, Months: v.months}, 100)

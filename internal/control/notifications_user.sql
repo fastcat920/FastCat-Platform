@@ -43,10 +43,10 @@ BEGIN
  IF NEW.plan_id IS DISTINCT FROM OLD.plan_id AND NEW.expires>0 THEN
   SELECT name INTO display_name FROM plans WHERE id=NEW.plan_id;
   PERFORM notify_enqueue('plan.changed',txid_current()::text,NEW.id,jsonb_build_object(
-   'plan_name',display_name,'expire_date',to_char(to_timestamp(NEW.expires) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI')));
+   'purchase_tx',txid_current()::text,'plan_name',display_name,'expire_date',to_char(to_timestamp(NEW.expires) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI')));
  ELSIF NEW.period>OLD.period AND NEW.used=0 AND NEW.expires>0 THEN
   SELECT quota+NEW.bonus_bytes INTO remaining FROM plans WHERE id=NEW.plan_id;
-  PERFORM notify_enqueue('traffic.reset',NEW.period::text,NEW.id,jsonb_build_object('remaining_traffic',notice_data_size(remaining),'period',NEW.period::text));
+  PERFORM notify_enqueue('traffic.reset',NEW.period::text,NEW.id,jsonb_build_object('purchase_tx',txid_current()::text,'remaining_traffic',notice_data_size(remaining),'period',NEW.period::text));
  END IF;
  RETURN NEW;
 END $$;
@@ -63,7 +63,7 @@ CREATE OR REPLACE FUNCTION fastcat_payment_notice() RETURNS trigger LANGUAGE plp
 BEGIN
  IF NEW.status='paid' AND OLD.status<>'paid' THEN
   PERFORM notify_enqueue('order.paid',NEW.id,NEW.account_id,jsonb_build_object(
-   'order_no',coalesce(NEW.order_no,NEW.id),'resource',NEW.id,
+   'purchase_tx',txid_current()::text,'order_no',coalesce(NEW.order_no,NEW.id),'resource',NEW.id,
    'amount','¥'||round(coalesce((NEW.quote->>'final')::numeric,0)/100,2)::text));
  END IF;
  RETURN NEW;
@@ -76,3 +76,6 @@ BEGIN
  RETURN NEW;
 END $$;
 CREATE OR REPLACE TRIGGER fastcat_refund_notice AFTER INSERT ON refunds FOR EACH ROW EXECUTE FUNCTION fastcat_refund_notice();
+
+
+CREATE INDEX IF NOT EXISTS notification_order_tx ON notification_events(target,(fields->>'purchase_tx')) WHERE kind='order.paid';

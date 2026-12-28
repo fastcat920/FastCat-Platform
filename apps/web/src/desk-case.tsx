@@ -37,6 +37,7 @@ export function CaseEditor({
           }
           await api.request('/v1/admin/support/' + encodeURIComponent(t.id) + '/case', {
             subject: f.get('subject'),
+            note: f.get('note'),
             priority: Number(f.get('priority')),
             progress,
             due,
@@ -55,6 +56,15 @@ export function CaseEditor({
             maxLength={80}
             defaultValue={t.subject}
             placeholder="仅客服可见，请勿填写敏感信息"
+          />
+        </label>
+        <label>
+          内部备注
+          <textarea
+            name="note"
+            maxLength={500}
+            defaultValue={t.note}
+            placeholder="仅本轮接待客服可见，请勿填写密码等敏感信息"
           />
         </label>
         <label>

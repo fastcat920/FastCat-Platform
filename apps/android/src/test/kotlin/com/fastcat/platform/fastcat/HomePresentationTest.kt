@@ -4,6 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class HomePresentationTest {
+    @Test fun tabsKeepTheirIdsWhenStoreOrInviteIsHidden() {
+        val tabs = TabCounts(2, 4, 5)
+        assertEquals(listOf(1, 2, 4, 8), (0..3).map { tabs.forTab(it, 12, 3) })
+        assertEquals(5, tabs.forTab(3, 12, 0))
+        assertEquals(0, TabCounts().forTab(3, 0, 0))
+    }
+
     @Test fun leftMatchesMeter() {
         assertEquals(QuotaDisplay(328, 656), quotaDisplay(500, 172))
         assertEquals(QuotaDisplay(500, 1000), quotaDisplay(500, 0))

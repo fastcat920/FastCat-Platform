@@ -12,6 +12,7 @@ import (
 
 	"fastcat.local/platform/api"
 	"fastcat.local/platform/network/protocol"
+	"github.com/quic-go/quic-go"
 )
 
 const (
@@ -27,6 +28,8 @@ var errClosed = errors.New("connection closed")
 // One device and one selected line per generation. After a grant rotation
 // old streams drain on their original transport, never receiving new opens.
 type Connection struct {
+	// Called under the connection lock. Must not call back into Connection.
+	OnRouting     func(*api.ClientRouting)
 	API           Client
 	Roots         *x509.CertPool
 	FallbackRoots *x509.CertPool
@@ -73,6 +76,17 @@ type Stats struct {
 	Timeouts    uint64 `json:"timeouts"`
 	Expansions  uint64 `json:"expansions"`
 	Shrinks     uint64 `json:"shrinks"`
+}
+
+// LiveIdentity is a read-only diagnostic snapshot. It never triggers recovery
+// or opens a new connection when the system tunnel is unavailable.
+func (c *Connection) LiveIdentity() (id, name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.valid() != nil || len(c.links) == 0 || !c.links[0].live() {
+		return "", ""
+	}
+	return c.links[0].Line.ID, c.links[0].Line.Name
 }
 
 func (c *Connection) Stats() Stats {
@@ -231,6 +245,15 @@ func (c *Connection) choose(ctx context.Context, cl Client, line, group string, 
 
 // A single leader performs control I/O outside the lock. Waiters and the
 // disconnect path can cancel promptly even if the control API stalls.
+// Only transport idle timeouts may reuse another independently authorized
+// connection. Never mask a peer close, grant renewal or withdrawn endpoint.
+func eligibleStandby(primary, extra *link, cause error, now time.Time) bool {
+	var idle *quic.IdleTimeoutError
+	return errors.As(cause, &idle) && now.Before(primary.renew) && now.Before(extra.renew) &&
+		extra.used <= protocol.StreamLimit-reserved && primary.Line.ID == extra.Line.ID &&
+		primary.Line.Address == extra.Line.Address && primary.Line.ServerName == extra.Line.ServerName
+}
+
 func (c *Connection) refresh(ctx context.Context, failed *link) (*link, error) {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -257,6 +280,22 @@ func (c *Connection) refresh(ctx context.Context, failed *link) (*link, error) {
 				return nil, ctx.Err()
 			case <-changed:
 				continue
+			}
+		}
+		if len(c.links) > 1 && old.Conn.Context().Err() != nil && c.repair.until.IsZero() {
+			for i := 1; i < len(c.links); i++ {
+				extra := c.links[i]
+				if !eligibleStandby(old, extra, context.Cause(old.Conn.Context()), time.Now()) || !extra.live() {
+					continue
+				}
+				extra.stop()
+				c.links[0] = extra
+				c.links = slices.Delete(c.links, i, i+1)
+				c.retire(old)
+				c.repair.signal()
+				c.wake()
+				c.mu.Unlock()
+				return extra, nil
 			}
 		}
 		if time.Now().Before(c.repair.retry) {
@@ -309,6 +348,9 @@ func (c *Connection) refresh(ctx context.Context, failed *link) (*link, error) {
 		}
 		if snapshot.view.Version != "" {
 			c.snapshot = snapshot
+			if c.OnRouting != nil {
+				c.OnRouting(snapshot.routing)
+			}
 		}
 		if err == nil && ctx.Err() == nil {
 			c.repair.clear()

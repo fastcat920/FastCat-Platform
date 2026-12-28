@@ -2,7 +2,7 @@ import { RichEditor } from './rich-editor'
 import { useSpace } from './workspace'
 import { usePageState } from './page-state'
 import { useState } from 'react'
-import { ChevronDown, Plus, Megaphone, AlertTriangle, Siren, Tag } from 'lucide-react'
+import { ChevronDown, Plus, Megaphone, AlertTriangle, Siren, Tag, Wrench } from 'lucide-react'
 import { AdminTable } from './admin-table'
 import { key } from './api'
 import { Card, Modal, Empty, useApp, useLoad, useQuery, useTask, now } from './ui'
@@ -13,8 +13,20 @@ import { AnnouncementStats } from './announcement-stats'
 import './announcement.css'
 
 const root = '/v1/admin/announcements'
-export const levels = { normal: '普通', important: '重要', urgent: '紧急', marketing: '营销' }
-const icons = { normal: Megaphone, important: AlertTriangle, urgent: Siren, marketing: Tag }
+export const levels = {
+  normal: '普通',
+  important: '重要',
+  urgent: '紧急',
+  maintenance: '节点维护',
+  marketing: '优惠活动',
+}
+const icons = {
+  normal: Megaphone,
+  important: AlertTriangle,
+  urgent: Siren,
+  maintenance: Wrench,
+  marketing: Tag,
+}
 const screens = { site: '官网', member: '会员中心', app: '客户端' }
 const systems = {
   ios: 'iOS',
@@ -75,6 +87,7 @@ const fields: Fields = {
 const keys = <T extends object>(o: T) => Object.keys(o) as (keyof T)[]
 const defaults = (level: Level): Policy => ({
   level,
+  device: level === 'marketing' ? 'inbox' : undefined,
   site: level !== 'marketing',
   member: true,
   app: true,
@@ -89,6 +102,7 @@ const deviceModes = {
 const channels = { push: '客户端推送', telegram: 'Telegram', mail: '邮件' }
 type Channel = keyof typeof channels
 const preferred: Record<Level, Channel[]> = {
+  maintenance: [],
   normal: [],
   important: ['push', 'telegram'],
   urgent: ['push', 'telegram', 'mail'],
@@ -134,7 +148,12 @@ function hint(p: Policy, pinned: boolean, actual?: Distribution) {
               .join('，')
           : out.map((k, i) => (i ? wait + ' 分钟未读再发' + channels[k] : text([k]))).join('，')
   return [
-    !pinned && (p.level === 'normal' || p.level === 'marketing') ? '站内消息' : '首页横幅及站内消息',
+    p.level === 'normal'
+      ? '消息中心 · 公告'
+      : p.level === 'marketing'
+        ? '商店横幅及公告列表'
+        : '首页套餐上方横幅及公告列表',
+    pinned ? '列表置顶' : '',
     prompt ? '前台提醒一次' : '',
     desc,
     p.level === 'marketing' && out.length ? '仅提醒已订阅用户，每人 24 小时最多一次' : '',

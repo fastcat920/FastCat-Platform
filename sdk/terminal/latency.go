@@ -22,6 +22,7 @@ type latencySnapshot struct {
 }
 
 type latencyRun struct {
+	targets            []string
 	requested, version string
 	cancel             context.CancelFunc
 	done               chan struct{}
@@ -45,9 +46,10 @@ func (m *Engine) cancelLatency() {
 
 func (m *Engine) lineLatencies(op string, b json.RawMessage) (any, error) {
 	var input struct {
-		Version string `json:"version"`
-		Run     int    `json:"run"`
-		Force   bool   `json:"force"`
+		Targets []string `json:"targets"`
+		Version string   `json:"version"`
+		Run     int      `json:"run"`
+		Force   bool     `json:"force"`
 	}
 	if json.Unmarshal(b, &input) != nil {
 		return nil, invalid
@@ -67,8 +69,11 @@ func (m *Engine) lineLatencies(op string, b json.RawMessage) (any, error) {
 		}
 		return m.readLatency(r)
 	}
+	if input.Targets != nil && len(input.Targets) == 0 {
+		return nil, invalid
+	}
 	m.latencyID++
-	if r != nil && !input.Force {
+	if r != nil && !input.Force && input.Targets == nil && r.targets == nil {
 		r.mu.Lock()
 		reuse := r.version == input.Version && r.err == nil &&
 			(r.snapshot.Running || time.Since(r.finished) < networkInterval)
@@ -82,10 +87,10 @@ func (m *Engine) lineLatencies(op string, b json.RawMessage) (any, error) {
 			return m.readLatency(r)
 		}
 	}
-	return m.startLatency(input.Version)
+	return m.startLatency(input.Version, input.Targets)
 }
 
-func (m *Engine) startLatency(version string) (latencySnapshot, error) {
+func (m *Engine) startLatency(version string, targets []string) (latencySnapshot, error) {
 	m.cancelLatency()
 	roots, err := m.roots(api.Network{})
 	if err != nil {
@@ -96,7 +101,7 @@ func (m *Engine) startLatency(version string) (latencySnapshot, error) {
 		until = time.Unix(m.feed.Last.Expires, 0)
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), until)
-	r := &latencyRun{
+	r := &latencyRun{targets: targets,
 		started: time.Now(), requested: version, version: version, cancel: cancel, done: make(chan struct{}),
 		snapshot: latencySnapshot{Run: m.latencyID, Running: true, Lines: make(map[string]client.Latency)},
 	}
@@ -116,7 +121,7 @@ func (m *Engine) readLatency(r *latencyRun) (latencySnapshot, error) {
 		// The newer cache has names but no endpoints. Fetch a fresh list
 		// under the same run ID instead of pushing a duplicate view to the UI.
 		r.mu.Unlock()
-		return m.startLatency(r.requested)
+		return m.startLatency(r.requested, r.targets)
 	}
 	defer r.mu.Unlock()
 	out := r.snapshot
@@ -163,7 +168,24 @@ func (r *latencyRun) measure(ctx context.Context, c client.Client, roots *x509.C
 		r.version = n.Version
 	}
 	r.mu.Unlock()
-	client.MeasureLatencies(ctx, n.Lines, roots, func(id string, result client.Latency) {
+	// Only probe endpoints in the freshly authorized directory.
+	lines := n.Lines
+	if r.targets != nil {
+		ids := make(map[string]bool, len(r.targets))
+		for _, id := range r.targets {
+			ids[id] = true
+		}
+		lines = nil
+		for _, line := range n.Lines {
+			if ids[line.ID] {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) == 0 {
+			return
+		}
+	}
+	client.MeasureLatencies(ctx, lines, roots, func(id string, result client.Latency) {
 		r.mu.Lock()
 		r.snapshot.Lines[id] = result
 		r.published = nil

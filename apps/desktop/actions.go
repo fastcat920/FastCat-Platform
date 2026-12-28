@@ -14,9 +14,6 @@ import (
 
 func (a *app) statusOnly() error { return a.call("status", nil, &a.status) }
 func (a *app) open(name string) (page, error) {
-	if name != "claimCoupon" || a.page != name {
-		a.couponClaim = api.CouponClaim{}
-	}
 	if name == "recover" && !a.status.Logged {
 		return a.identityForm(name), nil
 	}
@@ -98,7 +95,7 @@ func (a *app) open(name string) (page, error) {
 		return a.giftHistory()
 	case "rewards":
 		return a.rewardList()
-	case "password", "deposit", "withdraw", "transfer", "redeem", "claimCoupon":
+	case "password", "deposit", "withdraw", "transfer", "redeem":
 		return a.form(name), nil
 	case "support":
 		return a.chat(0)
@@ -186,6 +183,11 @@ func (a *app) start() (page, error) {
 			return a.updatePage(), nil
 		}
 	}
+	if a.status.Logged && !a.lab && a.restoreAt.IsZero() && !a.status.Connected && a.receipt == nil {
+		if e := a.call("tools", nil, &a.tools); e == nil && a.tools.Auto {
+			return a.handle(event{action: "connect"})
+		}
+	}
 	return a.open(a.page)
 }
 func (a *app) tick() (page, error) {
@@ -266,10 +268,12 @@ func (a *app) tick() (page, error) {
 		} else {
 			a.unread = thread.Unread
 			if a.page == "support" && chatChanged(a.chatSnapshot, thread) {
-				if a.before == 0 {
+				if a.before == 0 && !a.viewingHistory {
 					return a.chat(0)
 				}
-				unchanged.notice = tr("有新消息，点击刷新消息查看。")
+				if thread.Unread > 0 {
+					unchanged.notice = strings.Replace(tr("{0} 条新消息"), "{0}", strconv.FormatInt(thread.Unread, 10), 1) + " · " + tr("刷新消息")
+				}
 			}
 			if a.page != "support" && a.unread > 0 {
 				unchanged.notice = fmt.Sprintf(tr("有 %d 条未读客服消息。"), a.unread)
@@ -277,7 +281,7 @@ func (a *app) tick() (page, error) {
 		}
 	}
 	// A recovered group can switch lines without changing the network version.
-	routeChanged := previous.Line != a.status.Line || previous.Name != a.status.Name || previous.Connected != a.status.Connected || previous.Recovering != a.status.Recovering
+	routeChanged := previous.RouteMode != a.status.RouteMode || previous.Line != a.status.Line || previous.Name != a.status.Name || previous.Connected != a.status.Connected || previous.Recovering != a.status.Recovering
 	if a.page == "lines" && routeChanged {
 		return a.lines(), nil
 	}
@@ -306,7 +310,7 @@ func (a *app) handle(ev event) (page, error) {
 	op, arg, _ := strings.Cut(ev.action, ":")
 	if !a.restoreAt.IsZero() {
 		switch op {
-		case "cancel-restore", "connect", "disconnect", "adapter", "system", "choose", "group", "global", "logout", "install-file":
+		case "cancel-restore", "connect", "disconnect", "routing-mode", "full-tunnel", "adapter", "system", "choose", "group", "global", "logout", "install-file":
 			a.restoreAt = time.Time{}
 			if e := a.call("updateDiscard", nil, nil); e != nil {
 				return page{}, e
@@ -348,14 +352,19 @@ func (a *app) handle(ev event) (page, error) {
 		return a.noticeAction(op, arg, f)
 	}
 	switch op {
+	case "tool":
+		return a.toolAction(arg, f)
 	case "tools":
-		if !a.status.Logged || a.page != "profile" {
+		if !a.status.Logged {
 			return hold, bad
 		}
-		a.toolsOpen = !a.toolsOpen
-		return a.profile(), nil
+		if e := a.call("tools", nil, &a.tools); e != nil {
+			return hold, e
+		}
+		a.page = "tools"
+		return a.toolMenu(), nil
 	case "language":
-		if a.page != "login" && a.page != "profile" {
+		if a.page != "login" && a.page != "profile" && a.page != "tools" {
 			return hold, bad
 		}
 		p := a.frame(tr("语言"))
@@ -365,7 +374,7 @@ func (a *app) handle(ev event) (page, error) {
 		p.button(tr("返回"), a.page)
 		return p, nil
 	case "set-language":
-		if a.page != "login" && a.page != "profile" {
+		if a.page != "login" && a.page != "profile" && a.page != "tools" {
 			return hold, bad
 		}
 		if err := a.language(arg); err != nil {
@@ -376,14 +385,19 @@ func (a *app) handle(ev event) (page, error) {
 			p.relabel = true
 			return p, nil
 		}
+		if a.page == "tools" {
+			return a.toolMenu(), nil
+		}
 		return a.profile(), nil
 	case "@restore":
 		return a.resumeConnection()
 	case "@start":
 		return a.start()
 	case "@tick":
+		a.viewingHistory = f["history"] == "true"
 		a.idle = f["idle"] == "true"
 		p, err := a.tick()
+		a.viewingHistory = false
 		a.idle = false
 		if p.installing {
 			return p, err
@@ -398,6 +412,17 @@ func (a *app) handle(ev event) (page, error) {
 		p, err = a.noticeTick(p)
 		if err == nil {
 			p = a.showAnnouncement(p, f["banner"])
+			if p.keep && p.notice == "" && a.page == "tools" && (f["logMode"] == "toolLog" || f["logMode"] == "errors") {
+				refreshed, e := a.toolAction(f["logMode"], f)
+				if e == nil {
+					for _, row := range refreshed.rows {
+						if row.id == "copy:report" && row.detail != f["logSnapshot"] {
+							refreshed.relabel = true
+							return refreshed, nil
+						}
+					}
+				}
+			}
 		}
 		return p, err
 	case "@latency", "latency":
@@ -585,25 +610,43 @@ func (a *app) handle(ev event) (page, error) {
 		p := a.frame(tr("扫码登录"))
 		p.qr("fastcat://login/" + q.ID)
 		p.heading(tr("核对码   ") + q.Check)
-		p.label(tr("用已登录 FastCat 的手机扫描并确认。"))
+		p.label(tr("在已登录的手机上打开「我的」→「设备管理」→「扫码登录」，核对码一致后确认。"))
 		p.button(tr("重新生成"), "qr")
 		p.button(tr("密码登录"), "login")
 		return p, nil
 	case "connect":
-		e := a.call("connect", map[string]any{"line": a.selected, "group": a.group, "mode": yn(a.adapter && !a.lab, "adapter", "proxy"), "system": a.system && !a.lab && !a.adapter}, &a.status)
+		e := a.call("connect", map[string]any{"line": a.selected, "group": a.group, "mode": a.transportMode(), "system": a.system && !a.lab && !a.adapter}, &a.status)
 		if e != nil {
 			return a.connectionFailure(e)
 		}
 		a.page = "home"
 		return a.home()
-	case "adapter":
+	case "routing-mode":
+		mode := arg
+		if mode != "rule" && mode != "global" {
+			return page{}, errors.New("invalid_mode")
+		}
+		if mode == a.status.RouteMode {
+			return a.home()
+		}
+		if e := a.call("toolChange", map[string]string{"action": "mode", "mode": mode}, nil); e != nil {
+			return page{}, e
+		}
+		a.status.RouteMode = mode
+		return a.home()
+	case "full-tunnel":
 		if !a.lab && !a.status.Connected {
-			a.adapter = !a.adapter
+			return a.saveTransport(yn(a.fullTunnel, "proxy", "tun"))
+		}
+		return a.home()
+	case "adapter":
+		if !a.lab && !a.status.Connected && !a.fullTunnel {
+			return a.saveTransport(yn(a.adapter, "proxy", "adapter"))
 		}
 		return a.home()
 	case "system":
 		if !a.lab && !a.adapter && !a.status.Connected {
-			a.system = !a.system
+			return a.saveTransport(yn(a.system, "proxy", "system"))
 		}
 		return a.home()
 	case "fold":
@@ -622,7 +665,18 @@ func (a *app) handle(ev event) (page, error) {
 	case "advance":
 		return a.confirmAction(tr("提前开启新周期？"), tr("本周期会立即结束，剩余流量不结转。"), "home", "advance", api.PeriodChange{Period: a.overview.Account.Period, Key: nonce()}), nil
 	case "remove":
-		return a.confirmAction(tr("移除设备？"), tr("该设备将失去连接权限。"), "devices", "revoke", map[string]string{"id": arg}), nil
+		for _, d := range a.overview.Devices {
+			if d.ID != arg || arg == "" {
+				continue
+			}
+			title := tr("移除设备？")
+			body := fmt.Sprintf(tr("移除 %s 后，该设备将退出登录并失去连接权限。"), deviceName(d)+" · "+deviceRef(d.ID))
+			if d.Current {
+				title, body = tr("移除本机？"), tr("移除本机后，将退出登录并断开连接。")
+			}
+			return a.confirmAction(title, body, "devices", "revoke", map[string]string{"id": arg}), nil
+		}
+		return hold, bad
 	case "cancel":
 		return a.confirmAction(tr("取消订单？"), tr("此订单将无法继续支付。"), "orders", "cancel", map[string]string{"id": arg}), nil
 	case "submit":
@@ -642,11 +696,11 @@ func (a *app) handle(ev event) (page, error) {
 		coupon, rest, _ := strings.Cut(arg, ":")
 		term, plan, _ := strings.Cut(rest, ":")
 		months, e := strconv.Atoi(term)
-		if e != nil || months < 0 {
+		if e != nil || months < 1 {
 			return hold, bad
 		}
-		return a.estimate(api.Cart{Action: yn(months == 0, "reset", "purchase"), Months: months, Coupon: coupon, Plan: plan})
-	case "purchase", "reset":
+		return a.estimate(api.Cart{Action: "purchase", Months: months, Coupon: coupon, Plan: plan})
+	case "purchase":
 		return a.estimate(api.Cart{Action: op, Plan: arg})
 	case "use":
 		coupon, plan, _ := strings.Cut(arg, ":")

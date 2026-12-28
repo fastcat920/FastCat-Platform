@@ -29,7 +29,11 @@
     @State private var query = ""
     @State private var filter = ""
     @State private var choices = [Value]()
-    @State private var categories = [String]()
+    @EnvironmentObject private var model: DeskModel
+    private var categories: [String] { model.library.names }
+    private var visibleResults: [Value] {
+      tool == .replies ? model.library.matches(term, category: filter) : results
+    }
     @State private var results = [Value]()
     @State private var suggested = [Value]()
     @State private var answer = Value.none
@@ -81,9 +85,9 @@
               }.disabled(partial.isEmpty || busy)
             }
           }
-          if !results.isEmpty {
+          if !visibleResults.isEmpty {
             Section(tool == .assistant ? tr("参考资料") : tr("可用内容")) {
-              ForEach(results, id: \.referenceKey) { row($0) }
+              ForEach(visibleResults, id: \.referenceKey) { row($0) }
               if more { Button(tr("加载更多")) { Task { await search(append: true) } }.disabled(busy) }
             }
           } else if !busy && searched && warning.isEmpty && tool != .assistant {
@@ -102,7 +106,7 @@
         reset()
         if tool == .replies { Task { await search() } }
       }
-      .onValueChange(query) { _, _ in reset() }
+      .onValueChange(query) { _, _ in reset(); searched = tool == .replies }
       .alert(tr("草稿过长，请先精简内容"), isPresented: $tooLong) { Button(tr("确定")) {} }
     }
 
@@ -197,12 +201,10 @@
           }
         } catch { warning = error.localizedDescription }
       case .replies:
-        await search()
+        searched = true
+        await model.syncLibrary(force: revision > 0)
         guard !Task.isCancelled else { return }
-        if let names = try? await api.call("replyCategories") {
-          categories = names.items.map(\.string).filter { !$0.isEmpty }
-          if !categories.contains("未分类") { categories.append("未分类") }
-        }
+        if model.libraryFailed { warning = tr("同步失败，点此重试") }
         if let picks = try? await api.call("suggest", ["thread": thread["id"]]) {
           suggested = picks.items
         }
@@ -219,20 +221,7 @@
       do {
         switch tool {
         case .replies:
-          var conditions: [Value] = [.object(["field": "kind", "op": "=", "value": "reply"])]
-          if !term.isEmpty {
-            conditions.append(
-              .object(["field": "query", "op": "contains", "value": .string(term)]))
-          }
-          if !filter.isEmpty {
-            conditions.append(.object(["field": "category", "op": "=", "value": .string(filter)]))
-          }
-          let page = try await api.call(
-            "snippets", ["conditions": .array(conditions), "offset": .number(results.count)])
-          let existing = Set(results.map(\.id))
-          let rows = page["items"].items.filter { !existing.contains($0.id) }
-          results += rows
-          more = !rows.isEmpty && results.count < page["total"].int
+          await model.syncLibrary()
         case .knowledge:
           // Use a local text search, never disclose the search terms to an embedding provider.
           results = try await api.call(
@@ -288,6 +277,7 @@ struct DeskCaseEditor: View {
   let initial: Value
   @Environment(\.dismiss) private var dismiss
   @State private var subject = ""
+  @State private var note = ""
   @State private var progress = "active"
   @State private var priority = 1
   @State private var due = Date().addingTimeInterval(3600)
@@ -298,6 +288,7 @@ struct DeskCaseEditor: View {
     NavigationContainer {
       Form {
         TextField(tr("会话主题"), text: $subject)
+        TextField(tr("内部备注（仅客服可见）"),text:$note)
         Picker(tr("优先级"), selection: $priority) {
           Text(tr("低优先级")).tag(0)
           Text(tr("普通")).tag(1)
@@ -317,19 +308,20 @@ struct DeskCaseEditor: View {
           Task {
             defer { busy = false }
             do {
-              _ = try await api.call("deskCase", ["id":initial["id"],"round":initial["round"],"revision":.number(revision),"subject":.string(subject),"progress":.string(progress),"priority":.number(priority),"due":.number(Int(due.timeIntervalSince1970))])
+              _ = try await api.call("deskCase", ["id":initial["id"],"round":initial["round"],"revision":.number(revision),"subject":.string(subject),"note":.string(note),"progress":.string(progress),"priority":.number(priority),"due":.number(Int(due.timeIntervalSince1970))])
               dismiss()
             } catch {
               issue = (error as? Failure)?.code == "conflict" ? tr("会话已更新，请关闭后重新打开。") : error.localizedDescription
             }
           }
-        }.disabled(busy || revision == 0 || subject.count > 80 || (progress == "follow" && due <= Date()))
+        }.disabled(busy || revision == 0 || subject.count > 80 || note.unicodeScalars.count > 500 || (progress == "follow" && due <= Date()))
       }.navigationTitle(tr("会话设置"))
       .toolbar { ToolbarItem(placement:.cancellationAction){ Button(tr("取消")){dismiss()} } }
       .onAppear {
         guard revision == 0 else { return }
         revision = initial["desk_revision"].int
         subject = initial["subject"].string
+        note=initial["note"].string
         progress = initial["progress"].string
         priority = initial["priority"].int
         if initial["due"].int > 0 { due = Date(timeIntervalSince1970:Double(initial["due"].int)) }

@@ -1,4 +1,5 @@
 import SwiftUI
+
 #if os(macOS)
   import AppKit
 #elseif os(iOS)
@@ -11,7 +12,8 @@ struct Referral: View {
 
   private var link: URL? {
     guard let url = URL(string: model.snapshot["invite_url"].string),
-      url.scheme == "https", url.host != nil else { return nil }
+      url.scheme == "https", url.host != nil
+    else { return nil }
     return url
   }
 
@@ -19,7 +21,8 @@ struct Referral: View {
     private func copy(_ value: String) {
       #if os(macOS)
         NSPasteboard.general.clearContents()
-        model.message = NSPasteboard.general.setString(value, forType: .string)
+        model.message =
+          NSPasteboard.general.setString(value, forType: .string)
           ? tr("已复制") : tr("复制失败")
       #else
         UIPasteboard.general.string = value
@@ -27,6 +30,16 @@ struct Referral: View {
       #endif
     }
   #endif
+
+  @ViewBuilder private func sharingButtons<Content: View>(@ViewBuilder _ content: () -> Content)
+    -> some View
+  {
+    #if os(iOS)
+      content()
+    #else
+      HStack(spacing: 12, content: content).buttonStyle(.bordered)
+    #endif
+  }
 
   @ViewBuilder private func sharing(_ code: String) -> some View {
     #if os(tvOS)
@@ -36,9 +49,13 @@ struct Referral: View {
         Text(tr("扫码分享邀请链接")).font(.footnote).foregroundStyle(.secondary)
       }
     #else
-      HStack(spacing: 12) {
-        Button { copy(code) } label: { Label(tr("复制邀请码"), systemImage: "doc.on.doc") }
-          .disabled(code.isEmpty)
+      sharingButtons {
+        Button {
+          copy(code)
+        } label: {
+          Label(tr("复制邀请码"), systemImage: "doc.on.doc")
+        }
+        .disabled(code.isEmpty)
         if let link {
           if #available(iOS 16, macOS 13, *) {
             ShareLink(item: link) { Label(tr("分享邀请链接"), systemImage: "square.and.arrow.up") }
@@ -46,7 +63,7 @@ struct Referral: View {
             Button(tr("复制邀请链接")) { copy(link.absoluteString) }
           }
         }
-      }.buttonStyle(.bordered)
+      }
     #endif
   }
 
@@ -56,13 +73,17 @@ struct Referral: View {
       if w["invite_disabled"].flag || w["invite_code"].string.isEmpty {
         Text(tr("邀请已暂停")).foregroundStyle(.secondary)
       } else {
-        Text(tr("我的邀请码")).foregroundStyle(.secondary)
-        Text(w["invite_code"].string).font(.title.bold())
+        VStack(alignment: .leading, spacing: 4) {
+          Text(tr("我的邀请码")).foregroundStyle(.secondary)
+          Text(w["invite_code"].string).font(.title.bold())
+        }
         sharing(w["invite_code"].string)
       }
       DetailRow(tr("已邀请"), value: tr("{0} 人", w["invited"].int))
       HStack {
-        Button { explanation = true } label: {
+        Button {
+          explanation = true
+        } label: {
           HStack {
             Text(tr("有效邀请"))
             Image(systemName: "questionmark.circle").foregroundStyle(Color.fast)
@@ -81,12 +102,14 @@ struct Referral: View {
       DetailRow(tr("返佣比例"), value: "\(Double(w["referral_bp"].int)/100)%")
     }
     Block {
-      Text(tr("可用佣金")).foregroundStyle(.secondary)
-      Text(w["commission"].price).font(.title2.bold())
+      VStack(alignment: .leading, spacing: 4) {
+        Text(tr("可用佣金")).foregroundStyle(.secondary)
+        Text(w["commission"].price).font(.title2.bold())
+      }
       ReferralTerms(wallet: w)
       HStack {
         if !w["invitation"]["no_transfer"].flag {
-          Button(tr("划转到钱包")) { model.sheet = .transfer }.buttonStyle(.borderedProminent)
+          Button(tr("划转到钱包")) { model.sheet = .transfer }.clientPrimaryAction()
         }
         if !w["invitation"]["no_withdrawal"].flag {
           Button(tr("申请提现")) { model.sheet = .withdraw }.buttonStyle(.bordered)
@@ -128,7 +151,7 @@ struct InviteHistory: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
+    ToolForm {
       if loading {
         ProgressView().frame(maxWidth: .infinity)
       } else if failed {
@@ -136,7 +159,9 @@ struct InviteHistory: View {
       } else {
         if rows.isEmpty { Text(tr("暂无记录")).foregroundStyle(.secondary) }
         ForEach(Array(rows.enumerated()), id: \.offset) { offset, item in
-          if offset > 0 { Divider() }
+          #if !os(iOS)
+            if offset > 0 { Divider() }
+          #endif
           HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 5) {
               Text(item["closed"].flag ? tr("已注销用户") : item["email"].string)
@@ -154,10 +179,15 @@ struct InviteHistory: View {
             .focusable()
           #endif
         }
-        HStack {
-          if index > 1 { Button(tr("上一页")) { index -= 1 } }
-          Spacer()
-          if more { Button(tr("下一页")) { index += 1 } }
+        if index > 1 || more {
+          HStack {
+            if index > 1 { Button(tr("上一页")) { index -= 1 } }
+            Spacer()
+            if more { Button(tr("下一页")) { index += 1 } }
+          }
+          #if os(iOS)
+            .buttonStyle(.borderless)
+          #endif
         }
       }
     }.task(id: index) { await load() }

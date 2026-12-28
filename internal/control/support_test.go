@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -156,4 +158,83 @@ func TestChatDesk(t *testing.T) {
 	var notices int
 	must(t, f.db.QueryRow(ctx, "SELECT count(*) FROM notices WHERE topic='message'").Scan(&notices))
 	expect(t, notices == 3, "duplicate outbox")
+}
+
+func TestChatDeskAssistance(t *testing.T) {
+	ctx := t.Context()
+	f := newFixture(t, time.Minute)
+	f.publish(t, "127.0.0.1:5532")
+	seat, agent := f.staffAccount(t, "helper", "support")
+	member := f.device(t)
+	_, err := member.Login(ctx, mail, pass, "Mobile")
+	must(t, err)
+	var th api.Thread
+	must(t, member.Do(ctx, "POST", "/v1/support/open", nil, &th))
+	input := map[string]any{"thread": th.ID, "round": th.Round}
+	var result map[string]string
+	must(t, member.Do(ctx, "POST", "/v1/support/self-check", input, &result))
+	expect(t, len(result) == 2 && result["finding"] != "" && result["reply"] != "", "bad summary")
+	msg := api.ChatPost{Thread: th.ID, Key: "needhelp", Text: "转人工"}
+	must(t, member.Do(ctx, "POST", "/v1/support/send", msg, nil))
+	path := "/v1/admin/support/" + th.ID + "/"
+	must(t, seat.Do(ctx, "POST", path+"claim", nil, nil))
+	expect(t, member.Do(ctx, "POST", "/v1/support/self-check", input, nil) != nil, "stale self-check")
+	msg.Text = "为排查问题，请在会话中授权客服刷新线路。授权 5 分钟，可随时撤销。"
+	must(t, seat.Do(ctx, "POST", "/v1/admin/support/send", msg, nil))
+	var page api.ChatPage
+	must(t, member.Do(ctx, "POST", "/v1/support/messages", api.ChatCursor{Thread: th.ID}, &page))
+	expect(t, page.Assistance == "refresh" && page.AssistanceSeq > 0, "missing request")
+	expect(t, seat.Do(ctx, "POST", path+"refresh", nil, nil) != nil, "auto-granted")
+	expect(t, member.Do(ctx, "POST", "/v1/support/consent", api.Consent{Thread: th.ID, Owner: agent.ID, Scope: "diagnose", Seconds: 300, Round: page.Thread.Round + 1}, nil) != nil, "stale round")
+	must(t, member.Do(ctx, "POST", "/v1/support/read", api.ChatRead{Thread: th.ID, Seq: page.AssistanceSeq}, nil))
+	page = api.ChatPage{}
+	must(t, member.Do(ctx, "POST", "/v1/support/messages", api.ChatCursor{Thread: th.ID}, &page))
+	expect(t, page.Assistance == "", "repeated prompt")
+}
+
+func TestChatDeskQuotes(t *testing.T) {
+	ctx := t.Context()
+	f := newFixture(t, time.Minute)
+	seat, agent := f.staffAccount(t, "quoteseat", "support")
+	noticeExec(t, f, "UPDATE accounts SET avatar=decode('abcd','hex') WHERE id=(SELECT account_id FROM staff WHERE id=$1)", agent.ID)
+	member := f.device(t)
+	_, err := member.Login(ctx, mail, pass, "Mobile")
+	must(t, err)
+	var th api.Thread
+	must(t, member.Do(ctx, "POST", "/v1/support/open", nil, &th))
+	var original, reply api.ChatMessage
+	must(t, member.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: th.ID, Key: "original", Text: "转人工"}, &original))
+	path := "/v1/admin/support/" + th.ID + "/"
+	must(t, seat.Do(ctx, "POST", path+"claim", nil, nil))
+	var claimed api.ChatPage
+	must(t, member.Do(ctx, "POST", "/v1/support/messages", api.ChatCursor{Thread: th.ID, After: original.Seq}, &claimed))
+	expect(t, bytes.Equal(claimed.Thread.OwnerAvatar, []byte{0xab, 0xcd}) && len(claimed.Thread.Avatar) == 0, "missing assigned portrait before first reply")
+	post := api.ChatPost{Thread: th.ID, Round: original.Round, ReplyTo: original.Seq, Key: "answer", Text: "好的"}
+	must(t, seat.Do(ctx, "POST", "/v1/admin/support/send", post, &reply))
+	must(t, seat.Do(ctx, "POST", "/v1/admin/support/send", post, nil))
+	post.ReplyTo = 0
+	expect(t, seat.Do(ctx, "POST", "/v1/admin/support/send", post, nil) != nil, "retry changed reference")
+	var page api.ChatPage
+	must(t, member.Do(ctx, "POST", "/v1/support/messages", api.ChatCursor{Thread: th.ID, After: original.Seq}, &page))
+	quote := page.Quotes[fmt.Sprint(reply.Seq)]
+	display, _, _ := strings.Cut(mail, "@")
+	expect(t, quote.Name == display && page.Messages[len(page.Messages)-1].Name == "quoteseat", "incorrect member or agent name")
+	expect(t, quote.Seq == original.Seq && quote.Text == "转人工" && quote.Actor == "" && reply.Text == "好的", "wrong quote %+v", quote)
+	post.Key = "member-reply"
+	post.ReplyTo = reply.Seq
+	var follow api.ChatMessage
+	must(t, member.Do(ctx, "POST", "/v1/support/send", post, &follow))
+	var deskPage api.ChatPage
+	must(t, seat.Do(ctx, "POST", "/v1/admin/support/messages", api.ChatCursor{Thread: th.ID}, &deskPage))
+	expect(t, deskPage.Quotes[fmt.Sprint(follow.Seq)].Name == "quoteseat", "agent quote name")
+	expect(t, deskPage.Messages[len(deskPage.Messages)-1].Name == display && deskPage.Quotes[fmt.Sprint(reply.Seq)].Name == display, "member quote name")
+	guest := f.guestClient(t)
+	var another api.Thread
+	must(t, guest.Do(ctx, "POST", "/v1/support/open", nil, &another))
+	post.Thread = another.ID
+	expect(t, guest.Do(ctx, "POST", "/v1/support/send", post, nil) != nil, "cross-thread quote")
+	must(t, seat.Do(ctx, "POST", path+"close", nil, nil))
+	post.Thread = th.ID
+	post.Key = "newround"
+	expect(t, member.Do(ctx, "POST", "/v1/support/send", post, nil) != nil, "cross-round quote")
 }

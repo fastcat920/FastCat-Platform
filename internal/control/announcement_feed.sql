@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS announcement_receipts (
  article text NOT NULL REFERENCES articles, round bigint NOT NULL, account_id text NOT NULL,
  received bigint NOT NULL DEFAULT 0, read_at bigint NOT NULL DEFAULT 0,
  PRIMARY KEY(article,round,account_id));
+ALTER TABLE announcement_receipts ADD COLUMN IF NOT EXISTS dismissed boolean NOT NULL DEFAULT false;
 ALTER TABLE announcement_receipts ADD COLUMN IF NOT EXISTS opened bigint NOT NULL DEFAULT 0;
 ALTER TABLE announcement_receipts ADD COLUMN IF NOT EXISTS first_surface text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS announcement_page_views(
@@ -57,10 +58,15 @@ $$;
 CREATE OR REPLACE FUNCTION ann_can_read(p jsonb, uid text, dev text, ts bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT ann_account(p,uid,ts) AND CASE WHEN dev='' THEN (p->>'member')::boolean ELSE ann_device(p,uid,dev,ts) END
 $$;
-CREATE OR REPLACE FUNCTION ann_inbox(uid text, dev text, item text, generation bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
+-- Use the application clock that determines publication and receipt times.
+CREATE OR REPLACE FUNCTION ann_inbox(uid text, dev text, item text, generation bigint, ts bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT generation IS NULL OR EXISTS(SELECT FROM announcement_list a WHERE a.id=item AND a.round=generation AND a.published
- AND a.starts<=extract(epoch FROM now()) AND (a.ends=0 OR a.ends>extract(epoch FROM now()))
- AND ann_can_read(a.policy,uid,dev,extract(epoch FROM now())::bigint))
+ AND a.starts<=ts AND (a.ends=0 OR a.ends>ts)
+ AND ann_can_read(a.policy,uid,dev,ts))
+$$;
+-- Compatibility for older workers during rolling updates.
+CREATE OR REPLACE FUNCTION ann_inbox(uid text, dev text, item text, generation bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT ann_inbox(uid,dev,item,generation,floor(extract(epoch FROM now()))::bigint)
 $$;
 -- Every client can read a message directly or open the article before the
 -- queue catches up. Serialize first view and message creation for one account.

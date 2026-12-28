@@ -16,3 +16,13 @@ internal fun connectionDisplay(connected: Boolean, switching: Boolean, recoverin
     connected -> ConnectionDisplay.Connected
     else -> ConnectionDisplay.Offline
 }
+
+internal data class TabCounts(val store: Int = 0, val invite: Int = 0, val profile: Int = 0) {
+    fun forTab(index: Int, inbox: Int, chat: Int) = when (index) {
+        0 -> (inbox - store - invite - profile).coerceAtLeast(0)
+        1 -> store
+        2 -> invite
+        3 -> profile + chat
+        else -> 0
+    }
+}

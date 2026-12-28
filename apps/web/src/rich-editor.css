@@ -33,6 +33,7 @@
   display: grid;
   place-items: center;
 }
+.adminShell .richTools > button[aria-pressed='true'],
 .adminShell .richTools button:hover {
   background: var(--bg2);
   color: var(--primary);

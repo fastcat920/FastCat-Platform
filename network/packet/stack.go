@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"fastcat.local/platform/network/protocol"
+	"fastcat.local/platform/network/transit"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -54,7 +55,8 @@ type Stack struct {
 	wg     sync.WaitGroup
 }
 
-func New(d Dial) (*Stack, error) {
+func New(d Dial) (*Stack, error) { return NewWithDNS(d, false) }
+func NewWithDNS(d Dial, noAAAA bool) (*Stack, error) {
 	if d == nil {
 		return nil, errors.New("missing packet transport")
 	}
@@ -94,9 +96,10 @@ func New(d Dial) (*Stack, error) {
 			p.release()
 			return false
 		}
-		go func() { defer p.release(); p.bridge("udp", id, gonet.NewUDPConn(&w, ep)) }()
+		go func() { defer p.release(); p.bridge("udp", id, localDatagram{gonet.NewUDPConn(&w, ep), ep, &w}) }()
 		return true
 	})
+	p.dns.noAAAA = noAAAA
 	return p, nil
 }
 
@@ -150,7 +153,7 @@ func (p *Stack) Write(b []byte) bool {
 
 // Read blocks until a response is ready or the session is closed.
 func (p *Stack) Read() []byte {
-	pkt := p.nic.ReadContext(p.ctx)
+	pkt := p.nextPacket(true)
 	if pkt == nil {
 		return nil
 	}
@@ -160,14 +163,21 @@ func (p *Stack) Read() []byte {
 	return dst
 }
 
+// Drain already queued bursts without registering a blocking select for
+// each packet. Check cancellation before taking the fast path.
+func (p *Stack) nextPacket(wait bool) *stack.PacketBuffer {
+	if p.ctx.Err() != nil {
+		return nil
+	}
+	if pkt := p.nic.Read(); pkt != nil || !wait {
+		return pkt
+	}
+	return p.nic.ReadContext(p.ctx)
+}
+
 // ReadInto copies directly from the packet views into caller-owned storage.
 func (p *Stack) ReadInto(dst []byte, wait bool) int {
-	var pkt *stack.PacketBuffer
-	if wait {
-		pkt = p.nic.ReadContext(p.ctx)
-	} else {
-		pkt = p.nic.Read()
-	}
+	pkt := p.nextPacket(wait)
 	if pkt == nil {
 		return 0
 	}
@@ -228,13 +238,13 @@ func (p *Stack) bridge(network string, id stack.TransportEndpointID, conn net.Co
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if _, e := io.Copy(remote, conn); e != nil {
+		if _, e := copyStream(remote, conn); e != nil {
 			remote.Close()
 		} else {
 			remote.CloseWrite()
 		}
 	}()
-	_, _ = io.Copy(conn, remote)
+	_, _ = copyStream(conn, remote)
 	if c, ok := conn.(interface{ CloseWrite() error }); ok {
 		c.CloseWrite()
 	}
@@ -270,7 +280,15 @@ func (p *Stack) resolve(c net.Conn, network string) {
 		}
 	}
 }
+
+// DirectUDP is a connected datagram socket, not a framed tunnel stream.
+type DirectUDP struct{ *net.UDPConn }
+
+func (d DirectUDP) DatagramSocket() *net.UDPConn { return d.UDPConn }
+func (DirectUDP) DirectDatagram()                {}
+func (d DirectUDP) CloseWrite() error            { return d.Close() }
 func datagrams(c net.Conn, r Pipe) {
+	_, direct := r.(interface{ DirectDatagram() })
 	// One idle clock per bidirectional flow. Only touch transport deadlines
 	// on expiry, so both blocked reads and blocked writes still unblock.
 	idle := newFlowIdle(60*time.Second, func() {
@@ -280,29 +298,58 @@ func datagrams(c net.Conn, r Pipe) {
 	})
 	defer idle.stop()
 	done := make(chan struct{})
+	stop := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer r.Close()
+		send := func(b []byte) bool {
+			if !idle.touch() {
+				return false
+			}
+			if direct {
+				_, err := r.Write(b)
+				return err == nil
+			}
+			return protocol.WritePacket(r, b) == nil
+		}
+		if local, ok := c.(localDatagram); ok {
+			local.pump(stop, send)
+			return
+		}
 		b := make([]byte, 65535)
 		for {
 			n, e := c.Read(b)
-			if e != nil {
-				return
-			}
-			if n == 0 {
-				continue
-			}
-			if !idle.touch() {
-				return
-			}
-			if protocol.WritePacket(r, b[:n]) != nil {
+			if e != nil || (n > 0 && !send(b[:n])) {
 				return
 			}
 		}
 	}()
-	scratch := make([]byte, 1536)
+	var socket transit.Reader
+	var frames protocol.FrameLease
+	defer frames.Release()
+	var scratch []byte
+	if d, ok := r.(interface{ DatagramSocket() *net.UDPConn }); ok && direct {
+		socket = transit.NewReader(d.DatagramSocket(), true)
+		defer socket.Release()
+	} else if direct {
+		scratch = make([]byte, 65535)
+	} else {
+		scratch = make([]byte, 1536)
+	}
 	for {
-		b, e := protocol.ReadSizedPacket(r, scratch)
+		var b []byte
+		var e error
+		if scratch == nil {
+			b, e = socket.Read()
+		} else if direct {
+			var n int
+			n, e = r.Read(scratch)
+			if e == nil {
+				b = scratch[:n]
+			}
+		} else {
+			b, e = frames.Read(r, scratch)
+		}
 		if e != nil {
 			break
 		}
@@ -313,7 +360,15 @@ func datagrams(c net.Conn, r Pipe) {
 			break
 		}
 	}
+	close(stop)
 	c.Close()
 	r.Close()
 	<-done
+}
+
+// SetNoAAAA affects future DNS answers without invalidating active address maps.
+func (p *Stack) SetNoAAAA(disabled bool) {
+	p.dns.mu.Lock()
+	p.dns.noAAAA = disabled
+	p.dns.mu.Unlock()
 }

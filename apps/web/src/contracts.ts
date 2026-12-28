@@ -786,7 +786,7 @@ export interface CouponTemplate {
   trigger: string
   offset_days: number
   days: number
-  code: string
+  code?: string
   limit: number
   per_user: number
   enabled: boolean
@@ -798,7 +798,7 @@ export interface CouponTemplateRow {
   trigger: string
   offset_days: number
   days: number
-  code: string
+  code?: string
   limit: number
   per_user: number
   enabled: boolean
@@ -806,10 +806,6 @@ export interface CouponTemplateRow {
   used: number
   voided: number
   revocable: number
-}
-export interface CouponClaim {
-  code: string
-  key: string
 }
 export interface TemplateRef {
   id: number
@@ -1130,6 +1126,9 @@ export interface Device {
   current: boolean
   platform?: string
   last_seen?: number
+  session_state?: string
+  version?: string
+  build?: number
 }
 export interface Login {
   email: string
@@ -1461,6 +1460,7 @@ export interface AccountLookup {
   all_orders: boolean
 }
 export interface Staff {
+  avatar?: string
   id: string
   email: string
   name: string
@@ -1497,6 +1497,10 @@ export interface Audit {
   reason?: string
 }
 export interface Thread {
+  note?: string
+  preview?: string
+  awaiting?: boolean
+  overdue?: boolean
   subject?: string
   progress?: string
   priority: number
@@ -1510,7 +1514,9 @@ export interface Thread {
   waiting_since?: number
   id: string
   member: boolean
+  avatar?: string
   label: string
+  owner_avatar?: string
   owner_id?: string
   owner: string
   assigned: boolean
@@ -1525,6 +1531,7 @@ export interface Thread {
   refresh_id?: string
 }
 export interface ChatPost {
+  reply_to?: number
   round?: number
   thread: string
   key: string
@@ -1574,6 +1581,12 @@ export interface ChatCursor {
   after?: number
 }
 export interface ChatPage {
+  quotes?: Record<string, ChatMessage>
+  assistance?: string
+  assistance_seq?: number
+  speakers?: Record<string, string>
+  portraits?: Record<string, string>
+  own_keys?: Record<string, string>
   thread: Thread
   messages: ChatMessage[]
   more: boolean
@@ -1583,6 +1596,7 @@ export interface ChatRead {
   seq: number
 }
 export interface Consent {
+  round?: number
   thread: string
   scope: string
   seconds: number

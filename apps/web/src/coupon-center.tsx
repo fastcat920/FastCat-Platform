@@ -19,7 +19,6 @@ import { Coupons, BatchHistory } from './finance'
 const endpoint = '/v1/admin/coupon-templates'
 export const triggers: Record<string, string> = {
   manual: '手动发放',
-  code: '优惠码领取',
   signup: '注册成功',
   first: '首次付费后',
   before: '套餐到期前',
@@ -27,13 +26,15 @@ export const triggers: Record<string, string> = {
   referral: '邀请奖励',
 }
 const status = (x: Item) =>
-  !x.enabled
-    ? '已暂停'
-    : !x.days && x.offer.until <= now()
-      ? '已过期'
-      : x.limit && x.issued >= x.limit
-        ? '已发完'
-        : '发放中'
+  x.trigger === 'code'
+    ? '已停用'
+    : !x.enabled
+      ? '已暂停'
+      : !x.days && x.offer.until <= now()
+        ? '已过期'
+        : x.limit && x.issued >= x.limit
+          ? '已发完'
+          : '发放中'
 const validity = (x: CouponTemplate) =>
   x.days ? '领取后 ' + x.days + ' 天' : at(x.offer.until) + ' 截止'
 type Panel = { mode: 'new' | 'copy' | 'edit' | 'send' | 'log' | 'receipts' | 'revoke'; item?: Item }
@@ -65,7 +66,6 @@ export function CouponCenter({ email }: { email?: string }) {
         fields={{
           title: ['券名', 'text'],
           id: ['ID', 'number'],
-          code: ['优惠码', 'text'],
           trigger: ['发放方式', triggers],
           plan: ['使用范围', 'text'],
           status: [
@@ -76,7 +76,6 @@ export function CouponCenter({ email }: { email?: string }) {
         values={(x) => ({
           title: x.offer.title,
           id: x.id,
-          code: x.code,
           trigger: x.trigger,
           plan: scopeText(x.offer, plans),
           status: status(x),
@@ -100,7 +99,6 @@ export function CouponCenter({ email }: { email?: string }) {
             (x) => (
               <>
                 <strong>{x.offer.title}</strong>
-                {x.code && <small>{x.code}</small>}
               </>
             ),
           ],
@@ -118,7 +116,7 @@ export function CouponCenter({ email }: { email?: string }) {
             '发放方式',
             (x) => (
               <>
-                {triggers[x.trigger]}
+                {x.trigger === 'code' ? '历史发放' : triggers[x.trigger]}
                 {x.offset_days ? ' ' + x.offset_days + ' 天' : ''}
                 <small>{validity(x)}</small>
               </>
@@ -152,22 +150,9 @@ export function CouponCenter({ email }: { email?: string }) {
                 {x.trigger === 'manual' && status(x) === '发放中' && (
                   <button onClick={() => open({ mode: 'send', item: x })}>发放</button>
                 )}
-                <button onClick={() => edit(x)}>编辑</button>
+                {x.trigger !== 'code' && <button onClick={() => edit(x)}>编辑</button>}
                 <button onClick={() => open({ mode: 'copy', item: x })}>复制模板</button>
-                {x.code && (
-                  <button
-                    onClick={() =>
-                      run(async () => {
-                        await navigator.clipboard.writeText(x.code)
-                        notify('优惠码已复制')
-                      })
-                    }
-                  >
-                    复制优惠码
-                  </button>
-                )}
-
-                {status(x) !== '已过期' && (
+                {x.trigger !== 'code' && status(x) !== '已过期' && (
                   <button disabled={busy} onClick={() => toggle(x)}>
                     {x.enabled ? '暂停发放' : '恢复发放'}
                   </button>
@@ -257,7 +242,7 @@ function RevokeCoupons({ current, close }: { current: Item; close: () => void })
 function CouponEditor({ item: x, copy, close }: { item?: Item; copy: boolean; close: () => void }) {
   const { api, reload, notify } = useApp(),
     { busy, submit } = useTask()
-  const [mode, pick] = useState(x?.trigger || 'manual'),
+  const [mode, pick] = useState(x?.trigger === 'code' ? 'manual' : x?.trigger || 'manual'),
     [fixed, set] = useState(x?.days === 0)
   const editing = x && !copy
   return (
@@ -277,7 +262,6 @@ function CouponEditor({ item: x, copy, close }: { item?: Item; copy: boolean; cl
             enabled: f.has('enabled'),
             per_user: Number(field(f, 'user_limit')),
             limit: Number(field(f, 'stock')),
-            code: field(f, 'code'),
             offset_days: Number(field(f, 'offset')),
             days: Number(field(f, 'days')),
             offer: {
@@ -336,20 +320,6 @@ function CouponEditor({ item: x, copy, close }: { item?: Item; copy: boolean; cl
           {mode === 'manual' && <small>保存后在「操作」中选择发放，可按邮箱或用户条件发放。</small>}
           {mode === 'referral' && (
             <small>在邀请返佣中选择该模板后，符合条件的被邀请人会收到此券。</small>
-          )}
-          {mode === 'code' && (
-            <label>
-              优惠码
-              <input
-                name="code"
-                placeholder="4–64 位字母、数字、横线或下划线"
-                minLength={4}
-                maxLength={64}
-                pattern="[A-Za-z0-9_\-]+"
-                defaultValue={copy ? '' : x?.code}
-                required
-              />
-            </label>
           )}
           {['before', 'after'].includes(mode) && (
             <label>

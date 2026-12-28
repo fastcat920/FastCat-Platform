@@ -7,11 +7,13 @@ import (
 	"time"
 
 	"fastcat.local/platform/api"
+	"fastcat.local/platform/network/protocol"
 	"fastcat.local/platform/sdk/client"
 )
 
 func publicNetwork(n api.Network) map[string]any {
 	view := n.PublicView()
+	view["protocol"] = strings.ToUpper(protocol.ALPN)
 	d := client.RouteDirectory(n)
 	view["sections"] = d.Sections
 	view["manual_only"] = d.ManualOnly
@@ -37,6 +39,8 @@ func (m *Engine) help(ctx context.Context, op string, b json.RawMessage, ident s
 		return m.callJSON(ctx, "GET", "support/status", nil)
 	case "supportRating":
 		return m.callJSON(ctx, "POST", "support/rating", b)
+	case "supportSelfCheck":
+		return m.callJSON(ctx, "POST", "support/self-check", b)
 	case "supportConsent":
 		return m.callJSON(ctx, "POST", "support/consent", b)
 	case "supportAssist":
@@ -109,6 +113,8 @@ var deskRoutes = map[string]string{
 	"aiDocument":        "GET admin/support/ai/documents/{id}",
 	"aiRetrieve":        "POST admin/support/ai/retrieve",
 	"snippets":          "POST admin/support/snippets",
+	"saveDeskReply":     "POST admin/support/replies",
+	"addDeskCategory":   "POST admin/support/reply-categories",
 	"replyCategories":   "GET admin/support/reply-categories",
 	"noticeFeed":        "GET admin/inbox",
 	"noticePage":        "POST admin/inbox/list",

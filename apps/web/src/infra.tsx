@@ -1,3 +1,4 @@
+import { RuleLibrary } from './rule-library'
 import { Discovery } from './discovery'
 import { ClientFeatures } from './client-features'
 import { VersionDesk, platforms as platformNames } from './version-desk'
@@ -151,7 +152,13 @@ function Issue({ registry, close }: { registry: Registry; close: () => void }) {
 export function Releases({ config = false }: { config?: boolean }) {
   const { target, visit } = useSpace()
   const { api } = useApp()
-  const tabs = { basic: '基础设置', api: 'API 地址', targets: 'OSS 发布目标', history: '发布历史' }
+  const tabs = {
+    basic: '基础设置',
+    routing: '分流规则',
+    api: 'API 地址',
+    targets: 'OSS 发布目标',
+    history: '发布历史',
+  }
   const tab = Object.keys(tabs).find((k) => k === target.filter) || 'basic'
   if (config && api.staff?.role !== 'manager') return <p>仅管理员可发布客户端配置。</p>
   return config ? (
@@ -169,7 +176,8 @@ export function Releases({ config = false }: { config?: boolean }) {
           <CloudTargets page="cloudConfig" systemTargets />
         </Suspense>
       )}
-      {tab !== 'basic' && (
+      {tab === 'routing' && <RuleLibrary />}
+      {tab !== 'basic' && tab !== 'routing' && (
         <Discovery
           key={tab}
           section={tab}

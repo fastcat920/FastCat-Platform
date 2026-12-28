@@ -54,9 +54,59 @@ func TestServiceChecks(t *testing.T) {
 		defer engine.Close()
 		credentials, _ := json.Marshal(map[string]string{"email": cfg.Email, "password": cfg.Password})
 		engine.Invoke("login", string(credentials))
+		var health struct {
+			Items  []client.Result
+			Repair bool
+		}
+		if raw := engine.Invoke("toolStatus", "{}"); json.Unmarshal([]byte(raw), &health) != nil || len(health.Items) != 9 || health.Items[1].Status != "ok" || health.Items[2].Status != "ok" || !health.Repair {
+			t.Fatal(raw)
+		}
+		var layers struct{ Items []client.Result }
+		if raw := engine.Invoke("lineCheck", "{\"full\":true,\"domain\":\"localhost.localdomain\"}"); json.Unmarshal([]byte(raw), &layers) != nil || len(layers.Items) < 9 {
+			t.Fatal(raw)
+		}
+		for _, stage := range []string{"selection", "transport", "deviceProof", "quic"} {
+			found := false
+			for _, item := range layers.Items {
+				if item.Stage == stage && item.Status == "ok" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("missing stage %s: %+v", stage, layers.Items)
+			}
+		}
 		for _, connected := range []bool{false, true} {
 			if connected {
 				engine.Invoke("connect", `{"mode":"probe"}`)
+			}
+			for _, op := range []string{"mediaCheck", "lineCheck"} {
+				var report struct {
+					Configured bool
+					Items      []client.Result
+				}
+				wire := engine.Invoke(op, "")
+				if json.Unmarshal([]byte(wire), &report) != nil || !report.Configured || len(report.Items) != 1 || report.Items[0].Status != "ok" || report.Items[0].Service == "" {
+					t.Fatalf("%s failed: %s", op, wire)
+				}
+				if op == "mediaCheck" && report.Items[0].Region != "ZZ" {
+					t.Fatal("region")
+				}
+			}
+			var menu struct {
+				Services []string
+				Recent   []client.Result
+			}
+			if json.Unmarshal([]byte(engine.Invoke("mediaList", "")), &menu) != nil || len(menu.Services) != 1 || len(menu.Recent) != 1 || menu.Recent[0].Service != menu.Services[0] {
+				t.Fatal("media history missing")
+			}
+			if engine.Invoke("mediaCheck", `{"services":["not configured"]}`) != `{"error":"invalid_input"}` {
+				t.Fatal("invalid service selection accepted")
+			}
+			engine.lastMedia.at = time.Now().Add(-11 * time.Minute)
+			menu.Recent = nil
+			if json.Unmarshal([]byte(engine.Invoke("mediaList", "")), &menu) != nil || len(menu.Recent) > 0 {
+				t.Fatal("expired report")
 			}
 			var results []client.Result
 			if json.Unmarshal([]byte(engine.Invoke("diagnose", "")), &results) != nil || len(results) != 2 || results[1].Region != "ZZ" || results[1].HTTP != 204 || results[1].Service != "FastCat Lab" || results[1].Status != "ok" || results[1].Millis < 1 {

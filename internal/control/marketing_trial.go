@@ -24,7 +24,7 @@ type trialResult struct {
 // The user's actual checkout inputs are read once. No claim, order, reservation or usable quote token.
 func (s *Server) marketingTrial(q *request) (any, error) {
 	var in api.QuotePreview
-	if q.decode(&in) != nil || email(in.Email) == "" || (in.Cart.Action != "purchase" && in.Cart.Action != "reset") || in.Cart.Mode != "" {
+	if q.decode(&in) != nil || email(in.Email) == "" || in.Cart.Action != "purchase" || in.Cart.Mode != "" {
 		return nil, bad
 	}
 	out := trialResult{Options: []trialChoice{}, Promotions: []string{}}

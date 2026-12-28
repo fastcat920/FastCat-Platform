@@ -160,7 +160,7 @@ type Seat = {
   pushable: boolean
   available: boolean
   desk_seen: number
-  mode: 'auto' | 'on' | 'off' | 'schedule'
+  mode: 'auto' | 'on' | 'busy' | 'off' | 'schedule'
   capacity: number
   max_capacity: number
   eligible: boolean
@@ -173,7 +173,7 @@ type Seat = {
   chats: { id: string; latest: number; round: number }[]
   handled: number
 }
-const modes = { auto: '按前台在线状态', on: '始终值班', schedule: '定时值班', off: '暂停接待' }
+const modes = { auto: '跟随前台', on: '始终在线', busy: '忙碌', schedule: '定时在线', off: '离线' }
 const clock = (m: number) =>
   String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0')
 const minutes = (s: string) => {
@@ -184,6 +184,7 @@ const status = (s: Seat) => {
   if (!s.enabled) return '账号已停用'
   if (!s.seat_enabled) return '坐席已停用'
   if (!s.eligible) return '账号不可接待'
+  if (s.mode === 'busy') return '暂停新派单'
   if (s.automatic && s.dispatch_enabled === false) return '全局派单暂停'
   if (s.available) return '可自动接待'
   if (!s.duty) return s.mode === 'off' ? '暂停接待' : s.mode === 'schedule' ? '未到班次' : '等待上线'
@@ -226,7 +227,7 @@ function SeatEditor({ seat, close }: { seat: Seat; close: () => void }) {
     } catch (e) {
       if (e instanceof Fault && e.code === 'conflict') {
         reload()
-        fail('账号或值班设置已变化，请关闭后重新打开，核对最新内容。')
+        fail('账号或在线状态已变化，请关闭后重新打开，核对最新内容。')
       } else
         fail(e instanceof Fault && e.code === 'seat_busy' ? '请先转交或退回进行中的会话。' : describe(e))
     }
@@ -266,9 +267,9 @@ function SeatEditor({ seat, close }: { seat: Seat; close: () => void }) {
           )}{' '}
         </fieldset>
         <fieldset className="stack" disabled={busy}>
-          <legend>值班与接待</legend>
+          <legend>在线与接待</legend>
           <label>
-            值班方式
+            在线状态
             <select value={mode} onChange={(e) => setMode(e.target.value as Seat['mode'])}>
               {Object.entries(modes).map(([key, title]) => (
                 <option key={key} value={key}>
@@ -299,8 +300,9 @@ function SeatEditor({ seat, close }: { seat: Seat; close: () => void }) {
             <small>
               {
                 {
-                  auto: '客服工作台在前台时值班，仅能收到推送时不自动派单。',
-                  on: '离开工作台后仍在值班，请确保能收到接待提醒。',
+                  auto: '客服工作台在前台时在线，仅能收到推送时不自动派单。',
+                  busy: '暂停新派单，保留已有会话和消息提醒。',
+                  on: '离开工作台后仍在线，请确保能收到接待提醒。',
                   off: '暂停期间不自动派单。',
                 }[mode]
               }
@@ -411,7 +413,7 @@ export function Seats() {
                 <option value="">全部坐席</option>
                 <option value="online">前台在线</option>
                 <option value="offline">离线</option>
-                <option value="duty">值班中</option>
+                <option value="duty">在线</option>
                 <option value="available">可自动接待</option>
                 <option value="off">停用</option>
               </select>
@@ -422,7 +424,7 @@ export function Seats() {
               label="坐席列表"
               items={rows}
               rowKey={(s) => s.id}
-              widths={{ 坐席: 196, 值班: 154, 接待状态: 142, 操作: 96 }}
+              widths={{ 坐席: 196, 在线状态: 154, 接待状态: 142, 操作: 96 }}
               columns={[
                 [
                   '坐席',
@@ -438,10 +440,10 @@ export function Seats() {
                   ),
                 ],
                 [
-                  '在线状态',
+                  '设备连接',
                   (s) => (
                     <>
-                      {s.foreground ? '前台在线' : '离线'}
+                      {s.foreground ? '前台在线' : '未在前台'}
                       <small>{s.pushable ? '可推送' : '无推送设备'}</small>
                     </>
                   ),
@@ -460,14 +462,16 @@ export function Seats() {
                   ),
                 ],
                 [
-                  '值班',
+                  '在线状态',
                   (s) => (
                     <>
-                      {s.duty ? '值班中' : '未值班'}
+                      {s.mode === 'busy' ? '忙碌' : s.duty ? '在线' : '离线'}
                       <small>
                         {s.mode === 'schedule'
                           ? '北京时间 ' + clock(s.start_min) + ' – ' + clock(s.end_min)
-                          : modes[s.mode]}
+                          : s.mode === 'busy' || s.mode === 'off'
+                            ? null
+                            : modes[s.mode]}
                       </small>
                       {s.eligible && s.next_shift > 0 && (
                         <small>下次开始（本地）{timestamp(s.next_shift)}</small>

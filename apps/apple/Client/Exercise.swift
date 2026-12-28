@@ -36,6 +36,7 @@
           config["features"]["latency"].string == (revision == 2 ? "icon" : "number"),
           config["digest"].string.count == 64
         else { throw Failure("configuration") }
+        var prePurchaseVersion = Value.none
         if resume {
           step = "resume"
           guard signedIn else { throw Failure("missing_session") }
@@ -52,6 +53,7 @@
           signedIn = true
           step = "overview"
           try await refresh()
+          prePurchaseVersion = snapshot["marketing"]["version"]
           guard profile["expires"].int == 0 else { throw Failure("signup_entitlement") }
           step = "avatar"
           _ = try await api.call("avatar", ["image":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="])
@@ -115,6 +117,9 @@
         let savedChoices = try await api.call("noticePreferences")
         guard savedChoices["revision"].int == choices["revision"].int + 1 else { throw Failure("notice_save") }
         await syncNotices()
+        guard !unreadByTab.fields.isEmpty, tabUnread(0) + tabUnread(1) + tabUnread(2) + unreadByTab["profile"].int == noticeUnread + offerUnread,
+          tabUnread(1) == unreadByTab["store"].int, tabUnread(2) == unreadByTab["invite"].int,
+          tabUnread(3) == unreadByTab["profile"].int + unread else { throw Failure("tab_unread") }
         followNotice("orders")
         guard sheet == .orders else { throw Failure("notice_route") }
         sheet = nil
@@ -147,8 +152,9 @@
           step = "marketing"
           if !resume {
             guard marketing["unread"].int > 0 else { throw Failure("marketing_notice") }
-            _ = try await api.call("claimCoupon", ["code": "LABWINTER", "key": .string(UUID().uuidString)])
-            let delta = try await api.call("marketingSync", ["version": marketing["version"], "force": true])
+            // The post-payment overview may already contain the coupon.
+            // Compare against the version from before the purchase.
+            let delta = try await api.call("marketingSync", ["version": prePurchaseVersion, "force": true])
             guard delta["changed"].flag else { throw Failure("marketing_sync") }
             try await refresh()
             let inbox = snapshot["marketing"]
@@ -214,6 +220,13 @@
         connected = result["connected"].flag
         let state = try await api.call("health")
         guard connected, state["connected"].flag else { throw Failure("no_connection") }
+        step = "routing-mode"
+        for value in ["global", "rule"] {
+          await setRoutingMode(value)
+          let current = try await api.call("status")
+          guard routingMode == value, current["route_mode"].string == value,
+                current["connected"].flag else { throw Failure("routing_mode") }
+        }
         step = "switch"
         await choose("")
         guard connected, selected.isEmpty, group.isEmpty else { throw Failure("auto_switch") }
@@ -230,8 +243,18 @@
           connected = false
         #endif
         #if targetEnvironment(simulator)
-          // Capture the actual selected row in the simulator acceptance screenshot.
-          sheet = .lines
+          if ProcessInfo.processInfo.environment["FCP_PLAN_PREVIEW"] == "1" {
+            let runs = catalog.flatMap { snapshot["planText"][$0.planID].items }
+            guard runs.contains(where: { $0["heading"].int > 0 }),
+              runs.contains(where: { !$0["light"].string.isEmpty }),
+              runs.contains(where: { !$0["link"].string.isEmpty })
+            else { throw Failure("plan_text") }
+            sheet = nil
+            tab = 1
+          } else {
+            // Capture the actual selected row in the default acceptance screenshot.
+            sheet = .lines
+          }
           try await Task.sleep(nanoseconds: 900_000_000)
         #endif
         write(

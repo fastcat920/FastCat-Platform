@@ -92,7 +92,7 @@ func (s *Server) noticeSettings(q *request) (any, error) {
 		}
 		policies = append(policies, p)
 	}
-	return map[string]any{"examples": noticeExamples, "policies": policies, "specs": noticeCatalog, "copies": copies, "groups": groups, "members": members}, nil
+	return map[string]any{"topics": memberTopics, "triggers": memberTriggers, "examples": noticeExamples, "policies": policies, "specs": noticeCatalog, "copies": copies, "groups": groups, "members": members}, nil
 }
 func uniqueValues[T comparable](vs []T) bool {
 	seen := make(map[T]bool, len(vs))
@@ -249,7 +249,7 @@ func (s *Server) writeNoticeCopies(q *request, copies []noticeCopy) (any, error)
 }
 
 var noticeExamples = map[string]string{
-	"headline": "更新与维护安排", "reason": "安装失败率达到暂停阈值",
+	"revision": "12", "headline": "更新与维护安排", "reason": "安装失败率达到暂停阈值",
 	"order_no": "202612230012", "amount": "¥18.00", "remaining_traffic": "5 GB", "remaining_days": "3", "expire_date": "2027-01-01", "plan_name": "青铜", "coupon_name": "续费优惠券", "line_name": "新加坡", "server_name": "新加坡 01", "resource_name": "测试服务器", "value": "95%", "metric": "CPU", "count": "2", "minutes": "3",
 	"campaign_name": "新年活动", "date": "2026-12-23", "new_users": "20", "orders": "12", "payers": "10", "refunds": "¥0.00", "traffic": "67 GB", "tickets": "2", "summary": "新增 20 人，支付 12 笔", "subject": "维护预告", "detail": "本周五进行维护。", "version": "1.2.3", "platform": "Android",
 }

@@ -41,7 +41,7 @@ func (m *Engine) validRestart(r restartTicket) bool {
 		r.Platform == m.updateTarget().Platform && remote.DirectDesktop(r.Platform) && r.To > r.From &&
 		r.Created <= now.Unix() && now.Sub(time.Unix(r.Created, 0)) < restartWindow &&
 		transactionID.MatchString(r.Transaction) && (r.Line == "" || r.Group == "") &&
-		(r.Mode == "proxy" || r.Mode == "adapter" && !r.System && r.Platform != "macos")
+		(r.Mode == "proxy" || (r.Mode == "adapter" || r.Mode == "tun") && !r.System && r.Platform != "macos")
 }
 func (m *Engine) captureRestart(transaction string, u *remote.Update, restore bool) bool {
 	m.cancelRestart()
@@ -56,6 +56,9 @@ func (m *Engine) captureRestart(transaction string, u *remote.Update, restore bo
 	switch {
 	case m.adapter != nil && m.adapter.Live():
 		r.Mode = "adapter"
+		if m.releaseUplink != nil {
+			r.Mode = "tun"
+		}
 	case m.proxy != nil:
 		r.Mode = "proxy"
 		r.System = m.lease != nil && m.lease.Active()

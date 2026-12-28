@@ -30,6 +30,8 @@ func TestNoticeUserLifecycle(t *testing.T) {
 	noticeDrain(t, f, time.Now().Unix()+1)
 	noticeCount(t, f, "SELECT count(*) FROM notification_messages WHERE resource=$1 AND body LIKE '%30.00%'", 1, o.ID)
 	noticeCount(t, f, "SELECT count(*) FROM notification_events WHERE kind='plan.changed'", 1)
+	noticeCount(t, f, "SELECT count(*) FROM notification_events WHERE kind='plan.changed' AND outcome='merged'", 1)
+	noticeCount(t, f, "SELECT count(*) FROM notification_messages m JOIN notification_events e ON e.id=m.event_id WHERE e.kind='plan.changed'", 0)
 	noticeExec(t, f, "UPDATE devices SET revoked=true WHERE account_id=(SELECT id FROM accounts WHERE email=$1)", mail)
 	noticeExec(t, f, "UPDATE accounts SET email='new@example.invalid' WHERE email=$1", mail)
 	noticeCount(t, f, "SELECT count(*) FROM notification_events WHERE kind IN ('account.revoked','account.security')", 2)
@@ -198,4 +200,48 @@ func TestNoticeUserReadAndIsolation(t *testing.T) {
 	noticeExec(t, f, `SELECT notify_enqueue('system.test','muted',id,'{}') FROM accounts WHERE email=$1`, mail)
 	noticeDrain(t, f, time.Now().Unix()+2)
 	noticeCount(t, f, "SELECT count(*) FROM notification_events WHERE ref='muted' AND outcome='suppressed'", 1)
+}
+
+func TestNoticeEarlyWindow(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	now := time.Now().Unix()
+	noticeExec(t, f, "UPDATE accounts SET expires=$1::bigint+604800,used=900000000 WHERE email=$2", now, mail)
+	for _, kind := range []string{"traffic.low", "plan.expiring"} {
+		noticeExec(t, f, `INSERT INTO notification_rules VALUES($1,1,'{"channels":["inbox","mail"],"enabled":true,"mode":"parallel"}',0)`, kind)
+	}
+	for i := 0; i < 2; i++ {
+		must(t, f.svc.ScanUserNotices(t.Context(), now))
+		noticeDrain(t, f, now)
+	}
+	noticeCount(t, f, "SELECT count(*) FROM notification_messages m JOIN notification_events e ON m.event_id=e.id WHERE e.fields->>'early'='yes' AND visible", 2)
+	noticeCount(t, f, "SELECT count(*) FROM notification_deliveries WHERE channel='mail'", 0)
+}
+
+func TestNoticeUserSilenceAndWork(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	ctx := t.Context()
+	c, staff := f.staffAccount(t, "isolatedseat", "support")
+	must(t, c.Do(ctx, "POST", "/v1/admin/inbox/preferences", map[string]any{"revision": 0, "preferences": map[string]any{"language": "zh", "disabled": []string{"mail"}}}, nil))
+	noticeCount(t, f, "SELECT count(*) FROM notification_preferences WHERE account_id='work/'||$1::text", 1, staff.ID)
+	noticeCount(t, f, "SELECT count(*) FROM notification_preferences WHERE account_id=$1", 0, staff.ID)
+	noticeExec(t, f, `INSERT INTO notification_preferences SELECT id,1,'{"muted":["order.paid"]}'::jsonb FROM accounts WHERE email=$1`, mail)
+	noticeExec(t, f, `INSERT INTO notification_rules VALUES('order.paid',1,'{"enabled":true,"channels":["inbox","mail"],"mode":"parallel"}',0)`)
+	noticeExec(t, f, `SELECT notify_enqueue('order.paid','quiet-payment',id,'{}') FROM accounts WHERE email=$1`, mail)
+	noticeDrain(t, f, time.Now().Unix()+2)
+	noticeCount(t, f, `SELECT count(*) FROM notification_messages m JOIN notification_events e ON m.event_id=e.id WHERE e.ref='quiet-payment' AND m.visible`, 1)
+	noticeCount(t, f, "SELECT count(*) FROM notification_deliveries WHERE channel='mail'", 0)
+}
+
+func TestNoticeWorkMigration(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	_, staff := f.staffAccount(t, "migseat", "support")
+	noticeExec(t, f, "DELETE FROM notification_schedules WHERE name='work-preferences-v1'")
+	noticeExec(t, f, `INSERT INTO notification_preferences(account_id,revision,config) VALUES($1,3,'{"language":"en","disabled":["mail"]}')`, staff.ID)
+	check := func() {
+		must(t, f.svc.Migrate(t.Context()))
+		noticeCount(t, f, `SELECT count(*) FROM notification_preferences WHERE account_id='work/'||$1::text AND revision=3 AND (config->'disabled')?'mail'`, 1, staff.ID)
+	}
+	check()
+	noticeExec(t, f, "UPDATE notification_preferences SET revision=4 WHERE account_id=$1", staff.ID)
+	check()
 }

@@ -46,7 +46,7 @@ type CouponTemplate struct {
 	Trigger    string `json:"trigger"`
 	OffsetDays int    `json:"offset_days"`
 	Days       int    `json:"days"`
-	Code       string `json:"code"`
+	Code       string `json:"code,omitempty"`
 	Limit      int    `json:"limit"`
 	PerUser    int    `json:"per_user"`
 	Enabled    bool   `json:"enabled"`
@@ -57,10 +57,6 @@ type CouponTemplateRow struct {
 	Used      int `json:"used"`
 	Voided    int `json:"voided"`
 	Revocable int `json:"revocable"`
-}
-type CouponClaim struct {
-	Code string `json:"code"`
-	Key  string `json:"key"`
 }
 type TemplateRef struct {
 	ID       int64 `json:"id"`

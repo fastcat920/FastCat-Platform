@@ -70,7 +70,8 @@ function MemberStatus({ user }: { user: MemberInfo }) {
   return <span className={'recordBadge ' + badge[state]}>{filters[state]}</span>
 }
 export function Members() {
-  const { target, can, visit } = useSpace()
+  const { target, can, visit, page } = useSpace()
+  const sending = page === 'noticeBroadcast'
   const [special, show] = useState<{ user: MemberInfo; kind: 'group' | 'balance' | 'reset' | 'close' }>()
   function manage(user: MemberInfo, action: keyof typeof actions) {
     inspect()
@@ -175,10 +176,12 @@ export function Members() {
   return (
     <>
       <Card
-        title="用户管理"
+        title={sending ? '群发消息' : '用户管理'}
         extra={
           <div className="actions">
-            <RegistrationButton />
+            {!sending && <RegistrationButton />}
+            {sending && <button onClick={() => visit('library')}>发布营销公告</button>}
+            {sending && <button onClick={() => visit('noticeHistory')}>查看发送记录</button>}
             <SecondaryActions>
               <button
                 disabled={!data?.members.length || busy}
@@ -204,6 +207,7 @@ export function Members() {
                 导出筛选用户
               </button>
               <BatchMembers
+                sending={sending}
                 key={JSON.stringify(conditions)}
                 more={!!data?.next}
                 allMatches={allMatches}
@@ -211,7 +215,9 @@ export function Members() {
                 done={() => load({ ...filter, after: '' })}
               />
             </SecondaryActions>
-            {api.staff?.role === 'manager' && <AddUser done={() => load({ ...filter, after: '' })} />}
+            {!sending && api.staff?.role === 'manager' && (
+              <AddUser done={() => load({ ...filter, after: '' })} />
+            )}
           </div>
         }
       >

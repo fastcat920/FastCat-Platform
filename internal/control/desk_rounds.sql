@@ -5,6 +5,7 @@ ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS last_seat text NOT NULL DEF
 ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS moved_at bigint NOT NULL DEFAULT 0;
 ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS round_no bigint NOT NULL DEFAULT 1;
 ALTER TABLE support_messages ADD COLUMN IF NOT EXISTS round_no bigint NOT NULL DEFAULT 1;
+ALTER TABLE support_messages ADD COLUMN IF NOT EXISTS desk_environment jsonb;
 CREATE TABLE IF NOT EXISTS support_rounds (
  thread_id text REFERENCES support_threads ON DELETE CASCADE,
  round_no bigint NOT NULL, channel text NOT NULL, started bigint NOT NULL,
@@ -39,3 +40,5 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER support_round_transfer BEFORE UPDATE OF assigned,closed ON support_threads
  FOR EACH ROW EXECUTE FUNCTION support_round_transition();
+
+ALTER TABLE support_rounds ADD COLUMN IF NOT EXISTS desk_note text NOT NULL DEFAULT '';

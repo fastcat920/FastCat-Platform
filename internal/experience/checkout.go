@@ -45,7 +45,7 @@ func seed(ctx context.Context, c client.Client, email string) error {
 		body any
 	}{
 		{"plans", api.Plan{ID: "starter", Name: "未开通", Devices: 2, Quota: 1}},
-		{"products", api.Product{Plan: "pair", Visible: true, Renewable: true, Advance: true, Description: "每月 100 GB，按开通日重置。可在多台设备上使用。", Prices: []api.Price{{Months: 1, Amount: 1900}, {Months: 3, Amount: 5130}, {Months: 6, Amount: 9120}, {Months: 12, Amount: 15960}, {Months: 0, Amount: 600}}}},
+		{"products", api.Product{Plan: "pair", Visible: true, Renewable: true, Advance: true, Description: "每月 100 GB，按开通日重置。可在多台设备上使用。", Prices: []api.Price{{Months: 1, Amount: 1900}, {Months: 3, Amount: 5130}, {Months: 6, Amount: 9120}, {Months: 12, Amount: 15960}}}},
 		{"benefits", api.Benefits{Email: email, ReferralBP: 2000}},
 		{"coupons", api.Award{Email: email, Coupon: api.Coupon{ID: "welcome", Title: "新人首单九折", FirstOnly: true, Stackable: true, Discount: api.Discount{Type: "percent", Value: 1000}, Until: until}}},
 	} {

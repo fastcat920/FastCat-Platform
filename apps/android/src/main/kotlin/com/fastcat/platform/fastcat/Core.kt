@@ -116,6 +116,7 @@ object Core {
     private lateinit var vault: Vault
     private var cache = ""
     private var storedRevision = 0L
+    private var profiles = ""
     private var session = ""
     var offered = 0L
     var offeredAt = 0L
@@ -124,6 +125,7 @@ object Core {
         if (engine == null) {
             val input =
                 JSONObject(ctx.assets.open("client.json").bufferedReader().use { it.readText() })
+            input.put("rule_dir", java.io.File(ctx.noBackupFilesDir, "rules").absolutePath)
             input.put("update_dir", java.io.File(ctx.cacheDir, "updates").absolutePath)
             lab = input.has("test_target")
             if (
@@ -132,6 +134,8 @@ object Core {
             )
                 throw Failure("configuration")
             vault = Vault(ctx)
+            profiles = vault.read("tool-profiles")
+            input.put("preferences", profiles)
             session = vault.read("session")
             cache = vault.read("remote")
             input.put(
@@ -180,6 +184,11 @@ object Core {
         val ticket = owner?.pendingHeartbeat
         if (op != "supportStatus") ticket?.covered = false
         val message = core.invoke(op, body)
+        val prefs = core.savedTools()
+        if (prefs.isNotEmpty() && profiles != prefs) {
+            vault.save("tool-profiles", prefs)
+            profiles = prefs
+        }
         val saved = core.savedSession()
         val health =
             if (op == "health") {

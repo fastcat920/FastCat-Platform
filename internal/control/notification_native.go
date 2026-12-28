@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -35,10 +36,11 @@ func (s *Server) nativeSync(q *request) (any, error) {
 	endpoint := "local/" + api.Hash([]byte("notice/"+q.token))
 	var out struct {
 		announcementDelta
-		Unread  int     `json:"unread"`
-		Latest  int64   `json:"latest"`
-		Alerts  []int64 `json:"alerts"`
-		Rewards bool    `json:"rewards"`
+		UnreadByTab json.RawMessage `json:"unreadByTab"`
+		Unread      int             `json:"unread"`
+		Latest      int64           `json:"latest"`
+		Alerts      []int64         `json:"alerts"`
+		Rewards     bool            `json:"rewards"`
 	}
 	out.Alerts = []int64{}
 	out.Rewards = true
@@ -89,8 +91,8 @@ func (s *Server) nativeSync(q *request) (any, error) {
 			return nil, err
 		}
 	}
-	err := s.DB.QueryRow(q, `SELECT count(*),coalesce(max(id),0) FROM notification_messages
- WHERE recipient=$1 AND audience='user' AND visible AND read_at=0 AND ann_inbox(recipient,$2,resource,ann_round)`, q.account, q.device).Scan(&out.Unread, &out.Latest)
+	err := s.DB.QueryRow(q, `SELECT count(*),coalesce(max(id),0),`+noticeTabs+` FROM notification_messages m
+ WHERE recipient=$1 AND audience='user' AND visible AND read_at=0 AND ann_inbox(recipient,$2,resource,ann_round,$3)`, q.account, q.device, now).Scan(&out.Unread, &out.Latest, &out.UnreadByTab)
 	if err == nil {
 		out.announcementDelta, err = s.announcementDelta(q, now)
 	}

@@ -71,6 +71,7 @@ func TestLatencyProgress(t *testing.T) {
 		switch mode.Load() {
 		case 1:
 			n.Version = second
+			n.Lines = append(n.Lines, api.Line{ID: "b", Name: "Beta", Address: peer.Addr().String(), ServerName: name})
 			n.Lines[0].Name = "Renamed"
 			n.Lines = append(n.Lines, api.Line{ID: "slow", Name: "Slow", Address: blackhole.LocalAddr().String(), ServerName: name})
 		case 2:
@@ -130,9 +131,17 @@ func TestLatencyProgress(t *testing.T) {
 	if m.sess.PreferredLine != "a" || m.active != nil {
 		t.Fatal("measurement changed selection")
 	}
+	scoped := waitLatency(t, m, latencyCall(t, m, "latencyStart", map[string]any{"version": second, "targets": []string{"a", "a", "missing"}}), done)
+	if len(scoped.Lines) != 1 || scoped.Lines["a"].Millis < 1 {
+		t.Fatal("unexpected targeted results", scoped)
+	}
+	group := waitLatency(t, m, latencyCall(t, m, "latencyStart", map[string]any{"version": second, "targets": []string{"a", "b"}}), done)
+	if len(group.Lines) != 2 || group.Lines["b"].Millis < 1 {
+		t.Fatal("unexpected group results", group)
+	}
 	mode.Store(0)
 	waitLatency(t, m, start(second, false), done)
-	if m.networkCache.view.Version != first || calls.Load() != 4 {
+	if m.networkCache.view.Version != first || calls.Load() != 6 {
 		t.Fatal("version mismatch kept stale measurements")
 	}
 	for _, test := range []struct {

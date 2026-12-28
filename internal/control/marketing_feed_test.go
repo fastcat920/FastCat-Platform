@@ -51,12 +51,9 @@ func TestMarketingInbox(t *testing.T) {
 func TestMarketingCouponDestinations(t *testing.T) {
 	x := sale(t)
 	ctx := t.Context()
-	v := template("code")
-	v.Code = "BENEFIT"
-	x.saveTemplate(v)
+	v := x.saveTemplate(template("manual"))
 	prev := x.snapshotMarketing().Marketing.Version
-	req := api.CouponClaim{Code: "benefit", Key: "claim"}
-	must(t, x.user.Do(ctx, "POST", "/v1/coupons/claim", req, nil))
+	must(t, x.issueCoupon(v, "claim"))
 	m := x.snapshotMarketing()
 	expect(t, m.Marketing.Version != prev && m.Marketing.Unread == 1 && len(m.Coupons) == 1, "snapshot")
 	c := m.Coupons[0]
@@ -67,11 +64,9 @@ func TestMarketingCouponDestinations(t *testing.T) {
 	x.purchase("silver", 1, "new")
 	m = x.snapshotMarketing()
 	expect(t, m.Marketing.Unread == 1 && m.Coupons[0].State == "used" && len(m.Coupons[0].Options) == 0, "stale coupon")
-	v = template("code")
+	v = template("manual")
 	v.Offer.Kinds = []string{"first"}
-	v.Code = "NEWUSER"
-	x.saveTemplate(v)
-	must(t, x.user.Do(ctx, "POST", "/v1/coupons/claim", api.CouponClaim{Code: v.Code, Key: "late"}, nil))
+	must(t, x.issueCoupon(x.saveTemplate(v), "late"))
 	var blocked int
 	for _, c := range x.snapshotMarketing().Coupons {
 		if c.State == "available" && c.Blocked != "" {

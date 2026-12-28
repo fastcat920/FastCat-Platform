@@ -26,17 +26,23 @@ $$;
 
 CREATE OR REPLACE FUNCTION notification_on_duty(who text,ts bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT notification_desk_eligible(who) AND CASE coalesce(d.mode,'auto')
- WHEN 'off' THEN false WHEN 'on' THEN true
+ WHEN 'busy' THEN false WHEN 'off' THEN false WHEN 'on' THEN true
  WHEN 'schedule' THEN CASE WHEN d.start_min<d.end_min THEN t.minute>=d.start_min AND t.minute<d.end_min
  ELSE t.minute>=d.start_min OR t.minute<d.end_min END
  ELSE notification_foreground(who,ts) END
  FROM (SELECT ((ts+28800)%86400)/60 AS minute) t LEFT JOIN notification_duty d ON d.staff_id=who
 $$;
 
+-- Busy seats retain the normal response window on existing chats only.
+CREATE OR REPLACE FUNCTION notification_servicing(who text,ts bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT notification_on_duty(who,ts) OR (notification_desk_eligible(who)
+ AND EXISTS(SELECT FROM notification_duty WHERE staff_id=who AND mode='busy'))
+$$;
+
 -- Auto mode still receives APNs in the background, but an enabled token
 -- alone cannot enter the assignment pool or suppress the offline escalation.
 CREATE OR REPLACE FUNCTION notification_desk_receiving(who text,ts bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
- SELECT notification_on_duty(who,ts) OR (
+ SELECT notification_servicing(who,ts) OR (
    NOT EXISTS(SELECT FROM notification_duty d WHERE d.staff_id=who AND d.mode<>'auto')
    AND notification_desk_eligible(who) AND notification_pushable(who,ts))
 $$;

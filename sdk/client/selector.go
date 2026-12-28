@@ -18,6 +18,9 @@ import (
 var ErrUnavailable = errors.New("no healthy FastCat line")
 
 type Result struct {
+	Section string `json:"section,omitempty"`
+	Detail  string `json:"detail,omitempty"`
+	Value   string `json:"value,omitempty"`
 	Service string `json:"service,omitempty"`
 	HTTP    int    `json:"http,omitempty"`
 	Region  string `json:"region,omitempty"`
@@ -123,6 +126,12 @@ func (c Client) choose(ctx context.Context, candidates []api.Line, roots *x509.C
 func (c Client) Network(ctx context.Context) (api.Network, error) {
 	var nw api.Network
 	e := c.Do(ctx, "GET", "/v1/client/network", nil, &nw)
+	if e == nil && !validRouting(nw) {
+		return api.Network{}, errors.New("invalid client routing")
+	}
+	if e == nil {
+		c.Rules.Poll(c, nw.Library, false)
+	}
 	return nw, e
 }
 func Members(n api.Network, id string) []api.Line {

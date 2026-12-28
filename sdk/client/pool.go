@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"fastcat.local/platform/internal/membudget"
 	"fastcat.local/platform/network/protocol"
 )
 
@@ -136,8 +137,9 @@ func (c *Connection) acquire(ctx context.Context, failed *link, probe bool) (*li
 }
 func (c *Connection) idle(l *link) {
 	wait := c.IdleTimeout
-	if wait <= 0 {
-		wait = 30 * time.Second
+	adaptive := wait <= 0
+	if adaptive {
+		wait = 10 * time.Second
 	}
 	last := time.Now()
 	l.last = last
@@ -145,6 +147,12 @@ func (c *Connection) idle(l *link) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if l.idle == nil || l.used != 0 || l.last != last {
+			return
+		}
+		// Recheck pressure after the quiet period. A connection can become
+		// idle well before a burst on the other links.
+		if adaptive && time.Since(last) < 30*time.Second && !membudget.Pressure(0) {
+			l.idle.Reset(min(10*time.Second, 30*time.Second-time.Since(last)))
 			return
 		}
 		if i := slices.Index(c.links, l); i > 0 {

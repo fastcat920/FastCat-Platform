@@ -41,7 +41,14 @@ func (s *Session) Close() { s.shutdown(); s.workers.Wait() }
 // Start consumes a stack even on failure. It never falls back to forwarding
 // unprotected traffic when an adapter or its required permissions are absent.
 func Start(stack *packet.Stack) (*Session, error) {
-	d, e := openAdapter()
+	return StartMode(stack, false)
+}
+func StartMode(stack *packet.Stack, full bool) (*Session, error) {
+	open := openAdapter
+	if full {
+		open = openFull
+	}
+	d, e := open()
 	if e != nil {
 		stack.Close()
 		return nil, e
@@ -67,7 +74,7 @@ func pump(d io.ReadWriteCloser, stack *packet.Stack) *Session {
 	})
 	s.workers.Go(func() {
 		defer s.shutdown()
-		buf := make([]byte, 65535)
+		buf := make([]byte, packet.MTU)
 		for {
 			b := buf[:stack.ReadInto(buf, true)]
 			if len(b) == 0 {

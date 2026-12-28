@@ -12,13 +12,20 @@ type Bulletin = {
   body: string
   locale: string
   pinned: boolean
-  level: 'normal' | 'important' | 'urgent' | 'marketing'
+  level: 'normal' | 'important' | 'urgent' | 'maintenance' | 'marketing'
   starts: number
   ends: number
+  dismissed?: boolean
   read: number
   opened: number
 }
-const name = { normal: '公告', important: '重要', urgent: '紧急', marketing: '活动' }
+const name = {
+  normal: '公告',
+  important: '重要',
+  urgent: '紧急',
+  maintenance: '维护',
+  marketing: '活动',
+}
 const publicPath = '/v1/public/announcements'
 const accountPath = '/v1/account/announcements'
 const urlFor = (id: string) => location.origin + location.pathname + '#/site?announcement=' + id
@@ -115,7 +122,8 @@ function Banner({
     if (
       !available(x) ||
       x.read ||
-      (!x.pinned && ['normal', 'marketing'].includes(x.level)) ||
+      x.dismissed ||
+      (visitor && !x.pinned && ['normal', 'marketing'].includes(x.level)) ||
       closed.includes(dismissal(x))
     )
       return false
@@ -125,7 +133,7 @@ function Banner({
       return true
     }
   })
-  const { api } = useApp()
+  const { api, notify, reload } = useApp()
   const [prompt, pop] = useState('')
   const candidate = selected ? dismissal(selected) : ''
   const claimed = useRef('')
@@ -184,7 +192,17 @@ function Banner({
               } catch {
                 /* storage disabled */
               }
-            dismiss([...closed, k])
+            dismiss((current) => [...current, k])
+            if (!visitor) {
+              const { id, round, revision } = selected
+              void api
+                .request(accountPath + '/receipt', { id, round, revision, dismiss: true })
+                .then(() => reload())
+                .catch(() => {
+                  dismiss((current) => current.filter((key) => key !== k))
+                  notify('收起失败，请重试')
+                })
+            }
           }}
         >
           <X />
@@ -267,7 +285,7 @@ export function usePublicBulletins(signedIn: boolean) {
     ),
   }
 }
-export function MemberBulletins({ list = false }: { list?: boolean }) {
+export function MemberBulletins({ list = false, store = false }: { list?: boolean; store?: boolean }) {
   const { data, message } = useLoad<Bulletin[]>(accountPath, 15000, true)
   const [id, open] = useState('')
   const items = (data || []).filter(available)
@@ -280,7 +298,16 @@ export function MemberBulletins({ list = false }: { list?: boolean }) {
           <BulletinList items={items} open={open} />
         </section>
       ) : (
-        <Banner items={items} open={open} />
+        <Banner
+          items={
+            store
+              ? items.filter((a) => a.level === 'marketing')
+              : (['urgent', 'important', 'maintenance'] as const).flatMap((level) =>
+                  items.filter((a) => a.level === level),
+                )
+          }
+          open={open}
+        />
       )}
       {id && <BulletinDetail id={id} close={() => open('')} />}
     </>

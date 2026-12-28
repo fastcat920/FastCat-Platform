@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"fastcat.local/platform/internal/clouddesk"
 	"github.com/jackc/pgx/v5"
@@ -86,12 +87,15 @@ func (e *noticeEvent) decode(raw []byte) bool {
 func (s *Server) markTransmitting(ctx context.Context, j noticeJob) bool {
 	stmt := `UPDATE notification_deliveries d SET code='IN_FLIGHT'
  WHERE d.id=$1 AND d.lease=$2 AND d.state='sending' AND d.code='PREFLIGHT'`
+	args := []any{j.id, j.lease}
 	if isAnn(j.kind, j.fields) {
+		// Recheck using the publication clock immediately before sending.
+		args = append(args, time.Now().Unix())
 		stmt += ` AND EXISTS(SELECT FROM notification_messages m JOIN announcement_list a ON a.id=m.resource AND a.round=m.ann_round
- WHERE m.id=d.message_id AND m.read_at=0 AND a.published AND a.starts<=extract(epoch FROM now()) AND (a.ends=0 OR a.ends>extract(epoch FROM now()))
- AND ann_recipient(a.policy,m.recipient,extract(epoch FROM now())::bigint))`
+ WHERE m.id=d.message_id AND m.read_at=0 AND a.published AND a.starts<=$3 AND (a.ends=0 OR a.ends>$3)
+ AND ann_recipient(a.policy,m.recipient,$3))`
 	}
-	result, err := s.DB.Exec(ctx, stmt, j.id, j.lease)
+	result, err := s.DB.Exec(ctx, stmt, args...)
 	return err == nil && result.RowsAffected() == 1
 }
 

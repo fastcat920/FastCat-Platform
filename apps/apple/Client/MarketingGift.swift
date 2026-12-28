@@ -39,12 +39,12 @@ struct GiftRedemption: View {
             .foregroundStyle(.secondary)
         }
         if value["until"].int > 0 { DetailRow(tr("预计到期时间"), value: value["until"].date) }
-        Button(tr("确认兑换")) { Task { await submit(value) } }.buttonStyle(.borderedProminent)
+        Button(tr("确认兑换")) { Task { await submit(value) } }.clientRowAction()
         Button(tr("取消")) { preview = nil }
       } else {
         SecureField(tr("礼品卡兑换码"), text: $code).autocorrectionDisabled()
         Button(tr("预览权益")) { Task { await submit(nil) } }
-          .buttonStyle(.borderedProminent).disabled(clean.isEmpty)
+          .clientRowAction().disabled(clean.isEmpty)
       }
     }.disabled(busy)
     Action(title: tr("礼品卡记录"), icon: "list.bullet") { model.sheet = .giftHistory }.disabled(busy)
@@ -81,10 +81,7 @@ struct GiftRedemption: View {
 }
 
 struct GiftHistory: View {
-  @EnvironmentObject private var model: Member
-
   var body: some View {
-    Action(title: tr("兑换礼品卡"), icon: "gift") { model.sheet = .redeem }
     OfferRecords(endpoint: "giftHistory") { row in
       Block {
         Text(row.name + " · ••••" + row["suffix"].string).font(.headline)
@@ -99,3 +96,4 @@ struct GiftHistory: View {
     }
   }
 }
+

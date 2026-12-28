@@ -32,7 +32,7 @@ struct LoginCode: View {
       while qr["expires"].int > Int(Date().timeIntervalSince1970) {
         try await Task.sleep(nanoseconds: 2_000_000_000)
         do {
-          _ = try await model.api.call("claim", ["id": qr["id"]])
+          model.restoreChoice(try await model.api.call("claim", ["id": qr["id"]]))
           model.signedIn = true
           model.sheet = nil
           await model.reload()
@@ -57,7 +57,7 @@ struct LoginCode: View {
           .frame(maxWidth: panelWidth * 0.54, maxHeight: panelWidth * 0.54)
           .padding(28).background(.white, in: RoundedRectangle(cornerRadius: 20))
         Text(tr("核对码  {0}", challenge["check"].string)).font(.title.bold())
-        Text(tr("请在已登录的手机上打开「我的」中的「扫码登录」，核对一致后确认。"))
+        Text(tr("在已登录的手机上打开「我的」→「设备管理」→「扫码登录」，核对码一致后确认。"))
           .foregroundStyle(.secondary)
       } else {
         ProgressView()
@@ -70,6 +70,7 @@ struct LoginCode: View {
   import VisionKit
   import AVFoundation
   struct Scanner: View {
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var model: Member
     @State private var qr = Value.none
     @State private var error: String?
@@ -103,13 +104,20 @@ struct LoginCode: View {
     var body: some View {
       VStack(spacing: 24) {
         if !qr.id.isEmpty {
-          Text(tr("允许 {0} 登录？", qr.name)).font(.headline)
-          Text(tr("核对码  {0}", qr["check"].string)).font(.title.bold())
-          Text(tr("仅当你在目标设备上发起登录，且两端核对码一致时才确认。"))
-          Button(tr("确认登录")) { Task { await approve() } }.buttonStyle(.borderedProminent).disabled(busy)
-          Button(tr("取消")) { model.sheet = nil }
+          Form {
+            Section {
+              Text(tr("允许 {0} 登录？", qr.name)).font(.headline)
+              Text(tr("核对码  {0}", qr["check"].string)).font(.title.bold())
+              Text(tr("仅当你在目标设备上发起登录，且两端核对码一致时才确认。"))
+            }
+            Section {
+              Button(tr("确认登录")) { Task { await approve() } }.clientPrimaryAction()
+                .disabled(busy)
+              Button(tr("取消")) { dismiss() }
+            }
+          }
         } else if let error {
-          Text(error)
+          Label(error, systemImage: "camera").foregroundStyle(.secondary).padding()
         } else if allowed {
           if #available(iOS 16, *), DataScannerViewController.isSupported,
             DataScannerViewController.isAvailable
@@ -121,7 +129,7 @@ struct LoginCode: View {
         } else {
           ProgressView()
         }
-      }.padding().task {
+      }.task {
         guard await AVCaptureDevice.requestAccess(for: .video) else {
           error = tr("无法使用相机，请检查权限或使用密码登录。")
           return
