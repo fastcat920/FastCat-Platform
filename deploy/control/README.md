@@ -8,6 +8,22 @@ Linux AMD64 或 ARM64 需要 Bash、Docker、支持 `up --wait` 的 Docker Compo
 
 准备客户端使用的公开 `bootstrap.json` 和通过可信渠道核对过的面板发布公钥 `release.pem`。客户端签名私钥和面板发布私钥都留在签名环境。默认站点名为 fastcat，安装目录为 `/opt/fastcat/fastcat`。通过 `FCP_PANEL_HOME` 更改父目录。设置 `FCP_STACK_PORT` 可修改首次安装的回环端口。
 
+### GitHub 快速安装
+
+用独立可信渠道提供的 SHA256 校验新版安装器后，在交互终端运行下列命令。0.1.0 的旧脚本不含 quick，新的 quick 可以安装 0.1.0 的签名包。
+
+```bash
+bash install-panel.sh quick prod
+```
+
+Ubuntu 24.04 使用 root 时可确认安装缺少的依赖，其他 Linux 请先准备上述依赖。默认从 GitHub 最近 100 条发布记录中挑选版本号最高的稳定 panel-v 版本，忽略 Agent、草稿和预发布。可设置 FCP_PANEL_VERSION=0.1.0 指定版本。安装器固定发布公钥指纹并验证签名清单及安装包，安装器自身必须在运行前校验。
+
+- 现有客户端请提供原 bootstrap.json，可放在脚本旁或用 FCP_OSS_BOOTSTRAP 指定。若未提供且填写了域名，只有确认全新站点才会生成独立配置。使用新配置须重新构建客户端。
+- 新站的 identity 目录含公开 bootstrap.json、配置草稿 document.json 与私密 seed.b64。立即将私钥移到离线签名环境，按下文签名发布。严禁将私钥放到网站目录或上传 GitHub。仅安装面板不会发布客户端配置。
+- 已有反向代理时拒绝自动 HTTPS。新服务器先解析域名、开放 TCP 80/443，再选择 Caddy。它使用 Docker host 网络，证书存入独立卷，容器独立于面板启停。若验证失败，请查看 docker logs fcp-prod-https 以及 DNS、防火墙配置。面板本机端口默认 18080。
+- 管理员登录后按下文停用初始化凭据并备份。已有站点请使用 upgrade。
+
+
 ### 交互安装（推荐）
 
 将与客户端配套的公开 bootstrap.json 放在安装脚本旁边。按下文准备签名发布包，先用独立核验过的公钥验证脚本，再在服务器终端运行以下命令。可使用发布目录中的 release.pem 配合从可信渠道取得的公钥 DER SHA256 指纹（64 位小写十六进制，环境变量 FCP_PANEL_KEY_SHA256），也可以直接指定可信公钥路径。

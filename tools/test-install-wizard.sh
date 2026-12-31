@@ -50,3 +50,46 @@ grep -q panel.example.org sites/fastcat/Caddyfile.example
 test "$(cat sites/fastcat/.local/actions)" = $'install\nmanager'
 if bash install-panel.sh install;then exit 1;fi
 echo PASS
+
+# Exercise GitHub discovery and a new deployment without network or Docker.
+mkdir quick
+sed "s/a96da6ba1511593c3566fa2f3ec3f3a3e3338fcd41f598721a3b4ac48f154171/$FCP_PANEL_KEY_SHA256/" install-panel.sh >quick/install.sh
+cat >curl <<'SH'
+#!/bin/bash
+set -eu
+case "$*" in
+ *api.github.com*) echo '[{"tag_name":"agent-v9.9.9","draft":false,"prerelease":false},{"tag_name":"panel-v2.0.0","draft":false,"prerelease":true},{"tag_name":"panel-v1.0.0","draft":false,"prerelease":false}]';;
+ *panel-v1.0.0/*)
+   while [[ "$1" != https:* ]];do shift;done
+   cp "${1##*/}" "$3";;
+ *) exit 1;;
+esac
+SH
+cat >bin/fcp-config <<'SH'
+#!/bin/bash
+set -eu
+if [[ "$1" == init ]];then
+ mkdir "$2"
+ echo '{"api":"https://api.example.invalid"}' > "$2/document.json"
+ cp bootstrap.json "$2/"
+else test -s "$2";fi
+SH
+chmod +x curl bin/fcp-config
+tar czf fastcat-server-linux-amd64.tar.gz bin tools PANEL_VERSION
+sha256sum fastcat-server-linux-amd64.tar.gz >SHA256SUMS
+openssl dgst -sha256 -sign secret -out SHA256SUMS.sig SHA256SUMS
+python3 - <<'PY'
+import os,pty,subprocess,pathlib
+def run():
+    a,b=pty.openpty()
+    os.write(a,b"new.example.org\ny\nn\n")
+    return subprocess.call(["bash","quick/install.sh","quick","demo"],stdin=b)
+p=pathlib.Path("release.pem")
+original=p.read_bytes()
+p.write_bytes(b"invalid")
+assert run()!=0
+p.write_bytes(original)
+assert run()==0
+assert 'https://new.example.org' in pathlib.Path('sites/demo/identity/document.json').read_text()
+PY
+echo QUICK-PASS

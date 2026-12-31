@@ -3,11 +3,56 @@
 set -euo pipefail
 umask 077
 die(){ echo "$*" >&2; exit 1; }
+quick=no
+new_identity=no
+auto_https=no
+if [[ ${1:-} == quick ]];then
+ [[ -t 0 && $(uname -s) == Linux ]] || die "请在 Linux 交互终端运行"
+ quick=yes
+ shift
+ set -- setup "$@"
+ [[ ${2:-fastcat} =~ ^[a-z][a-z0-9-]{2,30}$ ]] || die "无效站点名"
+ site=${FCP_PANEL_HOME:-/opt/fastcat}/${2:-fastcat}
+ [[ ! -e "$site/current" && ! -e "$site/.local" ]] || die "站点已存在，请使用 upgrade"
+ packages=()
+ for pair in curl:curl python3:python3 openssl:openssl flock:util-linux tar:tar sha256sum:coreutils docker:docker.io;do
+   command -v "${pair%:*}" >/dev/null || packages+=("${pair#*:}")
+ done
+ if ! docker compose version >/dev/null 2>&1 && ! docker-compose version >/dev/null 2>&1;then
+   packages+=(docker-compose-v2)
+ fi
+ if (( ${#packages[@]} ));then
+   [[ $EUID == 0 && -r /etc/os-release ]] || die "请预装依赖 ${packages[*]}"
+   . /etc/os-release
+   [[ $ID == ubuntu && $VERSION_ID == 24.04 ]] || die "请预装依赖 ${packages[*]}，仅 Ubuntu 24.04 支持自动安装"
+   read -rp "安装缺少的依赖 ${packages[*]}？[y/N] " answer
+   [[ $answer == [yY] ]] || die "安装已取消"
+   apt-get update
+   apt-get install -y --no-remove "${packages[@]}"
+ fi
+ if ! docker info >/dev/null 2>&1;then
+   read -rp "Docker 不可用，启动 Docker 服务？[y/N] " answer
+   [[ $answer == [yY] ]] || die "请检查 Docker 服务和权限"
+   systemctl start docker
+ fi
+ repo=fastcat920/FastCat-Platform
+ if [[ -z ${FCP_PANEL_VERSION:-} ]];then
+   FCP_PANEL_VERSION=$(curl --proto '=https' -fsS --retry 2 "https://api.github.com/repos/$repo/releases?per_page=100" |
+     python3 -c 'import json,re,sys
+versions=[r["tag_name"][7:] for r in json.load(sys.stdin) if not r["draft"] and not r["prerelease"] and re.fullmatch(r"panel-v[0-9]+[.][0-9]+[.][0-9]+",r["tag_name"])]
+if not versions: sys.exit("未找到稳定面板版本，请用 FCP_PANEL_VERSION 指定版本")
+print(max(versions,key=lambda v:tuple(map(int,v.split(".")))))')
+ fi
+ [[ $FCP_PANEL_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "无效版本号"
+ export FCP_PANEL_VERSION
+ export FCP_PANEL_SOURCE="https://github.com/$repo/releases/download/panel-v$FCP_PANEL_VERSION"
+ echo "选用 FastCat Panel $FCP_PANEL_VERSION"
+fi
 wizard=no
 op=${1:-install}
 case "$op" in
  help|-h|--help)
-   echo "setup [站点] 交互安装 | check [站点] 首次安装预检 | install [站点] 非交互安装 | upgrade [站点] 升级"
+   echo "quick [站点] GitHub 快速安装 | setup [站点] 交互安装 | check [站点] 首次安装预检 | install [站点] 非交互安装 | upgrade [站点] 升级"
    exit 0;;
  setup) [[ -t 0 ]] || die "向导需要交互终端，请先下载脚本再运行";op=install;wizard=yes;;
  check|install|upgrade) ;;
@@ -37,6 +82,15 @@ case "$op" in
  install|check)
    [[ ! -e "$root/current" && ! -e "$root/.local" ]] || die "站点已存在，请使用 upgrade"
    if [[ $wizard == yes ]];then
+     if [[ $quick == yes ]];then
+       export FCP_PANEL_KEY_SHA256=a96da6ba1511593c3566fa2f3ec3f3a3e3338fcd41f598721a3b4ac48f154171
+       keydir=$(mktemp -d)
+       trap 'rm -rf "$keydir"' EXIT
+       curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "$source_dir/release.pem" -o "$keydir/release.pem"
+       fingerprint=$(openssl pkey -pubin -in "$keydir/release.pem" -outform DER | sha256sum | cut -d' ' -f1)
+       [[ $fingerprint == "$FCP_PANEL_KEY_SHA256" ]] || die "发布公钥不匹配"
+       FCP_PANEL_PUBLIC_KEY="$keydir/release.pem"
+     fi
      echo "FastCat · Linux $arch · $root"
      read -rp "面板域名（不含 https://，留空仅本机访问） " domain
      if [[ -n "$domain" ]];then
@@ -48,7 +102,11 @@ if len(d)>253 or not re.fullmatch(r'(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-
 PY
      fi
      if [[ -z ${FCP_OSS_BOOTSTRAP:-} && ! -s "$here/bootstrap.json" ]];then
-       read -rp "客户端配套 bootstrap.json 文件路径 " FCP_OSS_BOOTSTRAP
+       if [[ $quick == yes && -n $domain ]];then
+         read -rp "全新站点生成独立配置？已有客户端须选择 N 并提供原文件 [y/N] " answer
+         if [[ $answer == [yY] ]];then new_identity=yes;fi
+       fi
+       if [[ $new_identity == no ]];then read -rp "客户端配套 bootstrap.json 文件路径 " FCP_OSS_BOOTSTRAP;fi
      fi
      if [[ -z ${FCP_PANEL_PUBLIC_KEY:-} && ! -s "$here/release.pem" ]];then
        read -rp "已核验的面板发布公钥路径 " FCP_PANEL_PUBLIC_KEY
@@ -57,7 +115,7 @@ PY
    key=${FCP_PANEL_PUBLIC_KEY:-$here/release.pem}
    [[ -s "$key" ]] || die "缺少可信发布公钥，请指定 FCP_PANEL_PUBLIC_KEY"
    openssl pkey -pubin -in "$key" -noout || die "公钥格式错误"
-   if [[ -z ${FCP_PANEL_PUBLIC_KEY:-} || ${wizard:-} == yes ]];then
+   if [[ $quick == no && ( -z ${FCP_PANEL_PUBLIC_KEY:-} || $wizard == yes ) ]];then
      openssl dgst -sha256 -verify "$key" -signature "$0.sig" "$0" || die "安装器签名无效"
      if [[ -z ${FCP_PANEL_PUBLIC_KEY:-} ]];then
        fingerprint=$(openssl pkey -pubin -in "$key" -outform DER | sha256sum | cut -d' ' -f1)
@@ -68,11 +126,17 @@ PY
        [[ "$pin" == "$fingerprint" ]] || die "请指定可信公钥或正确的 FCP_PANEL_KEY_SHA256"
      fi
    fi
+   if [[ $new_identity == no ]];then
    [[ -s "${FCP_OSS_BOOTSTRAP:-$here/bootstrap.json}" ]] || die "缺少客户端配套 bootstrap.json"
-   export FCP_OSS_BOOTSTRAP=$(python3 -c 'import os,sys;print(os.path.abspath(sys.argv[1]))' "${FCP_OSS_BOOTSTRAP:-$here/bootstrap.json}")
+   FCP_OSS_BOOTSTRAP=$(python3 -c 'import os,sys;print(os.path.abspath(sys.argv[1]))' "${FCP_OSS_BOOTSTRAP:-$here/bootstrap.json}")
+   export FCP_OSS_BOOTSTRAP
+   else
+     FCP_OSS_BOOTSTRAP=""
+   fi
    python3 - "$FCP_OSS_BOOTSTRAP" "${FCP_STACK_PORT:-18080}" <<'PY'
 import sys,json,socket
-with open(sys.argv[1]) as f:
+if sys.argv[1]:
+  with open(sys.argv[1]) as f:
     if not json.load(f).get("oss",{}).get("public_key"): sys.exit("客户端配置缺少公钥")
 p=sys.argv[2]
 if not p.isascii() or not p.isdigit() or not 1024<=int(p)<=65535: sys.exit("端口范围 1024–65535")
@@ -102,6 +166,11 @@ if [[ $op == install ]];then
  done
 fi
 tmp=$(mktemp -d "$root/.stage.XXXXXXXX")
+if [[ $quick == yes ]];then
+ mv "$key" "$tmp/release.pem"
+ key="$tmp/release.pem"
+ rmdir "$keydir"
+fi
 trap 'rm -rf "$tmp"' EXIT
 
 fetch(){
@@ -130,6 +199,18 @@ if version(open(sys.argv[1]).read()) >= version(sys.argv[2]):
     sys.exit("A newer release is required. Use rollback for recovery.")
 PY
 else
+ if [[ $new_identity == yes ]];then
+   "$tmp/app/bin/fcp-config" init "$tmp/identity" "$name" "https://$domain/oss/fastcat.json"
+   python3 - "$tmp/identity/document.json" "$domain" <<'DOC'
+import sys,pathlib
+p=pathlib.Path(sys.argv[1])
+p.write_text(p.read_text().replace("api.example.invalid",sys.argv[2]).replace("www.example.invalid",sys.argv[2]))
+DOC
+   [[ ! -e "$root/identity" && ! -L "$root/identity" ]] || die "配置已存在，禁止覆盖"
+   mv "$tmp/identity" "$root/identity"
+   export FCP_OSS_BOOTSTRAP="$root/identity/bootstrap.json"
+   echo "新配置位于 $root/identity。请将 seed.b64 移至离线签名环境，仅分发 bootstrap.json。首次签名发布后客户端才可使用。"
+ fi
  "$tmp/app/bin/fcp-config" bootstrap "$FCP_OSS_BOOTSTRAP" >/dev/null
 fi
 for image in "${FCP_POSTGRES_IMAGE:-postgres:17-alpine}" "${FCP_PHP_IMAGE:-php:8.4-cli-alpine}";do
@@ -169,7 +250,29 @@ if [[ $wizard == yes ]];then
  echo "本机管理地址 http://127.0.0.1:$port/#/console"
  if [[ -n "$domain" ]];then
    printf '%s {\n    reverse_proxy 127.0.0.1:%s\n}\n' "$domain" "$port" > "$root/Caddyfile.example"
-   echo "请解析域名并将 $root/Caddyfile.example 合入 Caddy 配置，启用后访问 https://$domain/#/console"
+   if [[ $quick == yes ]];then
+     read -rp "域名已解析到本机，使用独立 Caddy 容器自动申请 HTTPS 并占用 80/443？已有反代请选择 N [y/N] " answer
+     if [[ $answer == [yY] ]];then
+       if python3 - <<'PORTS'
+import socket,sys
+for port in (80,443):
+    with socket.socket() as s:
+        try: s.bind(("",port))
+        except OSError: sys.exit("端口不可用，跳过 Caddy")
+PORTS
+       then
+       if docker run -d --restart unless-stopped --network host --name "fcp-$name-https" \
+         -v "$root/Caddyfile.example:/etc/caddy/Caddyfile:ro" -v "fcp-${name}_certs:/data" caddy:2-alpine &&
+         curl --noproxy '*' --resolve "$domain:443:127.0.0.1" -fsS --max-time 5 --retry 3 --retry-all-errors "https://$domain/v1/ready" >/dev/null;then
+         auto_https=yes
+         echo "HTTPS 已验证 https://$domain/#/console"
+       else
+         echo "HTTPS 尚未验证，请检查域名、端口及 docker logs fcp-$name-https"
+       fi
+       fi
+     fi
+   fi
+   if [[ $auto_https == no ]];then echo "请解析域名并将 $root/Caddyfile.example 合入 Caddy 配置，启用后访问 https://$domain/#/console";fi
  fi
  echo "创建管理员。如需重试请运行 $root/fastcat manager"
  "$root/fastcat" manager
