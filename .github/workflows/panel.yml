@@ -29,6 +29,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Verify panel bootstrap and reject altered installers
+        run: bash tools/test-get-panel.sh
       - name: Test installer wizard
         run: bash tools/test-install-wizard.sh
       - name: Build Linux bundles

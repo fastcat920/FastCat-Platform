@@ -10,11 +10,13 @@ Linux AMD64 或 ARM64 需要 Bash、Docker、支持 `up --wait` 的 Docker Compo
 
 ### GitHub 快速安装
 
-用独立可信渠道提供的 SHA256 校验新版安装器后，在交互终端运行下列命令。0.1.0 的旧脚本不含 quick，新的 quick 可以安装 0.1.0 的签名包。
+新站在 Linux 交互终端执行以下命令。需要 Bash、curl、OpenSSL 和 Python 3。
 
 ```bash
-bash install-panel.sh quick prod
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/fastcat920/FastCat-Platform/panel-v0.1.2/deploy/get-panel.sh)"
 ```
+
+固定入口通过 GitHub HTTPS 获取，内置面板公钥。它自动查找最新稳定面板，先验证安装器签名，再运行 quick。首次获取入口依赖对 GitHub 和该标签的信任。高安全环境可独立审查并保存引导脚本，后续运行本机副本。执行 `bash get-panel.sh --verify-only` 仅下载和验签，不安装。默认站点 prod。已有站点请使用下文 upgrade。
 
 Ubuntu 24.04 使用 root 时可确认安装缺少的依赖，其他 Linux 请先准备上述依赖。默认从 GitHub 最近 100 条发布记录中挑选版本号最高的稳定 panel-v 版本，忽略 Agent、草稿和预发布。可设置 FCP_PANEL_VERSION=0.1.0 指定版本。安装器固定发布公钥指纹并验证签名清单及安装包，安装器自身必须在运行前校验。
 
