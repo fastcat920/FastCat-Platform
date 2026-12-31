@@ -3,6 +3,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
+# A release is self-contained. Never fall back to a build tool on production.
+run_tool(){
+ local tool=$1
+ shift
+ if [[ -f PANEL_VERSION ]];then
+   "bin/$tool" "$@"
+ else
+   go run "./cmd/$tool" "$@"
+ fi
+}
 op=${1:?install, init, update-key, build, up, agents, status, manager, retire-bootstrap, backup, verify-backup, upgrade, rollback or down}
 name=${2:?unique local stack name}
 [[ "$name" =~ ^[a-z][a-z0-9-]{2,30}$ ]] || exit 2
@@ -26,7 +36,7 @@ if [[ "$op" == init ]];then
  : "${FCP_OSS_BOOTSTRAP:?path to the same public bootstrap as the native clients}"
  # Validate the public input first. An invalid file must not consume the name
  # or leave a partial set of private credentials on disk.
- bootstrap=$(go run ./cmd/fcp-config bootstrap "$FCP_OSS_BOOTSTRAP")
+ bootstrap=$(run_tool fcp-config bootstrap "$FCP_OSS_BOOTSTRAP")
  if [[ -n "${FCP_UPDATE_PUBLIC_KEY:-}" ]];then python3 tools/stack-settings.py check-update "$FCP_OSS_BOOTSTRAP";fi
  python3 tools/stack-settings.py init "$dir" "${FCP_STACK_PORT:-18080}"
  printf '%s\n' "$bootstrap" > "$dir/bootstrap.json"
@@ -65,7 +75,7 @@ if [[ "$op" == agents ]];then
  done
  chmod 755 "$candidate"
  bash -n "$candidate/install.sh"
- build=$(go run ./cmd/server -check-agent "$candidate")
+ build=$(run_tool server -check-agent "$candidate")
  [[ "$build" =~ ^[1-9][0-9]{0,17}$ && ! -e "$dir/agents/$build" && ! -L "$dir/agents/$build" ]] || { echo "Invalid or duplicate Agent build" >&2;exit 2; }
  if [[ -n "$agent_build" ]];then
    cmp "$dir/agents/$agent_build/release.pub" "$candidate/release.pub"
@@ -91,15 +101,20 @@ if [[ "$op" == build ]];then
  mkdir -p build/stack
  context=$(mktemp -d build/stack/context-XXXXXX)
  trap 'python3 -c "import shutil,sys;shutil.rmtree(sys.argv[1])" "$context"' EXIT
- go run ./cmd/fcp-config bootstrap "$dir/bootstrap.json" > "$context/bootstrap.json"
- go run ./cmd/contracts -check
- test -d apps/web/node_modules || (cd apps/web; npm ci --ignore-scripts --no-fund --no-audit)
- (cd apps/web; npm run build)
- flags="-s -w"
- if [[ "${FCP_LOCAL_ANNOTATIONS:-0}" == 1 && "$name" == local-demo ]]; then
-   flags+=" -X fastcat.local/platform/apps/web.previewHost=127.0.0.1:$FCP_STACK_PORT"
+ run_tool fcp-config bootstrap "$dir/bootstrap.json" > "$context/bootstrap.json"
+ if [[ -f PANEL_VERSION ]];then
+   [[ "$(cat bin/arch)" == "$arch" ]] || { echo 'Docker CPU does not match the release' >&2;exit 1; }
+   cp bin/{server,worker} "$context/"
+ else
+   go run ./cmd/contracts -check
+   test -d apps/web/node_modules || (cd apps/web; npm ci --ignore-scripts --no-fund --no-audit)
+   (cd apps/web; npm run build)
+   flags="-s -w"
+   if [[ "${FCP_LOCAL_ANNOTATIONS:-0}" == 1 && "$name" == local-demo ]]; then
+     flags+=" -X fastcat.local/platform/apps/web.previewHost=127.0.0.1:$FCP_STACK_PORT"
+   fi
+   CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -mod=readonly -tags web -ldflags="$flags" -trimpath -o "$context/" ./cmd/server ./cmd/worker
  fi
- CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -mod=readonly -tags web -ldflags="$flags" -trimpath -o "$context/" ./cmd/server ./cmd/worker
  cp deploy/control/{Dockerfile,init.sql} "$context/"
  chmod 644 "$context"/{bootstrap.json,init.sql}
  chmod 755 "$context"/{server,worker}
@@ -154,7 +169,7 @@ case "$op" in
    compose_stack up --no-build --no-recreate --wait --wait-timeout 100 db
    if [[ -n "$agent_build" ]];then
      src="$dir/agents/$agent_build"
-     [[ "$(go run ./cmd/server -check-agent "$src")" == "$agent_build" ]] || exit 2
+     [[ "$(run_tool server -check-agent "$src")" == "$agent_build" ]] || exit 2
      # Stream only public assets into a read-only API volume. Works even for
      # remote Docker daemons without access to the host settings directory.
      files=(install.sh release.pub amd64/{agent,agent.json,fastcat} arm64/{agent,agent.json,fastcat})

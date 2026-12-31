@@ -2,7 +2,68 @@
 
 用于单机隔离部署。一个环境包含 API、编译后的官网与管理台、后台任务和 PostgreSQL 17。控制台地址默认是 `http://127.0.0.1:18080/#/console`。只在主机回环开放 API 端口。任务进程和数据库均不发布端口。原生应用使用 HTTPS，手机上的回环地址指向手机本身。
 
-## 准备
+## 预编译安装（新站点）
+
+Linux AMD64 或 ARM64 需要 Bash、Docker、支持 `up --wait` 的 Docker Compose、Python 3、OpenSSL、flock、GNU tar 和 coreutils。远程下载还需 curl。使用有 Docker 访问权限且能写入安装目录的同一账号操作。目标机无需源码、Go、Node.js 或 npm。安装器按需拉取 PostgreSQL 17 与 PHP 8.4 基础镜像，在本地组装镜像。离线环境先载入这两个镜像。
+
+准备客户端使用的公开 `bootstrap.json` 和通过可信渠道核对过的面板发布公钥 `release.pem`。客户端签名私钥和面板发布私钥都留在签名环境。默认站点名为 fastcat，安装目录为 `/opt/fastcat/fastcat`。通过 `FCP_PANEL_HOME` 更改父目录。设置 `FCP_STACK_PORT` 可修改首次安装的回环端口。
+
+### 交互安装（推荐）
+
+将与客户端配套的公开 bootstrap.json 放在安装脚本旁边。按下文准备签名发布包，先用独立核验过的公钥验证脚本，再在服务器终端运行以下命令。可使用发布目录中的 release.pem 配合从可信渠道取得的公钥 DER SHA256 指纹（64 位小写十六进制，环境变量 FCP_PANEL_KEY_SHA256），也可以直接指定可信公钥路径。
+
+```bash
+export FCP_PANEL_PUBLIC_KEY=/etc/fastcat/release.pem
+openssl dgst -sha256 -verify "$FCP_PANEL_PUBLIC_KEY" -signature install-panel.sh.sig install-panel.sh &&
+  bash install-panel.sh check prod &&
+  bash install-panel.sh setup prod
+```
+
+check 检查依赖、Docker、配置基础字段、站点、数据卷和端口，不创建站点。setup 可单独运行，输入域名或留空，安装完成后按提示创建管理员。域名只用于生成站点目录中的 Caddyfile.example。配置 DNS、合入 Caddy 配置并确认 HTTPS 可用后，登录管理台，再按下方命令停用初始化凭据并备份。管理员创建失败时直接执行站点目录中的 fastcat manager，无需重装。
+
+### 非交互安装
+
+
+从同一个 `panel-vX.Y.Z` Release 下载 `install-panel.sh`、`install-panel.sh.sig`、`SHA256SUMS`、`SHA256SUMS.sig` 和本机架构的压缩包，放在同一目录。先验证安装脚本，再执行安装。下面以站点 prod 为例。
+
+```bash
+export FCP_OSS_BOOTSTRAP=/etc/fastcat/bootstrap.json
+export FCP_PANEL_PUBLIC_KEY=/etc/fastcat/release.pem
+openssl dgst -sha256 -verify "$FCP_PANEL_PUBLIC_KEY" -signature install-panel.sh.sig install-panel.sh &&
+  bash install-panel.sh install prod
+```
+
+也可仅下载并验证脚本，设置 `FCP_PANEL_SOURCE` 为该版本公开 HTTPS 下载目录或本地目录，由脚本下载并验证清单及匹配的安装包。私有仓库请先通过已授权的下载工具获取文件。设置 `FCP_PANEL_VERSION` 可指定必须匹配的版本号。若需分发 Agent，可在安装前设置 `FCP_STACK_AGENT_DIR` 指向独立签名的双架构目录。
+
+```bash
+fc=/opt/fastcat/prod/fastcat
+"$fc" status
+"$fc" manager
+# 配置 HTTPS 反向代理至 127.0.0.1:18080，使用具名管理员登录后执行
+"$fc" retire-bootstrap
+"$fc" backup
+```
+
+### 更新与恢复
+
+在新版下载目录中使用原站点保存的公钥验证安装脚本。安装器拒绝重复安装、相同版本和降级安装。升级先做数据库快照并在独立环境恢复验证，再更新应用和 Worker。保留站点私有目录、数据库卷和已部署的 Agent。
+
+```bash
+openssl dgst -sha256 -verify /opt/fastcat/prod/release.pem -signature install-panel.sh.sig install-panel.sh &&
+  bash install-panel.sh upgrade prod
+# 需要时，确认数据库兼容后回退应用镜像
+/opt/fastcat/prod/fastcat rollback
+```
+
+`rollback` 不倒退数据库、发布工具或已安装版本号。离线保存站点的 `.local/stacks/prod`、公钥与数据库备份。异常中断时先检查状态和日志，保留原卷及私有目录。若首次安装已初始化但未生成镜像，可用 `fastcat build`、`fastcat up` 继续。若升级失败，修复原因后可在已核验的 `releases/<版本>` 目录执行 `bash tools/stack.sh upgrade prod`，成功后将站点 current 软链切向该目录。既有源码站点继续走下方原升级流程，不能用 install 覆盖。
+
+### 构建与发布
+
+GitHub Actions 中手动运行 FastCat Panel，选 main 和三段数字版本号。默认只生成候选包，并在 Linux 上使用临时密钥测试拒绝篡改、首次安装、重复保护、模拟升级、回退和就绪检查。正式发布需在 panel-release 环境中配置独立的 RSA PEM 私钥 `FCP_PANEL_SIGNING_PEM`，并选中 publish。发布为独立的 panel-v 版本，不覆盖 Agent 最新版本。首次发布前通过可信渠道分发对应公钥。
+
+本地执行 `bash tools/package-panel.sh 1.0.0` 生成 `build/panel-1.0.0`。将 `deploy/install-panel.sh` 复制到包目录后，在 Linux 运行 `bash tools/test-panel-package.sh build/panel-1.0.0`。本地构建产物默认未签名，不能直接用于正式安装。
+
+## 从源码部署的准备
 
 从仓库根目录运行。需要 Go 1.26、Node.js 与 npm、Python 3、Bash、tar、sha256sum 或 shasum、Docker、支持 `up --wait` 的 Compose 和匹配架构的 `postgres:17-alpine`、`php:8.4-cli-alpine` 本地镜像。首次构建前执行 `docker pull postgres:17-alpine` 和 `docker pull php:8.4-cli-alpine`。也可通过 `FCP_PHP_IMAGE` 指定已验证的 PHP CLI Alpine 镜像摘要。构建会离线检查云资源模块所需的 PHP 和扩展。可将 `FCP_POSTGRES_IMAGE` 指向已验证并下载的 PostgreSQL 17 Alpine 镜像摘要。若 Docker 没有 Compose 插件，脚本也会查找 `build/tools/docker-compose` 和 PATH 中的 `docker-compose`。
 

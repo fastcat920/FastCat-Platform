@@ -1,0 +1,84 @@
+name: FastCat Panel
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semantic version, e.g. 1.2.3'
+        required: true
+        type: string
+      publish:
+        description: Publish a signed release after smoke tests
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: panel-release
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test installer wizard
+        run: bash tools/test-install-wizard.sh
+      - name: Build Linux bundles
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          bash tools/package-panel.sh "$VERSION"
+          cp deploy/install-panel.sh "build/panel-$VERSION/"
+      - name: Test the local install, verified upgrade and rollback
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash tools/test-panel-package.sh "build/panel-$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: panel-candidates
+          path: build/panel-${{ inputs.version }}/
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    environment: panel-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: panel-candidates
+      - name: Sign verified bundles and installer
+        env:
+          KEY: ${{ secrets.FCP_PANEL_SIGNING_PEM }}
+        run: |
+          set -euo pipefail
+          umask 077
+          sha256sum -c SHA256SUMS
+          test -n "$KEY"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$KEY" >"$key"
+          unset KEY
+          openssl pkey -in "$key" -pubout -out release.pem
+          for file in SHA256SUMS install-panel.sh; do
+            openssl dgst -sha256 -sign "$key" -out "$file.sig" "$file"
+            openssl dgst -sha256 -verify release.pem -signature "$file.sig" "$file"
+          done
+      - name: Publish without changing the latest Agent release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh release create "panel-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "FastCat Panel $VERSION" --generate-notes fastcat-server-linux-*.tar.gz \
+            SHA256SUMS SHA256SUMS.sig install-panel.sh install-panel.sh.sig release.pem
