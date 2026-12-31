@@ -82,7 +82,7 @@ python3 - <<'PY'
 import os,pty,subprocess,pathlib
 def run():
     a,b=pty.openpty()
-    os.write(a,b"new.example.org\ny\nn\n")
+    os.write(a,b"new.example.org\nn\n")
     return subprocess.call(["bash","quick/install.sh","quick","demo"],stdin=b)
 p=pathlib.Path("release.pem")
 original=p.read_bytes()

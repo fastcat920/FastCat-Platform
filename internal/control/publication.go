@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"net/http"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 )
 
 const registrySchema = `
+CREATE TABLE IF NOT EXISTS panel_bootstrap(singleton boolean PRIMARY KEY CHECK(singleton),document bytea NOT NULL);
 CREATE TABLE IF NOT EXISTS discovery_drafts(
  deployment text PRIMARY KEY, id bigserial NOT NULL, base bigint NOT NULL, apis jsonb NOT NULL, targets jsonb NOT NULL, actor text NOT NULL
 );
@@ -61,6 +63,8 @@ func (s *Server) ConfigurePublic(b remote.Bootstrap) error {
 
 func (s *Server) publicationRoutes(m *http.ServeMux) {
 	s.releaseRoutes(m)
+	m.HandleFunc("GET /v1/admin/releases/bootstrap", s.wrap(s.bootstrapDesk, "admin"))
+	m.HandleFunc("POST /v1/admin/releases/bootstrap", s.wrap(s.bootstrapDesk, "admin"))
 	m.HandleFunc("GET /oss/fastcat-v2.json", s.discoveryFile)
 	m.HandleFunc("GET /v1/admin/discovery", s.wrap(s.discoveryDesk, "admin"))
 	m.HandleFunc("POST /v1/admin/discovery", s.wrap(s.discoveryDesk, "admin"))
@@ -192,6 +196,18 @@ func (s *Server) publication(q *request, commit bool) (any, error) {
 	e = pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		if _, e := tx.Exec(q, "SELECT pg_advisory_xact_lock(62381114)"); e != nil {
 			return e
+		}
+		if s.BootstrapSetup {
+			var active []byte
+			e := tx.QueryRow(q, "SELECT document FROM panel_bootstrap WHERE singleton").Scan(&active)
+			if e == nil {
+				var current publicBootstrap
+				if remote.Decode(active, &current) != nil || !reflect.DeepEqual(current.OSS, *b) {
+					return conflict
+				}
+			} else if !errors.Is(e, pgx.ErrNoRows) {
+				return e
+			}
 		}
 		var head int64
 		var digest string

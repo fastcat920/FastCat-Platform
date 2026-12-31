@@ -41,6 +41,7 @@ if [[ "$op" == init ]];then
  python3 tools/stack-settings.py init "$dir" "${FCP_STACK_PORT:-18080}"
  printf '%s\n' "$bootstrap" > "$dir/bootstrap.json"
  if [[ -n "${FCP_UPDATE_PUBLIC_KEY:-}" ]];then python3 tools/stack-settings.py update-key "$dir";fi
+ if [[ ${FCP_BOOTSTRAP_SETUP:-0} == 1 ]];then echo FCP_BOOTSTRAP_SETUP=1 >>"$dir/api.env";fi
  echo "Settings created in $dir. Back up securely."
  exit
 fi

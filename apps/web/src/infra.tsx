@@ -170,7 +170,12 @@ export function Releases({ config = false }: { config?: boolean }) {
           </button>
         ))}
       </div>
-      {tab === 'basic' && <ClientFeatures />}
+      {tab === 'basic' && (
+        <>
+          <ClientFeatures />
+          <BootstrapSettings />
+        </>
+      )}
       {tab === 'targets' && (
         <Suspense fallback={<p>正在加载发布目标…</p>}>
           <CloudTargets page="cloudConfig" systemTargets />
@@ -269,6 +274,115 @@ function ConfigHistory() {
     </Card>
   )
 }
+function BootstrapSettings() {
+  const path = '/v1/admin/releases/bootstrap'
+  const { api, reload, notify } = useApp()
+  const { data, message } = useLoad<{ document: string; can_import: boolean }>(path)
+  const { busy, run } = useTask()
+  const [open, show] = useState(false)
+  const [draft, set] = useState('')
+  if (!data || message) return message
+  const current = data.document && JSON.parse(data.document).oss
+  const next = draft && JSON.parse(draft).oss
+  function close() {
+    set('')
+    show(false)
+  }
+  return (
+    <Card
+      title="客户端引导配置（V1）"
+      extra={
+        <div className="actions">
+          {current && (
+            <button
+              onClick={() => {
+                const a = document.createElement('a')
+                a.href = URL.createObjectURL(new Blob([data.document], { type: 'application/json' }))
+                a.download = 'bootstrap.json'
+                a.click()
+                setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+              }}
+            >
+              导出配置
+            </button>
+          )}
+          {data.can_import && <button onClick={() => show(true)}>导入原配置</button>}
+        </div>
+      }
+    >
+      {current ? (
+        <>
+          <Line label="站点标识">{current.deployment}</Line>
+          <Line label="配置地址">{current.urls.join(' · ')}</Line>
+        </>
+      ) : (
+        <p>尚未配置引导文件</p>
+      )}
+      {data.can_import && (
+        <p className="caption">
+          新站可直接导出。已有客户端请在首次发布前导入原 bootstrap.json，继续使用原签名私钥。
+        </p>
+      )}
+      {open && (
+        <Modal drawer title="导入原配置" close={close} locked={busy}>
+          <p>仅导入一次。请核对站点和地址，不要上传私钥。导入后新站自动生成的签名密钥将不再适用。</p>
+          <input
+            type="file"
+            aria-label="选择原 bootstrap.json"
+            accept=".json"
+            disabled={busy}
+            onChange={(e) => {
+              set('')
+              const file = e.target.files?.[0]
+              if (!file) return
+              run(async () => {
+                try {
+                  if (file.size > 32768) throw Error()
+                  const raw = await file.text()
+                  const obj = JSON.parse(raw)
+                  const b = obj.oss
+                  if (
+                    Object.keys(obj).length !== 1 ||
+                    !b ||
+                    Object.keys(b).sort().join() !== 'deployment,minimum,public_key,urls' ||
+                    typeof b.deployment !== 'string' ||
+                    !Array.isArray(b.urls) ||
+                    !b.urls.every((u: unknown) => typeof u === 'string')
+                  )
+                    throw Error()
+                  set(raw)
+                } catch {
+                  notify('请选择有效的公开 bootstrap.json 文件', true)
+                }
+              })
+            }}
+          />
+          {next && (
+            <>
+              <Line label="将导入站点">{next.deployment}</Line>
+              <Line label="配置地址">{next.urls.join(' · ')}</Line>
+              <button
+                className="primary"
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await api.request(path, { document: draft })
+                    close()
+                    reload()
+                    notify('引导配置已导入，请使用原签名密钥发布配置')
+                  })
+                }
+              >
+                确认导入并替换
+              </button>
+            </>
+          )}
+        </Modal>
+      )}
+    </Card>
+  )
+}
+
 function RemoteConfig() {
   const { visit, can } = useSpace()
   const link = can('versions') ? <button onClick={() => visit('versions')}>前往版本发布</button> : null

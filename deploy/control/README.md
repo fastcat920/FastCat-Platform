@@ -20,7 +20,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/fastcat920/FastCat-Platf
 
 Ubuntu 24.04 使用 root 时可确认安装缺少的依赖，其他 Linux 请先准备上述依赖。默认从 GitHub 最近 100 条发布记录中挑选版本号最高的稳定 panel-v 版本，忽略 Agent、草稿和预发布。可设置 FCP_PANEL_VERSION=0.1.0 指定版本。安装器固定发布公钥指纹并验证签名清单及安装包，安装器自身必须在运行前校验。
 
-- 现有客户端请提供原 bootstrap.json，可放在脚本旁或用 FCP_OSS_BOOTSTRAP 指定。若未提供且填写了域名，只有确认全新站点才会生成独立配置。使用新配置须重新构建客户端。
+- 新版 quick 和 setup 在缺少公开配置时自动初始化，无需输入路径。保留原客户端时，安装前可通过 FCP_OSS_BOOTSTRAP 或脚本旁的 bootstrap.json 复用原文件。安装后也可登录「客户端基础配置 → 基础设置 → 客户端引导配置（V1）」核对站点、导出配置，或在自动生成站点首次发布前一次性导入原文件。数据库中的导入记录优先于初始文件，请随数据库备份并另存导出的配置。旧签名私钥仍由原签名环境保管，导入不会恢复历史发布或 V2。无域名时使用占位地址，须先导入正式配置再接入客户端。
 - 新站的 identity 目录含公开 bootstrap.json、配置草稿 document.json 与私密 seed.b64。立即将私钥移到离线签名环境，按下文签名发布。严禁将私钥放到网站目录或上传 GitHub。仅安装面板不会发布客户端配置。
 - 已有反向代理时拒绝自动 HTTPS。新服务器先解析域名、开放 TCP 80/443，再选择 Caddy。它使用 Docker host 网络，证书存入独立卷，容器独立于面板启停。若验证失败，请查看 docker logs fcp-prod-https 以及 DNS、防火墙配置。面板本机端口默认 18080。
 - 管理员登录后按下文停用初始化凭据并备份。已有站点请使用 upgrade。

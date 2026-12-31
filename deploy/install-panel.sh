@@ -102,11 +102,9 @@ if len(d)>253 or not re.fullmatch(r'(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-
 PY
      fi
      if [[ -z ${FCP_OSS_BOOTSTRAP:-} && ! -s "$here/bootstrap.json" ]];then
-       if [[ $quick == yes && -n $domain ]];then
-         read -rp "全新站点生成独立配置？已有客户端须选择 N 并提供原文件 [y/N] " answer
-         if [[ $answer == [yY] ]];then new_identity=yes;fi
-       fi
-       if [[ $new_identity == no ]];then read -rp "客户端配套 bootstrap.json 文件路径 " FCP_OSS_BOOTSTRAP;fi
+       new_identity=yes
+       export FCP_BOOTSTRAP_SETUP=1
+       echo "将自动生成新站配置。已有客户端请在首次发布前进入客户端基础配置导入原 bootstrap.json。"
      fi
      if [[ -z ${FCP_PANEL_PUBLIC_KEY:-} && ! -s "$here/release.pem" ]];then
        read -rp "已核验的面板发布公钥路径 " FCP_PANEL_PUBLIC_KEY
@@ -200,6 +198,11 @@ if version(open(sys.argv[1]).read()) >= version(sys.argv[2]):
 PY
 else
  if [[ $new_identity == yes ]];then
+   if [[ -z $domain ]];then
+     echo "仅本机部署使用占位地址，接入客户端前请在后台导入正式配置。"
+     domain=config.example.invalid
+     local_identity=yes
+   fi
    "$tmp/app/bin/fcp-config" init "$tmp/identity" "$name" "https://$domain/oss/fastcat.json"
    python3 - "$tmp/identity/document.json" "$domain" <<'DOC'
 import sys,pathlib
@@ -208,6 +211,7 @@ p.write_text(p.read_text().replace("api.example.invalid",sys.argv[2]).replace("w
 DOC
    [[ ! -e "$root/identity" && ! -L "$root/identity" ]] || die "配置已存在，禁止覆盖"
    mv "$tmp/identity" "$root/identity"
+   if [[ ${local_identity:-no} == yes ]];then domain="";fi
    export FCP_OSS_BOOTSTRAP="$root/identity/bootstrap.json"
    echo "新配置位于 $root/identity。请将 seed.b64 移至离线签名环境，仅分发 bootstrap.json。首次签名发布后客户端才可使用。"
  fi

@@ -67,6 +67,7 @@ type Server struct {
 	Offers             operations.Catalog
 	Mailer             VerificationSender
 	Diagnostics        []api.DiagnosticTarget
+	BootstrapSetup     bool
 	distribution       atomic.Pointer[remote.Bootstrap]
 	discoveryConfig    atomic.Pointer[discoveryConfig]
 	downloadWake       chan struct{}

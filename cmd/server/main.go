@@ -171,6 +171,10 @@ func main() {
 				log.Fatal("invalid discovery bootstrap or signing file")
 			}
 		}
+		s.BootstrapSetup = os.Getenv("FCP_BOOTSTRAP_SETUP") == "1"
+		if err := s.RestoreBootstrap(ctx); err != nil {
+			log.Fatal("cannot restore imported public bootstrap")
+		}
 		if endpoint, token := os.Getenv("FCP_MAIL_URL"), os.Getenv("FCP_MAIL_TOKEN"); endpoint != "" || token != "" {
 			if token == s.Admin || strings.EqualFold(token, os.Getenv("FCP_SEED")) || strings.EqualFold(token, os.Getenv("FCP_CA_SEED")) || strings.EqualFold(token, os.Getenv("FCP_PAYMENT_KEY")) {
 				log.Fatal("mail requires separate credentials")
