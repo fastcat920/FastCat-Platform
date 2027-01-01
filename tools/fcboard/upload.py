@@ -252,11 +252,18 @@ def automatic(old, dg, settings, review, hashes, data_only=False):
     counts = review_counts(old,dg)
     counts.update(panel_sha256=hashes[0],devices_sha256=hashes[1])
     pool = old['v2_node_entry_pool']
-    if data_only: counts['data_only']='1'
+    if data_only:
+        counts['data_only']='1'
+        counts['pending_withdrawals']=str(sum(1 for key in ('v2_balance_ledger','v2_commission_ledger')
+            for row in old[key] if row['type']=='withdrawal' and row['status'] in ('pending','processing')))
+        counts['pending_postings']=str(sum(1 for key in ('v2_balance_ledger','v2_commission_ledger')
+            for row in old[key] if row['status'] in ('pending','processing')))
     required = {str(r['id']) for r in pool if not r.get('host')}
     counts['missing_hosts'] = str(len(required))
     if not review:
         return dict(review=counts)
+    if data_only and int(counts['pending_postings']):
+        return dict(blocked='有未结清流水（含提现 %s 笔），请在旧系统处理后重新导出备份。' % counts['pending_withdrawals'])
     supplemental = review.get('addresses', {})
     if not isinstance(supplemental,dict) or set(supplemental)-{'entry_hosts'}:
         return dict(blocked='请选择旧面板导出的入口地址清单，不能上传密钥或完整冻结资料。')
@@ -280,7 +287,8 @@ def automatic(old, dg, settings, review, hashes, data_only=False):
                 for n in old.get('v2_server_'+kind,[])]
     raw = dict(**old,**dg,entry_hosts=hosts,source='fcboard-dual-'+str(cut),captured=cut,
                policy=dict(timezone='Asia/Shanghai',currency='CNY',reset_traffic_method=review['reset']),
-               opening_balances=openings(old),verified_sessions=[],traffic_barriers=barriers,
+               opening_balances=([dict(user_id=u['id'],balance=u['balance'],commission=u['commission_balance'])
+                   for u in old['v2_user']] if data_only else openings(old)),verified_sessions=[],traffic_barriers=barriers,
                referral_terms=terms(old,settings,cut,review))
     if data_only:
         raw['source']='fcboard-data-'+str(cut)

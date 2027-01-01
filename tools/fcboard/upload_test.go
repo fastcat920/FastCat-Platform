@@ -32,3 +32,17 @@ func TestLargeCompressedBackup(t *testing.T) {
 		t.Fatalf("preview failed: %s %v", out, err)
 	}
 }
+
+func TestBoundedConversion(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want error
+	}{
+		{"print('x'*65536)", ErrOutputLimit},
+		{"raise MemoryError", ErrMemory},
+	} {
+		if _, err := convert(t.Context(), nil, tc.code, 128, 768); err != tc.want {
+			t.Fatalf("got %v, want %v", err, tc.want)
+		}
+	}
+}

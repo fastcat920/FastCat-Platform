@@ -65,12 +65,17 @@ def project(raw,integer,number_or,flag,Invalid):
             order_id=number_or(r,'order_id'),status=r['status'],name=t['name'],discount_type=t['discount_type'],
             discount_value=integer(t,'discount_value'),first_order_only=flag(t,'first_order_only'),
             stackable=flag(t,'stackable'),enabled=flag(t,'enabled'),plan_ids=ids(t['plan_ids']),periods=sorted(seq(t['periods']))))
+    def gift_users(value):
+        # Old controller encoded the array before the model's JSON cast.
+        if isinstance(value,str) and value.lstrip().startswith('"'):
+            return json.loads(value)
+        return value
     cards=[]
     for r in raw['v2_giftcard']:
         code=r['code']
         cards.append(dict(**values(r,'id','type','created_at'),**nums(r,'value','plan_id','started_at','ended_at'),
             digest=digest(code),supported=bool(re.fullmatch('[a-zA-Z0-9]{16}',code)),suffix=code[-4:] if len(code)>8 else '',
-            name=r['name'] or '',limit_use=number_or(r,'limit_use',None),used_user_ids=ids(r['used_user_ids'])))
+            name=r['name'] or '',limit_use=number_or(r,'limit_use',None),used_user_ids=ids(gift_users(r['used_user_ids']))))
     uses=[dict(**values(r,'id','giftcard_id','user_id','type','redeemed_at'),**nums(r,'value','plan_id'),
             digest=digest(r['code_snapshot']),name_snapshot=r['name_snapshot'] or '') for r in raw['v2_giftcard_redemption']]
     articles=[]

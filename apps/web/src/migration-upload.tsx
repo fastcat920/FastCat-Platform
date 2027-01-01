@@ -7,6 +7,7 @@ type Report = {
   plans?: number
   orders?: number
   legacy_devices?: number
+  archived_entries?: number
   legacy_nodes?: number
   issues?: { code: string; legacy_id: number }[]
 }
@@ -48,6 +49,7 @@ function Summary({ r }: { r: Report }) {
       <span>权限组 {r.groups ?? 0}</span>
       <span>设备 {r.legacy_devices ?? 0}</span>
       <span>订单 {r.orders ?? 0}</span>
+      {!!r.archived_entries && <span>已归档流水 {r.archived_entries} 笔</span>}
       {!!r.legacy_nodes && <span>旧节点 {r.legacy_nodes}</span>}
     </div>
   )
@@ -147,7 +149,14 @@ function Review({
         </div>
       )}
       {error && <p role="alert">{error}</p>}
-      <fieldset disabled={busy || !enabled}>
+      {only && <p>以停写时账户余额和佣金为期初。历史流水单独归档，不再计入余额。</p>}
+      {Number(counts.pending_postings) > 0 && (
+        <p role="alert">
+          有 {counts.pending_postings} 笔未结清流水，其中提现 {counts.pending_withdrawals}{' '}
+          笔。请在旧系统核实并结清，再重新导出面板库。
+        </p>
+      )}
+      <fieldset disabled={busy || !enabled || Number(counts.pending_postings) > 0}>
         <legend>确认旧系统设置</legend>
         <div className="migrationFiles">
           <label>

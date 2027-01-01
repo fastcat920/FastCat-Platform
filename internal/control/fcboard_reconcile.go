@@ -306,8 +306,13 @@ func (r *fcReadback) finance(x *FCBoardSnapshot) {
 	for _, v := range x.Finance.Entries {
 		entries.add(v.User, v.Pocket, v.ID, v.Key, v)
 	}
-	r.same("postings", entries, `SELECT jsonb_build_array(u.legacy_id,m.pocket,m.legacy_id,m.source_key,m.original)
+	if x.DataOnly {
+		r.same("archived_postings", entries, `SELECT jsonb_build_array(legacy_user,pocket,legacy_id,source_key,original) FROM fcboard_ledger_archive WHERE source=$1`)
+		r.zero("no_replayed_postings", `SELECT count(*) FROM money_ledger m JOIN fcboard_users u USING(account_id) WHERE u.source=$1 AND m.event <> 'history_opening'`, r.src)
+	} else {
+		r.same("postings", entries, `SELECT jsonb_build_array(u.legacy_id,m.pocket,m.legacy_id,m.source_key,m.original)
         FROM fcboard_postings m JOIN fcboard_users u USING(account_id) WHERE u.source=$1 AND m.source=$1`)
+	}
 	products := make(map[int64]FCBoardPlan, len(x.Rights.Plans))
 	for _, p := range x.Rights.Plans {
 		products[p.ID] = p

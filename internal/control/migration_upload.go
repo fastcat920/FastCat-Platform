@@ -181,16 +181,31 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 	}
 	raw, e := convert(ctx, files)
 	if e != nil {
+		switch e {
+		case fcboard.ErrOutputLimit:
+			return migrationBlock("转换后的迁移快照超过服务端容量上限，请核查源库体量。"), nil
+		case fcboard.ErrMemory:
+			return migrationBlock("迁移转换器内存不足，请检查服务器可用内存及进程限制。"), nil
+		case context.DeadlineExceeded:
+			return migrationBlock("备份转换超时，尚未写入。"), nil
+		}
+		if s.FCBoard.dataOnly() {
+			return migrationBlock("备份转换失败，请检查旧面板表结构、字段类型和停写时间。无需提供冻结资料。"), nil
+		}
 		return migrationBlock("解析失败，请核对 MySQL 备份、PostgreSQL COPY 备份和冻结资料的格式及控制数，并检查解压大小和服务器资源"), nil
 	}
 	var converted struct {
 		Review   map[string]string `json:"review"`
 		Blocked  string            `json:"blocked"`
-		Snapshot json.RawMessage   `json:"snapshot"`
+		Snapshot *FCBoardSnapshot  `json:"snapshot"`
 		Missing  []string          `json:"missing"`
 		Counts   map[string]int    `json:"counts"`
 	}
-	if json.Unmarshal(raw, &converted) != nil {
+	// Only decode the output of our embedded, typed projection here. The
+	// external snapshot decoder still uses strictjson for untrusted snapshots.
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&converted) != nil || decoder.Decode(new(any)) != io.EOF {
 		return nil, bad
 	}
 	if converted.Blocked != "" {
@@ -202,21 +217,21 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 	if len(converted.Missing) > 0 {
 		return map[string]any{"missing": converted.Missing, "counts": converted.Counts}, nil
 	}
-	x, e := DecodeFCBoard(bytes.NewReader(converted.Snapshot))
-	if e != nil || !fcComplete(&x) || !x.Handoff.Direct {
+	if !fcComplete(converted.Snapshot) || !converted.Snapshot.Handoff.Direct {
 		return migrationBlock("快照不完整，无法迁移"), nil
 	}
 	if !s.FCBoard.canImport() {
 		return migrationBlock("请先在服务端配置独立迁移密钥、旧网关密钥和兼容期限"), nil
 	}
-	report, e := s.ImportFCBoard(ctx, &x, false)
+	x := converted.Snapshot
+	report, e := s.ImportFCBoard(ctx, x, false)
 	if e != nil {
 		return map[string]any{"blocked": "预检未通过，请检查时间、关联数据及导入冲突", "report": report}, nil
 	}
 	if report.Replay {
 		return migrationBlock("该快照已迁入，请查看历史记录"), nil
 	}
-	p := &pendingMigration{ID: id(), Report: report, owner: q.token, data: &x}
+	p := &pendingMigration{ID: id(), Report: report, owner: q.token, data: x}
 	m.current = p
 	m.schedule(p, 10*time.Minute)
 	return *p, nil

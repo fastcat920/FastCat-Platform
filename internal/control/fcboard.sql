@@ -52,6 +52,14 @@ CREATE TABLE IF NOT EXISTS fcboard_orders(
 );
 CREATE UNIQUE INDEX IF NOT EXISTS fcboard_provider_receipt ON fcboard_orders(source,payment_id,reference)
  WHERE payment_id>0 AND reference<>'';
+-- Historical evidence only. The old owner may no longer exist.
+CREATE TABLE IF NOT EXISTS fcboard_ledger_archive(
+ source text NOT NULL REFERENCES fcboard_import, legacy_user bigint NOT NULL,
+ pocket text NOT NULL CHECK (pocket IN ('balance','commission')), legacy_id bigint NOT NULL,
+ source_key text NOT NULL, original jsonb NOT NULL,
+ PRIMARY KEY(source,pocket,legacy_id), UNIQUE(source,pocket,source_key)
+);
+CREATE INDEX IF NOT EXISTS fcboard_archive_owner ON fcboard_ledger_archive(source,legacy_user);
 CREATE TABLE IF NOT EXISTS fcboard_postings(
  source text NOT NULL REFERENCES fcboard_import, account_id text NOT NULL REFERENCES accounts,
  pocket text NOT NULL, legacy_id bigint NOT NULL, source_key text NOT NULL, original jsonb NOT NULL,

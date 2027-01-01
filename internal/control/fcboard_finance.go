@@ -4,6 +4,7 @@ import (
 	"fastcat.local/platform/api"
 	"fastcat.local/platform/internal/pricing"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"regexp"
 	"sort"
 	"strings"
@@ -217,6 +218,33 @@ func (job *fcImport) importFinance() error {
 // Do not replay paid orders or promotions. Reconstruct only audited ledger
 // postings, reconcile both independent pockets, and set each balance once.
 func (job *fcImport) importWallets(v *FCBoardFinance, orders map[int64]FCBoardOrder) error {
+	if job.data.DataOnly {
+		// The old wallet totals already include every settled posting. Keep the
+		// source IDs and amounts for audit, even for removed historical accounts.
+		for _, row := range v.Entries {
+			if row.Status == "pending" || row.Status == "processing" {
+				job.report.issue(row.ID, "posting_in_flight")
+				continue
+			}
+			if row.ID <= 0 || row.User < 0 || row.Created <= 0 || row.Created > job.data.Captured || row.Key == "" || row.Pocket != "commission" && row.Pocket != "balance" {
+				job.report.issue(row.ID, "invalid_posting")
+			}
+		}
+		if len(job.report.Issues) > 0 {
+			return nil
+		}
+		n, err := job.tx.CopyFrom(job, pgx.Identifier{"fcboard_ledger_archive"}, []string{"source", "legacy_user", "pocket", "legacy_id", "source_key", "original"}, pgx.CopyFromSlice(len(v.Entries), func(i int) ([]any, error) {
+			row := v.Entries[i]
+			return []any{job.data.Source, row.User, row.Pocket, row.ID, row.Key, row}, nil
+		}))
+		if err != nil {
+			return err
+		}
+		job.report.ArchivedEntries = int(n)
+		copyFinance := *v
+		copyFinance.Entries = nil
+		v = &copyFinance
+	}
 	type pocket struct {
 		user int64
 		kind string
@@ -251,6 +279,9 @@ func (job *fcImport) importWallets(v *FCBoardFinance, orders map[int64]FCBoardOr
 			initial, current int64
 		}{{"balance", w.InitialBalance, w.Balance}, {"commission", w.InitialCommission, w.Commission}} {
 			p := pocket{w.User, money.kind}
+			if job.data.DataOnly {
+				money.initial = money.current
+			}
 			if money.initial < 0 || money.current < 0 || money.initial > fcMaxValue || money.current > fcMaxValue {
 				r.issue(w.User, "invalid_wallet_amount")
 				continue

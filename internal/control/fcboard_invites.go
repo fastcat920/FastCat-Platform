@@ -218,45 +218,47 @@ func (job *fcImport) importReferralHistory(parents map[int64]int64) error {
 			job.report.issue(o.ID, "commission_breakdown_mismatch")
 		}
 	}
-	// FC-Board may route the credit directly to the balance wallet while also
-	// logging commission_income with unchanged commission before/after. Require
-	// a matching balance posting before treating the second entry as a memo.
-	wallet := map[string]bool{}
-	posted := map[string]bool{}
-	for _, v := range job.data.Finance.Entries {
-		if !strings.HasPrefix(v.Key, "commission_log:") {
-			continue
+	if !job.data.DataOnly {
+		// FC-Board may route the credit directly to the balance wallet while also
+		// logging commission_income with unchanged commission before/after. Require
+		// a matching balance posting before treating the second entry as a memo.
+		wallet := map[string]bool{}
+		posted := map[string]bool{}
+		for _, v := range job.data.Finance.Entries {
+			if !strings.HasPrefix(v.Key, "commission_log:") {
+				continue
+			}
+			share, ok := job.shares[v.Key]
+			if !ok || v.User != share.User || v.Amount != share.Amount || v.Number != share.Number || orders[v.Order].Number != v.Number {
+				job.report.issue(v.ID, "commission_posting_conflict")
+				continue
+			}
+			switch {
+			case v.Pocket == "commission" && v.Status == "completed" && v.Event == "commission_income":
+				posted[v.Key] = true
+			case v.Pocket == "balance" && v.Status == "completed" && v.Event == "referral_reward":
+				wallet[v.Key] = true
+			default:
+				job.report.issue(v.ID, "invalid_share_posting")
+			}
 		}
-		share, ok := job.shares[v.Key]
-		if !ok || v.User != share.User || v.Amount != share.Amount || v.Number != share.Number || orders[v.Order].Number != v.Number {
-			job.report.issue(v.ID, "commission_posting_conflict")
-			continue
+		// The old settlement writes a commission receipt even for a payout
+		// credited directly to the wallet. An opening amount alone cannot prove it.
+		for k, v := range job.shares {
+			if v.Amount > 0 && !posted[k] {
+				job.report.issue(v.ID, "missing_commission_receipt")
+			}
 		}
-		switch {
-		case v.Pocket == "commission" && v.Status == "completed" && v.Event == "commission_income":
-			posted[v.Key] = true
-		case v.Pocket == "balance" && v.Status == "completed" && v.Event == "referral_reward":
-			wallet[v.Key] = true
-		default:
-			job.report.issue(v.ID, "invalid_share_posting")
+		for _, v := range job.data.Finance.Entries {
+			if v.Pocket != "commission" || v.Status != "completed" || !wallet[v.Key] {
+				continue
+			}
+			if v.Event != "commission_income" || v.Before == nil || v.After == nil || *v.Before != *v.After {
+				job.report.issue(v.ID, "commission_double_credit")
+				continue
+			}
+			job.bypass[v.Key] = true
 		}
-	}
-	// The old settlement writes a commission receipt even for a payout
-	// credited directly to the wallet. An opening amount alone cannot prove it.
-	for k, v := range job.shares {
-		if v.Amount > 0 && !posted[k] {
-			job.report.issue(v.ID, "missing_commission_receipt")
-		}
-	}
-	for _, v := range job.data.Finance.Entries {
-		if v.Pocket != "commission" || v.Status != "completed" || !wallet[v.Key] {
-			continue
-		}
-		if v.Event != "commission_income" || v.Before == nil || v.After == nil || *v.Before != *v.After {
-			job.report.issue(v.ID, "commission_double_credit")
-			continue
-		}
-		job.bypass[v.Key] = true
 	}
 	seen := map[string]bool{}
 	for _, v := range g.Rewards {

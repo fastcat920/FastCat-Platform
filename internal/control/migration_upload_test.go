@@ -37,8 +37,11 @@ sys.path.insert(0,'../../tests/migration')
 from test_handoff import rehearsal
 x=rehearsal()
 x['controls']=x.pop('handoff')['control']
+if sys.argv[1]!='legacy':
+    x['v2_balance_ledger'][0].update(balance_before=None,balance_after=None)
+    x['v2_commission_ledger'].append(dict(x['v2_balance_ledger'][0],id=203,user_id=99999,source_key='archived:203',amount=500))
 from test_upload import dumps
-print(json.dumps(dumps(x)))`).Output()
+print(json.dumps(dumps(x)))`, mode).Output()
 	must(t, e)
 	var files []string
 	must(t, json.Unmarshal(data, &files))
@@ -115,6 +118,9 @@ print(json.dumps(dumps(x)))`).Output()
 		must(t, f.admin.Do(ctx, "POST", "/v1/admin/migration/"+action, payload, nil))
 		countFC(t, f, "SELECT count(*) FROM fcboard_import", int64(i))
 		if mode != "legacy" {
+			countFC(t, f, "SELECT count(*) FROM fcboard_ledger_archive", int64(i*2))
+			countFC(t, f, "SELECT count(*) FROM fcboard_postings", 0)
+			countFC(t, f, "SELECT count(*) FROM accounts WHERE balance=1500 AND commission=200", int64(i))
 			countFC(t, f, "SELECT count(*) FROM fcboard_nodes", 0)
 			countFC(t, f, "SELECT count(*) FROM fcboard_sessions", 0)
 			countFC(t, f, "SELECT count(*) FROM fcboard_users WHERE subscription_digest IS NOT NULL", 0)

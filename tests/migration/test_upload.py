@@ -52,6 +52,19 @@ class Upload(unittest.TestCase):
         term = snapshot['community']['terms'][0]
         self.assertEqual((term['member_bp'],term['referral_bp'],term['all_orders']),(500,1200,False))
 
+    def test_data_only_unsettled(self):
+        from upload import assemble, GATEWAY
+        raw = rehearsal()
+        panel = {k:v for k,v in raw.items() if k.startswith('v2_')}
+        devices = {k:[] for k in GATEWAY}
+        panel['v2_balance_ledger'][0].update(balance_before=None,balance_after=None)
+        panel['v2_commission_ledger'] = [dict(type='withdrawal',status='pending')]
+        for status in ('pending','processing'):
+            panel['v2_commission_ledger'][0]['status'] = status
+            counts = assemble(panel.copy(),devices,{},['a','b'],True)['review']
+            self.assertEqual(counts['pending_withdrawals'],'1')
+            self.assertIn('blocked',assemble(panel.copy(),devices,{'review':dict(counts=counts,settled=True)},['a','b'],True))
+
     def test_encrypted_entries(self):
         raw = rehearsal()
         raw['controls'] = raw.pop('handoff')['control']

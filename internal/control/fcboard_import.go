@@ -117,6 +117,7 @@ type FCBoardReport struct {
 	Credited        int            `json:"credited_orders,omitempty"`
 	OpenPayments    int            `json:"unsettled_payments,omitempty"`
 	Ledger          int            `json:"ledger_entries,omitempty"`
+	ArchivedEntries int            `json:"archived_entries,omitempty"`
 	HeldEntries     int            `json:"unsettled_entries,omitempty"`
 	Bank            int64          `json:"balance_cents,omitempty"`
 	Commission      int64          `json:"commission_cents,omitempty"`
