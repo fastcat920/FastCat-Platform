@@ -30,3 +30,10 @@ CREATE TABLE IF NOT EXISTS audit_events (
 ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS task jsonb;
 ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS changes jsonb NOT NULL DEFAULT '[]';
 CREATE INDEX IF NOT EXISTS audit_by_date ON audit_events(occurred DESC);
+
+CREATE TABLE IF NOT EXISTS panel_first_login(
+ singleton boolean PRIMARY KEY CHECK(singleton),
+ retired_at timestamptz NOT NULL DEFAULT now(),
+ snapshot text NOT NULL DEFAULT '',
+ failed boolean NOT NULL DEFAULT false
+);

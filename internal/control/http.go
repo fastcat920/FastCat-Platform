@@ -213,6 +213,14 @@ func (s *Server) migrateOnce(ctx context.Context) error {
 				return err
 			}
 		}
+		if s.BootstrapManagerOnly && s.Admin != "" {
+			if _, err := tx.Exec(ctx, `INSERT INTO panel_first_login(singleton)
+ SELECT true WHERE EXISTS(SELECT FROM staff_sessions t JOIN staff s ON s.id=t.staff_id
+ JOIN accounts a ON a.id=s.account_id WHERE s.enabled AND s.role='manager' AND NOT t.desk_app
+ AND NOT a.suspended AND a.closed_at=0 AND t.expires>extract(epoch from now())) ON CONFLICT DO NOTHING`); err != nil {
+				return err
+			}
+		}
 		_, e := tx.Exec(ctx, registrySchema+";"+jobSchema+vaultSchema+driveSchema)
 		return e
 	})
@@ -249,7 +257,7 @@ func (s *Server) Register(m *http.ServeMux) {
 	if s.FCBoard != nil {
 		m.HandleFunc("POST /v1/auth/fcboard/exchange", s.wrap(s.fcExchange, "login"))
 		m.HandleFunc("/api/v1/guest/payment/notify/{method}/{uuid}", s.fcPaidReceipt)
-        s.fcRoutes(m)
+		s.fcRoutes(m)
 	}
 	s.storeRoutes(m)
 	s.marketingRoutes(m)

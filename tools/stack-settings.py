@@ -56,11 +56,25 @@ def enroll(folder):
                  if line.startswith("FCP_ADMIN=")).get("FCP_ADMIN")
     if not admin or not sys.stdin.isatty():
         raise SystemExit("Requires a local console and a live bootstrap token")
-    email = input("管理员邮箱 ").strip()
-    name = input("管理员名称 ").strip()
-    password = getpass.getpass("密码（12 至 72 字节） ")
-    if not 12 <= len(password.encode()) <= 72 or password != getpass.getpass("再次输入密码 "):
-        raise SystemExit("请检查密码及确认密码")
+    def read(prompt, hidden=False):
+        while True:
+            try:
+                value = getpass.getpass(prompt) if hidden else input(prompt).strip()
+                value.encode("utf-8")
+                if value and value.isprintable():
+                    return value
+            except UnicodeError:
+                pass
+            except (EOFError, KeyboardInterrupt):
+                raise SystemExit("输入已取消，可重新运行 manager") from None
+            print("输入为空或包含无效字符，请重新输入")
+    email = read("管理员邮箱 ")
+    name = read("管理员名称 ")
+    while True:
+        password = read("密码（12 至 72 字节） ", True)
+        if 12 <= len(password.encode()) <= 72 and password == read("再次输入密码 ", True):
+            break
+        print("请检查密码长度及确认密码")
     body = json.dumps(dict(email=email, name=name, role="manager", password=password))
     conn = http.client.HTTPConnection("127.0.0.1", int((folder / "port").read_text()), timeout=10)
     conn.request("POST", "/v1/admin/staff", body, headers={
@@ -68,7 +82,7 @@ def enroll(folder):
     result = conn.getresponse()
     if result.status != 200 or not json.load(result).get("enabled"):
         raise SystemExit("Manager creation failed")
-    print("管理员已创建。请登录后停用初始部署令牌。")
+    print("管理员已创建。请使用新账号登录。")
 
 
 def main(op, folder, *args):

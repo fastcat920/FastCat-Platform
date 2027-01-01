@@ -53,6 +53,38 @@ bash install-panel.sh install "$name"
 curl --noproxy "*" -fsS "http://127.0.0.1:$FCP_STACK_PORT/v1/ready"
 "$root/fastcat" status
 if bash install-panel.sh install "$name";then exit 1;fi
+settings="$root/.local/stacks/$name"
+python3 - "$settings" <<'PY'
+import base64,hashlib,http.client,json,pathlib,secrets,subprocess,sys,time
+d=pathlib.Path(sys.argv[1])
+admin=next(s.split('=',1)[1] for s in (d/'api.env').read_text().splitlines() if s.startswith('FCP_ADMIN='))
+def post(path,data,token=''):
+    body=json.dumps(data).encode()
+    headers={'Content-Type':'application/json'}
+    if token:
+        headers['Authorization']='Bearer '+token
+    else:
+        nonce=str(int(time.time()))+'.'+secrets.token_hex(16)
+        proof='\n'.join(['fcp-request-1','POST',path,hashlib.sha256(b'').hexdigest(),nonce,hashlib.sha256(body).hexdigest()])
+        sig=subprocess.check_output(['openssl','dgst','-sha256','-sign','testlogin.pem'],input=proof.encode())
+        headers.update({'X-FCP-Proof':base64.urlsafe_b64encode(sig).decode().rstrip('='),'X-FCP-Nonce':nonce})
+    conn=http.client.HTTPConnection("127.0.0.1",int((d/'port').read_text()),timeout=10)
+    conn.request('POST',path,body,headers)
+    return conn.getresponse().status
+subprocess.check_call(['openssl','ecparam','-name','prime256v1','-genkey','-noout','-out','testlogin.pem'])
+pub=subprocess.check_output(['openssl','pkey','-in','testlogin.pem','-pubout','-outform','DER'])
+u=dict(email='initial@example.invalid',password=secrets.token_hex(16),name='initial')
+assert post('/v1/admin/staff',dict(u,role='manager'),admin)==200
+login=dict(u,public_key=base64.b64encode(pub).decode(),browser=True)
+assert post('/v1/staff/login',dict(login,password='invalid'))!=200
+assert post('/v1/staff/login',login)==200
+assert post('/v1/admin/staff',dict(u,email='extra@example.invalid',role='manager'),admin)!=200
+PY
+for i in {1..45};do [[ -f "$root/.setup-complete" ]] && break;sleep 2;done
+[[ -s "$settings/first-backup" && -f "$root/.setup-complete" ]] || { tail "$root/initialization.log";exit 1; }
+if grep -q '^FCP_ADMIN=' "$settings/api.env";then exit 1;fi
+"$root/fastcat" verify-backup "$(cat "$settings/first-backup")" >/dev/null
+echo FIRST-LOGIN-VERIFIED
 before=$(cat "$root/.local/stacks/$name/current")
 FCP_PANEL_SOURCE="$lab/upgrade" bash install-panel.sh upgrade "$name"
 [[ $(cat "$root/.local/stacks/$name/current") != "$before" ]]

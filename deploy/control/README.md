@@ -25,7 +25,7 @@ Ubuntu 24.04 使用 root 时可确认安装缺少的依赖，其他 Linux 请先
 - 新版 quick 和 setup 在缺少公开配置时自动初始化，无需输入路径。保留原客户端时，安装前可通过 FCP_OSS_BOOTSTRAP 或脚本旁的 bootstrap.json 复用原文件。安装后也可登录「客户端基础配置 → 基础设置 → 客户端引导配置（V1）」核对站点、导出配置，或在自动生成站点首次发布前一次性导入原文件。数据库中的导入记录优先于初始文件，请随数据库备份并另存导出的配置。旧签名私钥仍由原签名环境保管，导入不会恢复历史发布或 V2。无域名时使用占位地址，须先导入正式配置再接入客户端。
 - 新站的 identity 目录含公开 bootstrap.json、配置草稿 document.json 与私密 seed.b64。立即将私钥移到离线签名环境，按下文签名发布。严禁将私钥放到网站目录或上传 GitHub。仅安装面板不会发布客户端配置。
 - 已有反向代理时拒绝自动 HTTPS。新服务器先解析域名、开放 TCP 80/443，再选择 Caddy。它使用 Docker host 网络，证书存入独立卷，容器独立于面板启停。若验证失败，请查看 docker logs fcp-prod-https 以及 DNS、防火墙配置。面板本机端口默认 18080。
-- 管理员登录后按下文停用初始化凭据并备份。已有站点请使用 upgrade。
+- 首次管理员登录后自动停用临时凭据并创建本地备份。已有站点请使用 upgrade。
 
 
 ### 交互安装（推荐）
@@ -39,7 +39,7 @@ openssl dgst -sha256 -verify "$FCP_PANEL_PUBLIC_KEY" -signature install-panel.sh
   bash install-panel.sh setup prod
 ```
 
-check 检查依赖、Docker、配置基础字段、站点、数据卷和端口，不创建站点。setup 可单独运行，输入域名或留空，安装完成后按提示创建管理员。域名只用于生成站点目录中的 Caddyfile.example。配置 DNS、合入 Caddy 配置并确认 HTTPS 可用后，登录管理台，再按下方命令停用初始化凭据并备份。管理员创建失败时直接执行站点目录中的 fastcat manager，无需重装。
+check 检查依赖、Docker、配置基础字段、站点、数据卷和端口，不创建站点。setup 可单独运行，输入域名或留空，安装完成后按提示创建管理员。域名只用于生成站点目录中的 Caddyfile.example。配置 DNS、合入 Caddy 配置并确认 HTTPS 可用后，登录管理台，等待首次本地快照完成。管理员创建失败时直接执行站点目录中的 fastcat manager，无需重装。
 
 ### 非交互安装
 
@@ -59,10 +59,12 @@ openssl dgst -sha256 -verify "$FCP_PANEL_PUBLIC_KEY" -signature install-panel.sh
 fc=/opt/fastcat/prod/fastcat
 "$fc" status
 "$fc" manager
-# 配置 HTTPS 反向代理至 127.0.0.1:18080，使用具名管理员登录后执行
-"$fc" retire-bootstrap
-"$fc" backup
+# 使用具名管理员登录即可
 ```
+
+从 0.1.4 起，预编译安装和升级在首次管理员登录事务中停用临时凭据。升级时已有有效管理员会话也会触发。默认 root 站点通过 systemd 服务 fastcat-init-prod 等待，移除 api.env 中的临时凭据，重建 API 容器并生成本地快照。API 可能短暂重连。失败约两分钟后重试。系统设置 → 数据库备份显示进度。定时及云端备份仍单独配置。
+
+非默认目录或无 systemd 时使用后台进程，主机重启后如仍未完成，执行站点目录内的 ./finish-setup。日志见 initialization.log 或 journalctl -u fastcat-init-prod。手工源码部署仍按下文操作。
 
 ### 更新与恢复
 

@@ -19,6 +19,7 @@ import (
 var staffSchema string
 
 func (s *Server) staffRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /v1/admin/initialization", s.wrap(s.initialization, "admin"))
 	m.HandleFunc("POST /v1/staff/login", s.wrap(s.staffLogin, "login"))
 	m.HandleFunc("POST /v1/admin/session/renew", s.wrap(s.renewStaff, "admin"))
 	m.HandleFunc("GET /v1/admin/me", s.wrap(func(q *request) (any, error) {
@@ -92,6 +93,15 @@ func permitted(role, pattern string) bool {
 }
 func (s *Server) operator(q *request, token string) error {
 	if subtle.ConstantTimeCompare([]byte(token), []byte(s.Admin)) == 1 && len(token) >= 32 {
+		if s.BootstrapManagerOnly {
+			var retired bool
+			if err := s.DB.QueryRow(q, "SELECT EXISTS(SELECT FROM panel_first_login)").Scan(&retired); err != nil {
+				return err
+			}
+			if retired {
+				return unauthorized
+			}
+		}
 		q.staff = api.Staff{ID: "bootstrap", Name: "部署管理员", Role: "manager", Roles: []string{"manager"}, Enabled: true}
 	} else {
 		e := s.DB.QueryRow(q, `SELECT s.id,s.name,s.role,s.email,s.enabled,array_prepend(s.role,s.extra_roles),s.revision,s.pending_review,t.public_key,
@@ -229,6 +239,18 @@ func (s *Server) addStaff(q *request) (any, error) {
 	v.Email = email(v.Email)
 	r := api.Staff{ID: id(), Email: v.Email, Name: strings.TrimSpace(v.Name), Role: v.Roles[0], Roles: v.Roles, Revision: 1, Enabled: true}
 	e = pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		if s.BootstrapManagerOnly {
+			if _, e := tx.Exec(q, "SELECT pg_advisory_xact_lock(62381145)"); e != nil {
+				return e
+			}
+			var retired bool
+			if e := tx.QueryRow(q, "SELECT EXISTS(SELECT FROM panel_first_login)").Scan(&retired); e != nil {
+				return e
+			}
+			if retired {
+				return unauthorized
+			}
+		}
 		_, e := tx.Exec(q, "INSERT INTO staff(id,email,name,role,secret,extra_roles) VALUES($1,$2,$3,$4,$5,$6)", r.ID, r.Email, r.Name, r.Role, key, r.Roles[1:])
 		if e != nil {
 			return e
@@ -426,6 +448,14 @@ func (s *Server) staffLogin(q *request) (any, error) {
 		}
 	}
 	e = pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		if s.BootstrapManagerOnly && u.Role == "manager" && !v.DeskApp {
+			if _, err := tx.Exec(q, "SELECT pg_advisory_xact_lock(62381145)"); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(q, "INSERT INTO panel_first_login(singleton) VALUES(true) ON CONFLICT DO NOTHING"); err != nil {
+				return err
+			}
+		}
 		tag, e := tx.Exec(q, `INSERT INTO staff_sessions(digest,staff_id,public_key,expires,renew_until,desk_app)
     SELECT $1,id,$2,$3,$7,$8 FROM staff WHERE id=$4 AND enabled AND secret=$5 AND revision=$6 FOR SHARE`, api.Hash([]byte(r.Token)), v.Public, r.Expires, u.ID, hash, u.Revision, limit, v.DeskApp)
 		if e != nil {
@@ -467,4 +497,20 @@ func cancelUnsent(q *request, tx pgx.Tx, uid string) error {
  RETURNING id,state,updated,reason)
  INSERT INTO resource_events(job,state,at,reason) SELECT * FROM stale`, uid, time.Now().Unix())
 	return err
+}
+
+func (s *Server) initialization(q *request) (any, error) {
+	if q.staff.Role != "manager" || q.staff.ID == "bootstrap" {
+		return nil, forbidden
+	}
+	var snapshot string
+	var failed bool
+	err := s.DB.QueryRow(q, "SELECT snapshot,failed FROM panel_first_login").Scan(&snapshot, &failed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return map[string]any{"enabled": false}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"enabled": true, "snapshot": snapshot, "failed": failed}, nil
 }

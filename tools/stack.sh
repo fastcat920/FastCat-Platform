@@ -224,7 +224,35 @@ case "$op" in
      --entrypoint /bin/sh -i "$FCP_STACK-storage:$FCP_IMAGE_TAG" -ec "$(cat deploy/control/verify-backup.sh)" |
     python3 tools/stack-backup.py compare "$id"
    ;;
- manager) python3 tools/stack-settings.py manager "$dir" ;;
+ manager) python3 -X utf8 tools/stack-settings.py manager "$dir" ;;
+ finalize)
+   # Only the host may run pg_dump or update the private Compose environment.
+   exec 8>"$dir/initialization.lock"
+   flock -n 8 || exit 0
+   sql(){ compose_stack exec -T db psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d fastcat -c "$1"; }
+   state=$(sql "SELECT coalesce((SELECT coalesce(nullif(snapshot,''),'pending') FROM panel_first_login),'waiting')")
+   case "$state" in
+     waiting) exit 75;;
+     backup-*) exit 0;;
+     pending) ;;
+     *) exit 1;;
+   esac
+   trap 'sql "UPDATE panel_first_login SET failed=true WHERE length(snapshot)=0" || true' ERR
+   if grep -q '^FCP_ADMIN=' "$dir/api.env";then
+     python3 tools/stack-settings.py disable "$dir"
+   fi
+   compose_stack up --no-build --no-deps --wait --wait-timeout 100 api
+   if [[ ! -s "$dir/first-backup" ]];then
+     snapshot=$(bash tools/stack.sh backup "$name")
+     [[ "$snapshot" =~ ^backup-[a-zA-Z0-9]{12}$ ]]
+     printf '%s\n' "$snapshot" >"$dir/first-backup.tmp"
+     mv "$dir/first-backup.tmp" "$dir/first-backup"
+   fi
+   snapshot=$(cat "$dir/first-backup")
+   [[ "$snapshot" =~ ^backup-[a-zA-Z0-9]{12}$ ]]
+   sql "UPDATE panel_first_login SET failed=false,snapshot='$snapshot'"
+   echo "初始化完成，已停用临时凭据并创建本地备份 $snapshot"
+   ;;
  retire-bootstrap)
    [[ "$(compose_stack exec -T db psql -X -qAt -U postgres -d fastcat -c "SELECT EXISTS (SELECT 1 FROM staff s JOIN staff_sessions t ON s.id=t.staff_id WHERE s.enabled AND s.role='manager' AND t.expires>extract(epoch from now()))")" == t ]] || { echo "Sign in as a named manager first" >&2;exit 1; }
    python3 tools/stack-settings.py disable "$dir"

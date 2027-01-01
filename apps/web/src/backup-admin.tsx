@@ -76,6 +76,9 @@ const active = (r: Backup) => !['failed', 'done'].includes(r.status)
 const cloudStatus = (r: Backup) =>
   !r.targets.length ? '仅本地' : r.completed.length + '/' + r.targets.length + ' 已同步'
 export function Backups() {
+  const { data: setup } = useLoad<{ enabled: boolean; failed: boolean; snapshot: string }>(
+    '/v1/admin/initialization', 15000, true,
+  )
   const { api, reload, notify } = useApp(),
     { data: d, message } = useLoad<Data>(base, 10000, true),
     { busy, run, submit } = useTask()
@@ -137,6 +140,14 @@ export function Backups() {
   return (
     <div className="stack">
       {message}
+      {setup?.enabled && (
+        <Card title="首次登录初始化">
+          <Line label="临时管理凭据">已停用</Line>
+          <Line label="安装目录本地快照">
+            {setup.snapshot || (setup.failed ? '备份失败，等待重试' : '等待本机完成备份')}
+          </Line>
+        </Card>
+      )}
       <Card
         title="数据库备份"
         extra={

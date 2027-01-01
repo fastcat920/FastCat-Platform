@@ -248,6 +248,46 @@ if [[ $op == upgrade ]];then
  ln -s "$release" "$tmp/active"
  mv -Tf "$tmp/active" "$root/current"
 fi
+# Wait for the committed manager login without holding the installer lock.
+if [[ -f "$root/current/tools/stack-settings.py" && -s "$root/.local/stacks/$name/api.env" ]];then
+ cat >"$root/finish-setup" <<'SH'
+#!/usr/bin/env bash
+set -eu
+umask 077
+cd "$(dirname "$0")"
+name=${PWD##*/}
+exec 7>.setup-lock
+flock -n 7 || exit 0
+while [[ -f ".local/stacks/$name/current" ]];do
+  if flock -n -E 75 .install-lock bash current/tools/stack.sh finalize "$name";then touch .setup-complete;exit 0
+  else code=$?;fi
+  if [[ $code == 75 ]];then sleep 15;else echo "初始化暂未完成，稍后自动重试";sleep 120;fi
+done
+SH
+ chmod 700 "$root/finish-setup"
+ if [[ "$EUID" == 0 && "$root" == "/opt/fastcat/$name" && -d /run/systemd/system ]];then
+   unit="fastcat-init-$name.service"
+   cat >"/etc/systemd/system/$unit" <<UNIT
+[Unit]
+Description=FastCat first manager login and local snapshot ($name)
+After=docker.service
+ConditionPathExists=$root/finish-setup
+ConditionPathExists=!$root/.setup-complete
+[Service]
+Type=simple
+ExecStart=$root/finish-setup
+Restart=on-failure
+RestartSec=60
+[Install]
+WantedBy=multi-user.target
+UNIT
+   systemctl daemon-reload
+   systemctl enable "$unit"
+   systemctl restart "$unit"
+ else
+   nohup "$root/finish-setup" 9>&- </dev/null >>"$root/initialization.log" 2>&1 &
+ fi
+fi
 echo "FastCat $version · $root/fastcat status"
 if [[ $wizard == yes ]];then
  port=$(cat "$root/.local/stacks/$name/port")
@@ -267,7 +307,7 @@ PORTS
        then
        if docker run -d --restart unless-stopped --network host --name "fcp-$name-https" \
          -v "$root/Caddyfile.example:/etc/caddy/Caddyfile:ro" -v "fcp-${name}_certs:/data" caddy:2-alpine &&
-         curl --noproxy '*' --resolve "$domain:443:127.0.0.1" -fsS --max-time 5 --retry 3 --retry-all-errors "https://$domain/v1/ready" >/dev/null;then
+         curl --noproxy '*' --resolve "$domain:443:127.0.0.1" -fsS --max-time 5 --retry 20 --retry-delay 3 --retry-max-time 65 --retry-all-errors "https://$domain/v1/ready" >/dev/null;then
          auto_https=yes
          echo "HTTPS 已验证 https://$domain/#/console"
        else
@@ -280,5 +320,5 @@ PORTS
  fi
  echo "创建管理员。如需重试请运行 $root/fastcat manager"
  "$root/fastcat" manager
- echo "登录成功后运行 $root/fastcat retire-bootstrap，再运行 $root/fastcat backup"
+ echo "首次登录后自动停用初始化凭据并备份，可在系统设置 → 数据库备份查看结果。"
 elif [[ $op == install ]];then echo "Create a named administrator: $root/fastcat manager";fi
