@@ -7,6 +7,10 @@ type Report = {
   plans?: number
   orders?: number
   legacy_devices?: number
+  replaced?: number
+  retired_staff?: number
+  managers?: number
+  login_managers?: number
   archived_entries?: number
   legacy_nodes?: number
   issues?: { code: string; legacy_id: number }[]
@@ -49,6 +53,13 @@ function Summary({ r }: { r: Report }) {
       <span>权限组 {r.groups ?? 0}</span>
       <span>设备 {r.legacy_devices ?? 0}</span>
       <span>订单 {r.orders ?? 0}</span>
+      {!!r.replaced && <span>覆盖同邮箱账号 {r.replaced} 个</span>}
+      {!!r.retired_staff && <span>撤销原后台身份 {r.retired_staff} 个</span>}
+      {!!r.managers && (
+        <span>
+          导入管理员 {r.managers} 人（可直接登录 {r.login_managers ?? 0} 人）
+        </span>
+      )}
       {!!r.archived_entries && <span>已归档流水 {r.archived_entries} 笔</span>}
       {!!r.legacy_nodes && <span>旧节点 {r.legacy_nodes}</span>}
     </div>
@@ -247,7 +258,11 @@ export function MigrationUpload({ done }: { done: () => void }) {
           setReview(undefined)
         }
         if (action === 'commit') {
-          tell('迁移已提交。请核对权限组及节点状态。')
+          tell(
+            data?.data_only
+              ? '迁移已提交。请用导入的管理员账号和密码重新登录。'
+              : '迁移已提交。请核对权限组及节点状态。',
+          )
           done()
         }
         if (action === 'rollback') tell(staged ? '迁移事务已回退。' : '预览已取消。')
@@ -368,7 +383,11 @@ export function MigrationUpload({ done }: { done: () => void }) {
             {result.blocked}{' '}
             {result.report?.issues
               ?.slice(0, 5)
-              .map((i) => i.code + ' #' + i.legacy_id)
+              .map((i) =>
+                i.code === 'no_login_manager'
+                  ? '未找到可直接登录的管理员，请核对旧库管理员状态和密码格式'
+                  : i.code + ' #' + i.legacy_id,
+              )
               .join('、')}
           </p>
         )}
@@ -376,6 +395,11 @@ export function MigrationUpload({ done }: { done: () => void }) {
           <>
             <h3>{staged ? '一致性核验通过 · ' + pending.checks + ' 项' : '迁移预览 · 尚未写入'}</h3>
             <Summary r={pending.report} />
+            {data?.data_only && (
+              <p>
+                提交后，同邮箱账号以备份中的密码、余额、套餐和身份为准，原会话失效。原管理员权限全部撤销，按备份重新分配。请确认能使用导入的管理员账号登录。
+              </p>
+            )}
             <p>
               {staged
                 ? '数据尚未提交，逾期自动回退。提交后需要用备份恢复。请在以下时间前确认 '

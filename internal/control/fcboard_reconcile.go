@@ -168,9 +168,16 @@ func (r *fcReadback) loginState(people map[int64]FCBoardUser, b *FCBoardBridge) 
 
 func (r *fcReadback) accounts(x *FCBoardSnapshot, b *FCBoardBridge) {
 	people := map[int64]FCBoardUser{}
-	var users, plans, groups, terms, bindings, sessions, devices fcList
+	var operators, users, plans, groups, terms, bindings, sessions, devices fcList
 	for _, u := range x.Users {
 		people[u.ID] = u
+		if x.DataOnly && !u.Banned && u.Deleted == 0 && (u.Admin || u.Staff) {
+			role := "support"
+			if u.Admin {
+				role = "manager"
+			}
+			operators.add(u.ID, role, u.Staff)
+		}
 		addr, uuid, sub := email(u.Email), u.UUID, u.SubscriptionHash
 		if u.Deleted > 0 {
 			addr, uuid, sub = "", "", ""
@@ -182,8 +189,13 @@ func (r *fcReadback) accounts(x *FCBoardSnapshot, b *FCBoardBridge) {
         coalesce(u.legacy_uuid,''),coalesce(u.subscription_digest,''),a.registered_at,a.closed_at,a.suspended)
         FROM fcboard_users u JOIN accounts a ON a.id=u.account_id WHERE u.source=$1 AND a.closed_at=a.deleted_at`)
 	r.loginState(people, b)
-	r.zero("operator_isolation", `SELECT count(*) FROM fcboard_users u JOIN accounts a ON a.id=u.account_id
+	if x.DataOnly {
+		r.same("operator_roles", operators, `SELECT jsonb_build_array(u.legacy_id,s.role,s.employee) FROM fcboard_users u JOIN accounts a ON a.id=u.account_id JOIN staff s ON s.account_id=a.id WHERE u.source=$1 AND s.enabled AND s.email=a.email AND s.secret=a.secret AND NOT s.pending_review AND cardinality(s.extra_roles)=0`)
+		r.zero("unmapped_manager", `SELECT count(*) FROM staff s WHERE s.enabled AND s.role='manager' AND NOT EXISTS(SELECT FROM fcboard_users u WHERE u.source=$1 AND u.account_id=s.account_id)`, r.src)
+	} else {
+		r.zero("operator_isolation", `SELECT count(*) FROM fcboard_users u JOIN accounts a ON a.id=u.account_id
         WHERE u.source=$1 AND EXISTS(SELECT FROM staff s WHERE s.account_id=a.id OR s.email=a.email)`, r.src)
+	}
 	for _, g := range x.Rights.Groups {
 		groups.add(g.ID, fcCatalogKey(x.Source, 'g', g.ID), strings.TrimSpace(g.Name))
 	}

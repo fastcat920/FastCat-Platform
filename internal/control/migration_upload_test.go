@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fastcat.local/platform/api"
 	"fastcat.local/platform/internal/control"
+	"golang.org/x/crypto/bcrypt"
 	"mime/multipart"
 	"net/http"
 	"os/exec"
@@ -12,7 +13,7 @@ import (
 )
 
 func TestFCBoardHandoffUploadedDatabases(t *testing.T) {
-	for _, mode := range []string{"legacy", "data", "panel"} {
+	for _, mode := range []string{"legacy", "data", "panel", "downgrade"} {
 		t.Run(mode, func(t *testing.T) { testUploaded(t, mode) })
 	}
 }
@@ -32,16 +33,26 @@ func testUploaded(t *testing.T, mode string) {
 		}
 	}
 	ctx := t.Context()
+	hash, err := bcrypt.GenerateFromPassword([]byte("source-password"), bcrypt.MinCost)
+	must(t, err)
+	if mode == "panel" || mode == "downgrade" {
+		must(t, f.admin.Do(ctx, "POST", "/v1/admin/accounts", api.NewAccount{Email: "user@example.invalid", Password: pass, Plan: "test", Expires: 2000000000}, nil))
+		_, err = f.db.Exec(ctx, `INSERT INTO staff(id,email,name,role,secret,account_id) SELECT 'before',email,'before','manager',secret,id FROM accounts WHERE email='user@example.invalid';
+ INSERT INTO staff_sessions(digest,staff_id,public_key,expires) VALUES('before','before','x',2000000000)`)
+		must(t, err)
+	}
 	data, e := exec.Command("python3", "-B", "-c", `import sys,json
 sys.path.insert(0,'../../tests/migration')
 from test_handoff import rehearsal
 x=rehearsal()
+if sys.argv[1]=='data': x['v2_user'][0].update(is_staff=1,password=sys.argv[2])
+if sys.argv[1]=='panel': x['v2_user'][0].update(is_admin=1,password=sys.argv[2])
 x['controls']=x.pop('handoff')['control']
 if sys.argv[1]!='legacy':
     x['v2_balance_ledger'][0].update(balance_before=None,balance_after=None)
     x['v2_commission_ledger'].append(dict(x['v2_balance_ledger'][0],id=203,user_id=99999,source_key='archived:203',amount=500))
 from test_upload import dumps
-print(json.dumps(dumps(x)))`, mode).Output()
+print(json.dumps(dumps(x)))`, mode, string(hash)).Output()
 	must(t, e)
 	var files []string
 	must(t, json.Unmarshal(data, &files))
@@ -85,6 +96,12 @@ print(json.dumps(dumps(x)))`, mode).Output()
 			}
 			return ""
 		}
+		if mode == "downgrade" {
+			if v.ID != "" || len(v.Report.Issues) != 1 || v.Report.Issues[0].Code != "no_login_manager" {
+				t.Fatal(v.Blocked, v.Report.Issues)
+			}
+			return ""
+		}
 		if v.ID == "" || v.Report.Users != 1 {
 			t.Fatalf("preview failed %d %s %v %v", res.StatusCode, v.Blocked, v.Report.Issues, v.Missing)
 		}
@@ -104,6 +121,10 @@ print(json.dumps(dumps(x)))`, mode).Output()
 			files[2] = string(confirmation)
 		}
 		id := upload(false)
+		if mode == "downgrade" {
+			countFC(t, f, "SELECT count(*) FROM staff_sessions WHERE digest='before'", 1)
+			return
+		}
 		payload := map[string]string{"id": id}
 		countFC(t, f, "SELECT count(*) FROM fcboard_import", 0)
 		if f.admin.Do(ctx, "POST", "/v1/admin/migration/commit", payload, nil) == nil {
@@ -117,6 +138,19 @@ print(json.dumps(dumps(x)))`, mode).Output()
 		countFC(t, f, "SELECT count(*) FROM fcboard_import", 0)
 		must(t, f.admin.Do(ctx, "POST", "/v1/admin/migration/"+action, payload, nil))
 		countFC(t, f, "SELECT count(*) FROM fcboard_import", int64(i))
+		if mode == "data" {
+			countFC(t, f, "SELECT count(*) FROM staff JOIN fcboard_users USING(account_id) WHERE enabled AND employee AND role='support'", int64(i))
+		}
+		if mode == "panel" {
+			countFC(t, f, "SELECT count(*) FROM staff_sessions WHERE digest='before'", int64(1-i))
+			countFC(t, f, "SELECT count(*) FROM staff WHERE enabled AND id='before'", int64(1-i))
+			countFC(t, f, "SELECT count(*) FROM staff JOIN fcboard_users USING(account_id) WHERE enabled AND role='manager' AND email='user@example.invalid'", int64(i))
+			if i == 1 {
+				var actual []byte
+				must(t, f.db.QueryRow(ctx, "SELECT secret FROM staff WHERE enabled AND role='manager'").Scan(&actual))
+				must(t, bcrypt.CompareHashAndPassword(actual, []byte("source-password")))
+			}
+		}
 		if mode != "legacy" {
 			countFC(t, f, "SELECT count(*) FROM fcboard_ledger_archive", int64(i*2))
 			countFC(t, f, "SELECT count(*) FROM fcboard_postings", 0)

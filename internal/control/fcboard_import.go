@@ -131,6 +131,10 @@ type FCBoardReport struct {
 	Users           int            `json:"users"`
 	Suspended       int            `json:"suspended"`
 	Deleted         int            `json:"deleted"`
+	Replaced        int            `json:"replaced,omitempty"`
+	RetiredStaff    int            `json:"retired_staff,omitempty"`
+	Managers        int            `json:"managers,omitempty"`
+	LoginManagers   int            `json:"login_managers,omitempty"`
 	Operators       int            `json:"operators_for_review"`
 	Recover         int            `json:"requires_recovery"`
 	Accepted        int            `json:"sessions"`
@@ -257,6 +261,11 @@ func (s *Server) stageFCBoard(ctx context.Context, tx pgx.Tx, data *FCBoardSnaps
 
 func (job *fcImport) importIdentities() error {
 	x, tx, r := job.data, job.tx, job.report
+	if x.DataOnly {
+		if err := job.replaceIdentities(); err != nil {
+			return err
+		}
+	}
 	keys := map[string]bool{}
 	blocked := map[int64]bool{}
 	if _, err := tx.Exec(job, `INSERT INTO plans(id,name,device_limit,quota) VALUES('未开通','未开通',3,1) ON CONFLICT DO NOTHING`); err != nil {
@@ -311,7 +320,15 @@ func (job *fcImport) importIdentities() error {
       VALUES($1,$2,$3,nullif($4,''),nullif($5,''))`, x.Source, u.ID, uid, u.UUID, u.SubscriptionHash); err != nil {
 			return err
 		}
+		if x.DataOnly && !disabled && (u.Admin || u.Staff) {
+			if err := job.assignOperator(u, uid, hash, ok); err != nil {
+				return err
+			}
+		}
 		job.accounts[u.ID] = uid
+	}
+	if x.DataOnly && r.LoginManagers == 0 && (r.RetiredStaff > 0 || r.Managers > 0) {
+		r.issue(0, "no_login_manager")
 	}
 	for _, session := range x.Sessions {
 		uid := job.accounts[session.User]
