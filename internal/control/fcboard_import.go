@@ -75,6 +75,7 @@ type FCBoardSession struct {
 	Device  string `json:"device_ref,omitempty"`
 }
 type FCBoardReport struct {
+	PendingFCP     int `json:"pending_fcp_groups,omitempty"`
 	NativeBindings int `json:"native_bindings,omitempty"`
 	ChangedGroups  int `json:"confirmed_group_changes,omitempty"`
 	Invitations    int `json:"invitations,omitempty"`

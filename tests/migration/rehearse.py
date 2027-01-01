@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from test_handoff import rehearsal
-from line_review import read_file, assemble
+from line_review import read_file, assemble, direct
 from preflight import assess
 
 
@@ -43,6 +43,12 @@ def main():
         checked(not run.returncode, 'synthetic import')
         return json.loads(run.stdout)
 
+    pending = direct(raw, totals)
+    result = invoke(pending, False)
+    checked(result['replay_verified'] and result['reconciliation']['opening_verified']
+            and result['report']['pending_fcp_groups'] == 1 and not result['complete_rehearsal']
+            and not result['production_authorized'], 'direct groups')
+    checked(assess(pending)['status'] == 'blocked', 'missing native coverage')
     invoke(combined, False, 'arguments')
     partial = copy.deepcopy(combined)
     del partial['handoff']

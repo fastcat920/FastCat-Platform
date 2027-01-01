@@ -159,18 +159,30 @@ def assemble(raw, selection, targets, controls):
     return doc
 
 
+def direct(raw, controls):
+    doc = normalize(raw)
+    require(type(controls) is dict and all(type(v) is int for v in controls.values())
+            and measure(raw) == controls, 'control totals do not match')
+    doc['handoff'] = dict(source=doc['source'], captured=doc['captured'], direct_groups=True,
+                          groups=[], control=controls)
+    return doc
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('draft', 'panel', 'review', 'assemble'))
+    parser.add_argument('action', choices=('direct', 'draft', 'panel', 'review', 'assemble'))
     parser.add_argument('--map', dest='mapping')
     parser.add_argument('--lines')
     parser.add_argument('--controls')
     args = parser.parse_args()
-    if args.action == 'assemble' and sys.stdout.isatty():
+    if args.action in ('direct', 'assemble') and sys.stdout.isatty():
         sys.exit('Use a private pipe to fcboard-lab for sensitive output')
     try:
         raw = parse(sys.stdin.buffer)
-        if args.action == 'panel':
+        if args.action == 'direct':
+            require(args.controls and not args.mapping and not args.lines, 'direct requires only --controls')
+            result = direct(raw, read_file(args.controls))
+        elif args.action == 'panel':
             result = panel(normalize(raw))
         elif args.action == 'draft':
             result = draft(normalize(raw))

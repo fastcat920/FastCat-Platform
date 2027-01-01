@@ -282,6 +282,7 @@ func (s *Server) Register(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/admin/plans/sort", s.wrap(s.sortRecords, "admin"))
 	m.HandleFunc("POST /v1/admin/lines/sort", s.wrap(s.sortRecords, "admin"))
 	m.HandleFunc("POST /v1/admin/orders/assign", s.wrap(s.assignOrder, "admin"))
+	m.HandleFunc("GET /v1/admin/migration/groups", s.wrap(s.migrationGroups, "admin"))
 	m.HandleFunc("GET /v1/admin/access-groups", s.wrap(s.accessGroups, "admin"))
 	m.HandleFunc("POST /v1/admin/access-groups", s.wrap(s.saveAccess, "admin"))
 	m.HandleFunc("POST /v1/admin/plans/remove", s.wrap(s.removePlan, "admin"))

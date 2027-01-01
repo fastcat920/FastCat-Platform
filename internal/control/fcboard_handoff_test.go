@@ -103,3 +103,40 @@ func TestFCBoardHandoffMaps(t *testing.T) {
 	countFC(t, f, "SELECT count(*) FROM authorized_account_lines b JOIN fcboard_users u USING(account_id) WHERE b.line_id='other'", 0)
 	countFC(t, f, "SELECT count(*) FROM fcboard_line_decisions", 2)
 }
+
+func TestFCBoardHandoffDirectGroups(t *testing.T) {
+	f := migrationFixture(t)
+	x, _ := handoffSnapshot(t, f)
+	ctx := t.Context()
+	x.Handoff.Direct = true
+	if _, e := f.svc.ImportFCBoard(ctx, &x, true); !errors.Is(e, control.ErrFCBoardConflict) {
+		t.Fatal("mixed modes", e)
+	}
+	x.Handoff.Groups = nil
+	r, e := f.svc.ImportFCBoard(ctx, &x, true)
+	if e != nil || r.PendingFCP != 2 {
+		t.Fatal(e, r.Issues)
+	}
+	var rows []struct {
+		ID     string `json:"id"`
+		Legacy int    `json:"legacy_id"`
+		Name   string `json:"name"`
+		Plans  int    `json:"plans"`
+		Old    []int  `json:"old_rates"`
+		Rates  []int  `json:"rates"`
+		Ready  int    `json:"ready"`
+	}
+	read := func() { must(t, f.admin.Do(ctx, "GET", "/v1/admin/migration/groups", nil, &rows)) }
+	read()
+	if len(rows) != 2 || len(rows[0].Old) != 1 || rows[0].Ready != 0 {
+		t.Fatal(rows)
+	}
+	prepareHandoffLines(t, f)
+	_, e = f.db.Exec(ctx, "INSERT INTO access_lines(group_id,line_id) SELECT group_id,'direct' FROM fcboard_groups WHERE legacy_id=8")
+	must(t, e)
+	read()
+	if rows[0].Ready+rows[1].Ready != 1 {
+		t.Fatal(rows)
+	}
+	countFC(t, f, "SELECT count(*) FROM authorized_account_lines b JOIN fcboard_users u USING(account_id) WHERE u.legacy_id=123 AND b.line_id='direct'", 1)
+}

@@ -12,6 +12,7 @@ import (
 // The handoff is supplied with a complete rehearsal, separately from the
 // destination inventory. Partial projections are for individual stages only.
 type FCBoardHandoff struct {
+	Direct   bool               `json:"direct_groups,omitempty"`
 	Source   string             `json:"source"`
 	Captured int64              `json:"captured"`
 	Control  map[string]int64   `json:"control"`
@@ -116,6 +117,14 @@ func (job *fcImport) importBindings() error {
 	totals := fcControlTotals(x)
 	if totals == nil || !maps.Equal(totals, x.Handoff.Control) {
 		job.report.issue(0, "source_totals_mismatch")
+		return nil
+	}
+	if x.Handoff.Direct {
+		if len(x.Handoff.Groups) != 0 {
+			job.report.issue(0, "unexpected_line_map")
+			return nil
+		}
+		job.report.PendingFCP = len(x.Rights.Groups)
 		return nil
 	}
 	fcBindingPolicy(x, job.report)

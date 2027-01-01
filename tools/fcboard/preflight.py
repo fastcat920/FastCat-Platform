@@ -48,7 +48,7 @@ def template(doc):
     require(doc['version'] == 1 and name(doc['source']) and doc['source'] == h['source']
             and number(doc['captured']) and doc['captured'] == h['captured']
             and doc['users'] and type(h['control']) is dict and h['control']
-            and doc['nodes'] and h['groups'] and doc['rights']['groups'], 'incomplete snapshot')
+            and doc['nodes'] and (h['groups'] or h.get('direct_groups') is True) and doc['rights']['groups'], 'incomplete snapshot')
     required = dict(REQUIRED)
     for p in PLATFORMS:
         required['upgrade_'+p] = '真机覆盖安装，验证签名、登录、设备名额和 VPN 连接'
@@ -58,11 +58,18 @@ def template(doc):
         require(number(nid) and nid not in nodes, 'invalid node identity')
         nodes.add(nid)
         required['node_'+str(nid)] = '核对实际旧节点版本、启停状态、倍率、待发和未确认批次'
+    direct = h.get('direct_groups') is True
+    if direct:
+        require(h['groups'] == [], 'unexpected line map')
     groups = set()
-    for g in h['groups']:
-        gid = g['group_id']
-        require(number(gid) and gid not in groups and type(g['lines']) is list and g['lines'],
-                'invalid group map')
+    for g in (doc['rights']['groups'] if direct else h['groups']):
+        gid = g['id'] if direct else g['group_id']
+        require(number(gid) and gid not in groups, 'invalid group')
+        if direct:
+            groups.add(gid)
+            required['group_'+str(gid)] = '核对迁入组当前 FCP 授权、实际下发、可用性与倍率差异，记录逐线路证据'
+            continue
+        require(type(g['lines']) is list and g['lines'], 'invalid group map')
         groups.add(gid)
         required['group_'+str(gid)] = '核准该组全部原节点、目标线路、倍率、差异记录和连通性'
         for line in g['lines']:

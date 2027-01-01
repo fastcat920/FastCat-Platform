@@ -25,7 +25,8 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	if full != (x.Handoff != nil) {
+	direct := x.Handoff != nil && x.Handoff.Direct
+	if full && direct || !direct && full != (x.Handoff != nil) {
 		return errors.New("a complete rehearsal needs both a reviewed handoff and an independent synthetic inventory")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
@@ -77,13 +78,16 @@ func run() (err error) {
 		return errors.New("schema restart check failed")
 	}
 	output := map[string]any{"disposable_lab": true, "report": result, "replay_verified": true, "production_authorized": false, "complete_rehearsal": full}
-	if full {
+	if direct {
+		output["direct_groups"] = true
+	}
+	if full || direct {
 		check, e := s.ReconcileFCBoard(ctx, &x)
 		if e != nil || !check.Passed {
 			return errors.New("failed readback after restart")
 		}
 		output["reconciliation"] = check
-		output["synthetic_lines"] = true
+		output["synthetic_lines"] = full
 	}
 	return json.NewEncoder(os.Stdout).Encode(output)
 }

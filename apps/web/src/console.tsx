@@ -92,7 +92,7 @@ function Content({ page }: { page: PageKey }) {
     case 'campaigns':
       return <Promotions />
     case 'migration':
-      return <Suspense fallback={<Empty>正在加载权限组映射…</Empty>}><Migration /></Suspense>
+      return <Suspense fallback={<Empty>正在加载迁移状态…</Empty>}><Migration /></Suspense>
     case 'servers':
     case 'lines':
     case 'egress':

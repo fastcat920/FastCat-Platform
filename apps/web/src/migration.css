@@ -1,80 +1,23 @@
-.mapBar,
-.mapOptions label {
+.migrationSummary {
   display: flex;
   gap: 12px;
   align-items: center;
   flex-wrap: wrap;
+  margin: 16px 0;
 }
-.mapBar label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.fcMap input[type='checkbox'] {
-  width: 16px;
-  height: 16px;
-  flex: none;
-}
-.mapBar input[type='search'] {
-  width: min(100%, 230px);
-}
-.mapFile {
-  position: relative;
-  cursor: pointer;
-  padding: 8px 14px;
-  border: 1px solid var(--line, #8594ad66);
-  border-radius: 9px;
-  overflow: hidden;
-}
-.mapFile:focus-within {
-  outline: 2px solid currentColor;
-}
-.mapFile input {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-.mapHelp {
-  padding: 28px 16px;
-  background: #6885bc0c;
-  border-radius: 12px;
-  overflow-wrap: anywhere;
-}
-.mapScroll {
-  margin-top: 18px;
+.migrationTable {
   overflow: auto;
 }
-.mapScroll table {
-  min-width: 740px;
+.migrationTable table {
+  min-width: 680px;
   width: 100%;
 }
-.fcMap small {
+.migrationTable small {
   display: block;
   opacity: 0.75;
 }
-.mapScroll td:nth-child(4) {
+.migrationTable td {
   white-space: normal;
-  max-width: 300px;
   overflow-wrap: anywhere;
-}
-.mapOptions {
-  max-height: 44vh;
-  overflow: auto;
-}
-.mapOptions label {
-  padding: 12px 4px;
-  border-bottom: 1px solid #8492ab42;
-  cursor: pointer;
-}
-.mapOptions label span:first-of-type {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.mapWarn {
-  color: var(--danger, #c14139);
-}
-.mapOK {
-  color: var(--success, #14835d);
+  max-width: 260px;
 }

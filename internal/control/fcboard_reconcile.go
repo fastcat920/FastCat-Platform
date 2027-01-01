@@ -377,6 +377,11 @@ func (r *fcReadback) coverage(x *FCBoardSnapshot) {
 	if r.err != nil {
 		return
 	}
+	if x.Handoff.Direct {
+		// Before provisioning, imported users must not receive unrelated default grants.
+		r.zero("no_implicit_native_grants", `SELECT count(*) FROM authorized_account_lines a JOIN fcboard_users u USING(account_id) WHERE u.source=$1`, r.src)
+		return
+	}
 	n, e := fcAccessDrift(r.Context, r.tx, x.Source)
 	if e != nil {
 		r.err = e
