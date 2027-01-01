@@ -127,9 +127,9 @@ func (s *Server) fcGatewayRequest(w http.ResponseWriter, r *http.Request, path s
 	}
 	var current string
 	err := s.DB.QueryRow(ctx, `SELECT device_ref FROM fcboard_sessions WHERE digest=$1 AND account_id=$2
-  AND gateway AND NOT revoked AND expires>extract(epoch FROM now())`, auth, a.ID).Scan(&current)
+  AND gateway AND NOT revoked AND exchanged_at IS NULL AND expires>extract(epoch FROM now())`, auth, a.ID).Scan(&current)
 	if err != nil {
-		fcDGFail(w, 401, "DEVICE_SESSION_INVALID", "请重新登录")
+		fcSessionFailure(w, err)
 		return
 	}
 	switch {
@@ -217,7 +217,11 @@ func (s *Server) fcGatewayRequest(w http.ResponseWriter, r *http.Request, path s
 		return
 	}
 	if path == "devices/heartbeat" {
-		if len(items) != 1 || active == 0 {
+		if len(items) != 1 {
+			fcFailure(w, 503, "设备状态暂时不可用")
+			return
+		}
+		if active == 0 {
 			fcDGFail(w, 401, "DEVICE_SESSION_INVALID", "请重新登录")
 			return
 		}

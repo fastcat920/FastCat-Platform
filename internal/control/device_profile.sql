@@ -74,7 +74,9 @@ SELECT d.id,d.name,d.account_id,
  coalesce(p.network->>'region','') AS region,coalesce(p.network->>'city','') AS city,
  coalesce(v.vpn_state,'offline') AS vpn_state,
  CASE WHEN NOT live.valid THEN 'removed'
-      WHEN v.vpn_state='online' OR (s.foreground AND s.presence_at>extract(epoch FROM now())-120) THEN 'online'
+      -- FCBoard strict policy sends a heartbeat every 120–300 seconds.
+      WHEN v.vpn_state='online' OR (s.foreground AND s.presence_at>extract(epoch FROM now())-
+        CASE WHEN s.digest LIKE 'fc-dg:%' THEN 360 ELSE 120 END) THEN 'online'
       ELSE 'offline' END AS device_state,
  CASE WHEN live.valid THEN 0
       WHEN d.removed_at>0 THEN d.removed_at

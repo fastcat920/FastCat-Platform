@@ -90,6 +90,26 @@ func fcCredential(r *http.Request) string {
 	}
 	return raw
 }
+
+var (
+	errLegacyExpired = errors.New("legacy session expired")
+	errLegacyRevoked = errors.New("legacy session revoked")
+)
+
+// Old clients may disconnect VPN on an explicit terminal error. A database
+// outage is not evidence of revocation, even if it happens during login.
+func fcSessionFailure(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errLegacyExpired):
+		fcDGFail(w, 401, "DEVICE_SESSION_EXPIRED", "登录已过期，请重新登录")
+	case errors.Is(err, errLegacyRevoked):
+		fcDGFail(w, 401, "DEVICE_REVOKED", "设备授权已撤销，请重新登录")
+	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, unauthorized):
+		fcFailure(w, 401, "请重新登录")
+	default:
+		fcFailure(w, 503, "暂时无法验证登录状态，请稍后重试")
+	}
+}
 func (s *Server) fcSession(r *http.Request) (string, string, error) {
 	raw := fcCredential(r)
 	if raw == "" {
@@ -97,9 +117,19 @@ func (s *Server) fcSession(r *http.Request) (string, string, error) {
 	}
 	auth, gateway := s.FCBoard.legacyDigest(raw)
 	var uid string
-	err := s.DB.QueryRow(r.Context(), `SELECT account_id FROM fcboard_sessions
-    WHERE digest=$1 AND NOT revoked AND exchanged_at IS NULL AND expires>$2 AND gateway=$3`, auth, time.Now().Unix(), gateway).Scan(&uid)
-	return uid, auth, err
+	var revoked, expired bool
+	err := s.DB.QueryRow(r.Context(), `SELECT account_id,revoked OR exchanged_at IS NOT NULL,expires<=$2 FROM fcboard_sessions
+ WHERE digest=$1 AND gateway=$3`, auth, time.Now().Unix(), gateway).Scan(&uid, &revoked, &expired)
+	if err != nil {
+		return "", "", err
+	}
+	if revoked {
+		return "", "", errLegacyRevoked
+	}
+	if expired {
+		return "", "", errLegacyExpired
+	}
+	return uid, auth, nil
 }
 func fcPlan(p FCBoardPlan, english bool) map[string]any {
 	name, desc := p.Name, p.Description
@@ -159,12 +189,12 @@ func (s *Server) fcLegacyUser(w http.ResponseWriter, r *http.Request) {
 	}
 	uid, auth, err := s.fcSession(r)
 	if err != nil {
-		fcFailure(w, 401, "请重新登录")
+		fcSessionFailure(w, err)
 		return
 	}
 	a, err := s.fcAccount(r.Context(), uid)
 	if err != nil {
-		fcFailure(w, 401, "请重新登录")
+		fcSessionFailure(w, err)
 		return
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/user/")
@@ -213,7 +243,7 @@ func (s *Server) fcLegacyUser(w http.ResponseWriter, r *http.Request) {
 			}
 			token, e := s.fcSubscriptionToken(r.Context(), auth)
 			if e != nil {
-				fcFailure(w, 401, "请重新登录")
+				fcSessionFailure(w, e)
 				return
 			}
 			data["token"] = token

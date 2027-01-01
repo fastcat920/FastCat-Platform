@@ -100,7 +100,7 @@ func (s *Server) fcUseQR(w http.ResponseWriter, r *http.Request) {
 		var e error
 		owner, digest, e = s.fcSession(r)
 		if e != nil {
-			fcDGFail(w, 401, "DEVICE_SESSION_INVALID", "请先登录")
+			fcSessionFailure(w, e)
 			return
 		}
 	case r.Method == "GET" || r.Method == "DELETE":

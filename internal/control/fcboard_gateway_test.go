@@ -289,3 +289,55 @@ func TestFCBoardGatewayIdleCutoff(t *testing.T) {
 		t.Fatal("recent session lost", st)
 	}
 }
+
+func TestFCBoardGatewayHeartbeatContinuity(t *testing.T) {
+	f := migrationFixture(t)
+	x := dgSnapshot(t, f)
+	_, e := f.svc.ImportFCBoard(t.Context(), &x, true)
+	must(t, e)
+	heartbeat := func(want int, code string) {
+		t.Helper()
+		st, body := fcRequest(t, f, "POST", "user/devices/heartbeat", "Bearer "+testDG, "")
+		if st != want || code != "" && !bytes.Contains(body, []byte(code)) {
+			t.Fatalf("heartbeat: got %d, want %d %s", st, want, code)
+		}
+		if st == 503 && (bytes.Contains(body, []byte("DEVICE_")) || bytes.Contains(body, []byte("重新登录"))) {
+			t.Fatal("transient failure rejects login")
+		}
+	}
+	heartbeat(200, "strict")
+	for _, tc := range []struct {
+		age   int
+		state string
+	}{{121, "online"}, {300, "online"}, {361, "offline"}} {
+		_, e = f.db.Exec(t.Context(), `UPDATE sessions SET presence_at=floor(extract(epoch FROM now()))::bigint-$1 WHERE digest LIKE 'fc-dg:%'`, tc.age)
+		must(t, e)
+		countFC(t, f, `SELECT count(*) FROM device_summary d JOIN sessions s ON s.device_id=d.id WHERE s.digest LIKE 'fc-dg:%' AND d.device_state=$1 AND d.session_state='active'`, 1, tc.state)
+	}
+	heartbeat(200, "is_online")
+	// Each fixture uses its own temporary PostgreSQL schema.
+	for _, table := range []string{"fcboard_sessions", "fcboard_counters", "device_roster"} {
+		kind := "TABLE"
+		if table == "device_roster" {
+			kind = "VIEW"
+		}
+		_, e = f.db.Exec(t.Context(), "ALTER "+kind+" "+table+" RENAME TO temporarily_unavailable")
+		must(t, e)
+		heartbeat(503, "")
+		if table == "fcboard_sessions" {
+			st, _ := fcRequest(t, f, "GET", "client/subscribe?flag=fastcat-v1&token="+testDGSub, "", "")
+			if st != 503 {
+				t.Fatalf("subscription lookup failure: %d", st)
+			}
+		}
+		_, e = f.db.Exec(t.Context(), "ALTER "+kind+" temporarily_unavailable RENAME TO "+table)
+		must(t, e)
+		heartbeat(200, "strict")
+	}
+	_, e = f.db.Exec(t.Context(), "UPDATE fcboard_sessions SET expires=1 WHERE gateway")
+	must(t, e)
+	heartbeat(401, "DEVICE_SESSION_EXPIRED")
+	_, e = f.db.Exec(t.Context(), "UPDATE fcboard_sessions SET revoked=true WHERE gateway")
+	must(t, e)
+	heartbeat(401, "DEVICE_REVOKED")
+}

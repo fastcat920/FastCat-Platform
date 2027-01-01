@@ -184,7 +184,10 @@ func (s *Server) fcSubscriptionToken(ctx context.Context, auth string) (string, 
 	mac.Write([]byte("fcboard/subscription/v1\x00" + auth))
 	token := hex.EncodeToString(mac.Sum(nil))
 	tag, e := s.DB.Exec(ctx, `UPDATE fcboard_sessions SET subscription_hash=$1 WHERE digest=$2 AND NOT revoked AND exchanged_at IS NULL AND expires>$3`, api.Hash([]byte(token)), auth, time.Now().Unix())
-	if e != nil || tag.RowsAffected() != 1 {
+	if e != nil {
+		return "", e
+	}
+	if tag.RowsAffected() != 1 {
 		return "", unauthorized
 	}
 	return token, nil
@@ -205,10 +208,18 @@ func (s *Server) fcSubscribe(w http.ResponseWriter, r *http.Request) {
 	e = s.DB.QueryRow(r.Context(), `SELECT account_id FROM fcboard_sessions WHERE (subscription_hash=$1 OR (gateway AND gateway_sub=$4)) AND NOT revoked AND exchanged_at IS NULL AND expires>$2
  UNION SELECT account_id FROM fcboard_users WHERE $3 AND subscription_digest=$1`, token, time.Now().Unix(), s.FCBoard.AcceptOldLinks, oldSub).Scan(&uid)
 	if e != nil {
-		w.WriteHeader(http.StatusUnauthorized)
+		if errors.Is(e, pgx.ErrNoRows) {
+			w.WriteHeader(http.StatusUnauthorized)
+		} else {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
 		return
 	}
 	a, e := s.fcAccount(r.Context(), uid)
+	if e != nil && !errors.Is(e, pgx.ErrNoRows) {
+		w.WriteHeader(503)
+		return
+	}
 	if e != nil || a.Quota <= a.Used || a.Expires <= time.Now().Unix() || a.UUID == "" {
 		w.WriteHeader(http.StatusForbidden)
 		return
@@ -220,7 +231,11 @@ func (s *Server) fcSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nodes, e := pgx.CollectRows(rows, pgx.RowTo[FCBoardNode])
-	if e != nil || len(nodes) == 0 {
+	if e != nil {
+		w.WriteHeader(503)
+		return
+	}
+	if len(nodes) == 0 {
 		w.WriteHeader(403)
 		return
 	}
