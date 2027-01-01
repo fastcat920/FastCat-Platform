@@ -62,7 +62,11 @@ func (m *migrationSlot) schedule(p *pendingMigration, d time.Duration) {
 func (s *Server) migrationStatus(q *request) (any, error) {
 	_, err := exec.LookPath("python3")
 	result := map[string]any{"enabled": s.FCBoard.hasGateway(), "converter": err == nil}
-	result["legacy"] = s.FCBoard.enabled() && !s.MigrationOnly
+	settings, err := s.readLegacy(q)
+	if err != nil {
+		return nil, err
+	}
+	result["legacy"] = s.legacyActive(settings)
 	events, e := s.DB.Query(q, `SELECT occurred,action,outcome FROM audit_events WHERE action IN ('POST /v1/admin/migration/commit','POST /v1/admin/migration/rollback','POST /v1/admin/migration/stage') ORDER BY occurred DESC LIMIT 12`)
 	if e != nil {
 		return nil, e

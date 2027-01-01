@@ -33,13 +33,11 @@ try {
   const preview = btn('检查兼容性并预览')
   assert.ok(await preview.isDisabled())
   for (const [i, doc] of [{ v2_user: [{}] }, { dg_devices: [{}] }].entries())
-    await inputs
-      .nth(i)
-      .setInputFiles({
-        name: 'backup.json',
-        mimeType: 'application/json',
-        buffer: Buffer.from(JSON.stringify(doc)),
-      })
+    await inputs.nth(i).setInputFiles({
+      name: 'backup.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(doc)),
+    })
   await preview.click()
   await p.getByText(/请补齐以下资料/).waitFor()
   const row = { id: 'a', name: '青铜', legacy_id: 2, plans: 1, old_rates: [12500], rates: [], ready: 0 }
@@ -57,6 +55,17 @@ try {
   await check('节点可用')
   await p.setViewportSize({ width: 390, height: 840 })
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+  await p.setViewportSize({ width: 1360, height: 850 })
+  await btn('内容与发布').click()
+  await btn('客户端配置').click()
+  await btn('旧版客户端兼容').click()
+  await p.locator('textarea[name=gateway]').fill('https://a.invalid\nhttps://b.invalid')
+  await p.locator('textarea[name=domains]').fill('https://api.invalid')
+  await p.locator('input[name=member]').fill('https://site.invalid/member')
+  await p.locator('input[name=until]').fill('2030-01-01T00:00')
+  assert.ok(await p.locator('input[name=enabled]').isDisabled())
+  await btn('保存兼容设置').click()
+  await p.getByText('兼容设置已保存，OSS 文件未发布').first().waitFor()
   assert.deepEqual(errors, [])
   console.log('PASS direct group migration and readiness')
 } finally {

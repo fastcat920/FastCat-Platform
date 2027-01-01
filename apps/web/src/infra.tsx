@@ -158,6 +158,7 @@ export function Releases({ config = false }: { config?: boolean }) {
     api: 'API 地址',
     targets: 'OSS 发布目标',
     history: '发布历史',
+    legacy: '旧版客户端兼容',
   }
   const tab = Object.keys(tabs).find((k) => k === target.filter) || 'basic'
   if (config && api.staff?.role !== 'manager') return <p>仅管理员可发布客户端配置。</p>
@@ -182,7 +183,8 @@ export function Releases({ config = false }: { config?: boolean }) {
         </Suspense>
       )}
       {tab === 'routing' && <RuleLibrary />}
-      {tab !== 'basic' && tab !== 'routing' && (
+      {tab === 'legacy' && <LegacyClients />}
+      {tab !== 'legacy' && tab !== 'basic' && tab !== 'routing' && (
         <Discovery
           key={tab}
           section={tab}
@@ -444,5 +446,118 @@ function RemoteConfig() {
       <ConfigHistory />
       {open && <Issue registry={r} close={() => show(false)} />}
     </div>
+  )
+}
+
+type LegacyState = {
+  config: {
+    revision: number
+    enabled: boolean
+    until: number
+    gateway_urls: string[] | null
+    domains: string[] | null
+    member_url: string
+  }
+  gateway: boolean
+  renderer: boolean
+  nodes: number
+  limit: number
+  active: boolean
+}
+function LegacyClients() {
+  const path = '/v1/admin/legacy-config'
+  const { api, notify, reload } = useApp()
+  const { visit } = useSpace()
+  const { data, message } = useLoad<LegacyState>(path)
+  const { busy, run } = useTask()
+  if (!data) return <p>{message || '正在加载兼容设置…'}</p>
+  const c = data.config
+  const ready = data.gateway && data.renderer && data.nodes > 0
+  const local = (v: number) =>
+    v
+      ? new Date(v * 1000 - new Date(v * 1000).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+      : ''
+  return (
+    <Card
+      title="旧版 FastCatAPP"
+      extra={<button onClick={() => visit('cloudConfig')}>自定义文件分发</button>}
+    >
+      <Line label="客户端接口">{data.active ? '已启用' : '未启用'} · /api/v1</Line>
+      <Line label="服务端配置">
+        网关授权{data.gateway ? '已配置' : '未就绪'} · 订阅生成器{data.renderer ? '已加载' : '未加载'} ·
+        FCN 映射 {data.nodes} 条
+      </Line>
+      <p>
+        服务端截止时间 {date(data.limit)}
+        。请先核对旧域名、设备密钥和实际订阅连通性。此处不修改新版客户端。
+      </p>
+      <form
+        key={c.revision}
+        className="stack"
+        onSubmit={(event) => {
+          event.preventDefault()
+          const form = new FormData(event.currentTarget)
+          const field = (name: string) => String(form.get(name) || '').trim()
+          const list = (name: string) =>
+            field(name)
+              .split(/\n/)
+              .map((v) => v.trim().replace(/\/+$/, ''))
+              .filter(Boolean)
+          const payload = {
+            revision: c.revision,
+            enabled: form.has('enabled'),
+            until: Date.parse(field('until')) / 1000,
+            member_url: field('member'),
+            gateway_urls: list('gateway'),
+            domains: list('domains'),
+          }
+          run(async () => {
+            await api.request(path, payload)
+            reload()
+            notify('兼容设置已保存，OSS 文件未发布')
+          })
+        }}
+      >
+        <label>
+          旧网关地址（每行一个 HTTPS 根地址，首行用于订阅）
+          <textarea
+            required
+            name="gateway"
+            rows={3}
+            defaultValue={c.gateway_urls?.join('\n')}
+            placeholder="https://gateway.example.com"
+          />
+        </label>
+        <label>
+          旧业务 API 地址（每行一个 HTTPS 根地址）
+          <textarea
+            required
+            name="domains"
+            rows={3}
+            defaultValue={c.domains?.join('\n')}
+            placeholder="https://api.example.com"
+          />
+        </label>
+        <label>
+          购买与续费会员中心
+          <input required name="member" type="url" defaultValue={c.member_url} />
+        </label>
+        <label>
+          兼容截止时间（本地时间）
+          <input required type="datetime-local" name="until" defaultValue={local(c.until)} />
+        </label>
+        <label>
+          <input type="checkbox" name="enabled" disabled={!ready} defaultChecked={c.enabled && ready} />
+          启用旧版客户端接口
+        </label>
+        <p>
+          保存后接口设置立即生效。需更新 OSS
+          时，打开自定义文件分发，在原方案的表单中选择「填入旧版兼容地址」，核对加密、签名和目标后发布。
+        </p>
+        <button className="primary" disabled={busy}>
+          保存兼容设置
+        </button>
+      </form>
+    </Card>
   )
 }

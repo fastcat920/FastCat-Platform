@@ -24,15 +24,16 @@ var fcboardSchema string
 // FCBoardBridge requires explicit configuration. Enabling legacy HTTP routes
 // is a separate decision from permitting the import.
 type FCBoardBridge struct {
-	Key            []byte
-	GatewayKey     []byte
-	Until          int64
-	Payments       map[string]FCBoardEPay
-	PublicOrigin   string
-	MemberURL      string
-	Renderer       *FCBoardRenderer
-	AcceptOldLinks bool
-	NodeLinks      map[int64]FCBoardNodeLink
+	Key             []byte
+	GatewayKey      []byte
+	Until           int64
+	Payments        map[string]FCBoardEPay
+	PublicOrigin    string
+	MemberURL       string
+	Renderer        *FCBoardRenderer
+	RequireSettings bool
+	AcceptOldLinks  bool
+	NodeLinks       map[int64]FCBoardNodeLink
 }
 
 func (b *FCBoardBridge) enabled() bool {

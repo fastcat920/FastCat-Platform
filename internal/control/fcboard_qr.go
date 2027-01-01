@@ -209,7 +209,7 @@ func (s *Server) fcUseQR(w http.ResponseWriter, r *http.Request) {
 			return gone
 		}
 		auth := "Bearer " + token
-		data["login"] = map[string]any{"token": auth, "auth_data": auth, "email": addr, "device": fcDGDevice(d, true, true),
+		data["login"] = map[string]any{"token": auth, "gateway_urls": legacyAt(r).Gateways, "auth_data": auth, "email": addr, "device": fcDGDevice(d, true, true),
 			"device_limit": fcLimit(limit), "device_policy": "strict"}
 		if wantsAck {
 			data["delivery_id"] = delivery

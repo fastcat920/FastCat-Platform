@@ -117,7 +117,12 @@ func main() {
 				log.Fatal("invalid FCBoard migration configuration")
 			}
 			s.MigrationOnly = os.Getenv("FCP_FCBOARD_SERVE_LEGACY") != "1"
-			s.FCBoard = &control.FCBoardBridge{Key: k, GatewayKey: gateway, Until: until}
+			s.FCBoard = &control.FCBoardBridge{Key: k, GatewayKey: gateway, Until: until, RequireSettings: true}
+			if dir := os.Getenv("FCP_FCBOARD_RUNTIME"); dir != "" && !s.MigrationOnly {
+				if err := s.FCBoard.LoadLegacyRuntime(dir); err != nil {
+					log.Fatal(err)
+				}
+			}
 		}
 		if s.DeviceProxies, e = devicegeo.Trusted(os.Getenv("FCP_DEVICE_PROXIES")); e != nil {
 			log.Fatal(e)

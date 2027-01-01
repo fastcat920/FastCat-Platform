@@ -259,7 +259,11 @@ func (s *Server) Register(m *http.ServeMux) {
 	if s.FCBoard != nil && !s.MigrationOnly {
 		m.HandleFunc("POST /v1/auth/fcboard/exchange", s.wrap(s.fcExchange, "login"))
 		m.HandleFunc("/api/v1/guest/payment/notify/{method}/{uuid}", s.fcPaidReceipt)
-		s.fcRoutes(m)
+		legacy := http.NewServeMux()
+		s.fcRoutes(legacy)
+		m.Handle("/api/v1/", s.legacyClients(legacy))
+		m.Handle("/api/v1/server/", legacy)
+		m.Handle("/api/v2/server/", legacy)
 	}
 	s.storeRoutes(m)
 	s.marketingRoutes(m)
@@ -284,6 +288,8 @@ func (s *Server) Register(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/admin/plans/sort", s.wrap(s.sortRecords, "admin"))
 	m.HandleFunc("POST /v1/admin/lines/sort", s.wrap(s.sortRecords, "admin"))
 	m.HandleFunc("POST /v1/admin/orders/assign", s.wrap(s.assignOrder, "admin"))
+	m.HandleFunc("GET /v1/admin/legacy-config", s.wrap(s.legacySettings, "admin"))
+	m.HandleFunc("POST /v1/admin/legacy-config", s.wrap(s.legacySettings, "admin"))
 	m.HandleFunc("GET /v1/admin/migration/status", s.wrap(s.migrationStatus, "admin"))
 	m.HandleFunc("POST /v1/admin/migration/preview", s.wrap(s.migrationPreview, "admin"))
 	for _, action := range []string{"stage", "commit", "rollback"} {

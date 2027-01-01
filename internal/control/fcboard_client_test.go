@@ -96,13 +96,22 @@ func TestFCBoardLegacySubscription(t *testing.T) {
 	if dart == "" {
 		t.Skip("run the isolated Dart decoder fixture")
 	}
-	php, e := exec.LookPath("php")
-	must(t, e)
+
 	script, e := filepath.Abs("../../tools/fcboard/render.php")
 	must(t, e)
 	key := secureRandom(32)
 	f := migrationFixture(t)
-	f.svc.FCBoard.Renderer = &control.FCBoardRenderer{PHP: php, Script: script, KeyID: "lab", Key: key, Slots: make(chan struct{}, 2)}
+	dir := t.TempDir()
+	adapter, e := os.ReadFile(script)
+	must(t, e)
+	must(t, os.WriteFile(filepath.Join(dir, "render.php"), adapter, 0600))
+	dep, e := filepath.Abs("../../../FC-Board")
+	must(t, e)
+	must(t, os.Symlink(dep, filepath.Join(dir, "FC-Board")))
+	runtime, e := json.Marshal(map[string]any{"accept_old_links": false, "key_id": "lab", "key": key, "nodes": map[string]any{"71": map[string]any{"source": "old", "token_hash": api.Hash(secureRandom(32)), "config": map[string]any{"protocol": "fcn-v4", "server_port": 443, "tls_settings": map[string]any{}, "base_config": map[string]any{}}}}})
+	must(t, e)
+	must(t, os.WriteFile(filepath.Join(dir, "runtime.json"), runtime, 0600))
+	must(t, f.svc.FCBoard.LoadLegacyRuntime(dir))
 	f.svc.FCBoard.PublicOrigin = "https://app.invalid"
 	x, credential := fcLoginSnapshot(t)
 	_, e = f.svc.ImportFCBoard(t.Context(), &x, true)
@@ -208,4 +217,44 @@ func TestFCBoardPortalGuide(t *testing.T) {
 		t.Fatal("invalid link")
 	}
 	countFC(t, f, "SELECT count(*) FROM orders WHERE status='pending'", 0)
+}
+
+func TestFCBoardLegacyConfig(t *testing.T) {
+	f := migrationFixture(t)
+	b := f.svc.FCBoard
+	b.RequireSettings = true
+	b.GatewayKey = secureRandom(32)
+	path := "/v1/admin/legacy-config"
+	ctx := t.Context()
+	c := map[string]any{"revision": 0, "enabled": true, "until": b.Until, "gateway_urls": []string{"https://a.invalid", "https://b.invalid"}, "domains": []string{"https://api.invalid"}, "member_url": "https://site.invalid/member"}
+	save := func() error { return f.admin.Do(ctx, "POST", path, c, nil) }
+	if save() == nil {
+		t.Fatal("missing renderer")
+	}
+	b.Renderer = &control.FCBoardRenderer{}
+	b.NodeLinks = map[int64]control.FCBoardNodeLink{1: {}}
+	c["domains"] = []string{"https://user@api.invalid"}
+	if save() == nil {
+		t.Fatal("unsafe origin")
+	}
+	c["domains"] = []string{"https://api.invalid"}
+	must(t, save())
+	if save() == nil {
+		t.Fatal("stale revision")
+	}
+	x, credential := fcLoginSnapshot(t)
+	_, e := f.svc.ImportFCBoard(ctx, &x, true)
+	must(t, e)
+	for _, p := range []string{"guest/comm/config", "user/getSubscribe"} {
+		st, raw := fcRequest(t, f, "GET", p, "Bearer "+credential, "FastCat/3.9.0")
+		if st != 200 || !bytes.Contains(raw, []byte("https://b.invalid")) || p == "user/getSubscribe" && !bytes.Contains(raw, []byte("https://a.invalid/api/v1/client/subscribe")) {
+			t.Fatal(p, st)
+		}
+	}
+	c["revision"] = 1
+	c["enabled"] = false
+	must(t, save())
+	if st, _ := fcRequest(t, f, "GET", "guest/comm/config", "", ""); st != 503 {
+		t.Fatal(st)
+	}
 }

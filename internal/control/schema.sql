@@ -110,3 +110,9 @@ CREATE TABLE IF NOT EXISTS member_messages(
  due timestamptz NOT NULL DEFAULT now(),created timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS member_messages_due ON member_messages(due) WHERE attempts<4;
+
+CREATE TABLE IF NOT EXISTS legacy_client_settings (
+ singleton boolean PRIMARY KEY CHECK(singleton),
+ revision bigint NOT NULL,
+ addresses jsonb NOT NULL
+);

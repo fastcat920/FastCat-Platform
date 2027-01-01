@@ -28,7 +28,7 @@ PY
 identity='FCBoard(SnapshotIdentity|CollisionAndFormat|Rekey|Exchange|Revocation|StrictSnapshot)|WebAndQR|DeviceReturningSlot|RegistrationRace|Authz|RegistrationSettings'
 rights='FCBoard(Calendar.*|PHPReference|Entitlement.*)|StoreLifecycle|MarketingGiftPlan|SpoolAndPeriod|PlanSwitchPolicy|CreditAdvanceAndQuoteTime|PlanGroupSync|UnifiedPlanSave'
 payment='EPay|FCBoard(Finance.*|EPayReplay)|StoreLifecycle'
-legacy='FCBoard(ClientQueries|LegacySubscription|EntryValidation|PortalGuide)'
+legacy='FCBoard(ClientQueries|LegacyConfig|LegacySubscription|EntryValidation|PortalGuide)'
 meter='FCBoard(RealNode|Meter.*|BarrierFailure)|SpoolAndPeriod'
 devices='FCBoard(Gateway.*|QR.*)|TwoDevices|Device.*|OfflineDeviceExpiryAndSelfRemoval'
 community='FCBoard(Community.*|InviteAlias|OwnedHistory)|Marketing.*|.*Gift.*|InviteFormatUpgrade|.*Referral.*|DeskUpgradeLegacyData'

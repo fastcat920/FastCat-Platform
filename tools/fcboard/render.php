@@ -13,7 +13,7 @@ set_exception_handler(static function(Throwable $e) {
     fwrite(STDERR, get_class($e).' '.basename($e->getFile()).'@'.$e->getLine()."\n");
     exit(1);
 });
-function base_path(){ return dirname(__DIR__,3).'/FC-Board'; }
+function base_path(){ return is_dir(__DIR__.'/FC-Board') ? __DIR__.'/FC-Board' : dirname(__DIR__,3).'/FC-Board'; }
 function config($key,$fallback=null){ return $GLOBALS['config'][$key]??$fallback; }
 function app($type){ if ($type!==App\Services\FastCatSubscriptionCipher::class) throw new LogicException(); return new $type(); }
 final class File{

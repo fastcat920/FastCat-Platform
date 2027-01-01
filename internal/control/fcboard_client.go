@@ -59,7 +59,7 @@ func (s *Server) fcRoutes(m *http.ServeMux) {
 			w.WriteHeader(404)
 			return
 		}
-		fcData(w, map[string]any{"app_name": "FastCat", "app_url": s.fcMemberPortal(), "is_email_verify": 1, "is_invite_force": 0, "is_register_close": 1})
+		fcData(w, map[string]any{"gateway_urls": legacyAt(r).Gateways, "app_name": "FastCat", "app_url": s.fcMemberPortal(r), "is_email_verify": 1, "is_invite_force": 0, "is_register_close": 1})
 	})
 	// No generic proxy to privileged APIs. Unsupported writes must never
 	// silently succeed during the transition.
@@ -160,8 +160,8 @@ func fcEnglish(r *http.Request) bool {
 	}
 	return lang != "" && !strings.HasPrefix(strings.ToLower(lang), "zh")
 }
-func (s *Server) fcMemberPortal() string {
-	u, e := url.Parse(s.FCBoard.MemberURL)
+func (s *Server) fcMemberPortal(r *http.Request) string {
+	u, e := url.Parse(legacyAt(r).Member)
 	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(u.Host, "\\ ") {
 		return ""
 	}
@@ -172,7 +172,7 @@ func (s *Server) fcCommerceGuide(w http.ResponseWriter, r *http.Request) {
 	if fcEnglish(r) {
 		message = "Use the member portal or the latest app to purchase or renew."
 	}
-	portal := s.fcMemberPortal()
+	portal := s.fcMemberPortal(r)
 	if portal != "" {
 		message += " " + portal
 	}
@@ -234,8 +234,12 @@ func (s *Server) fcLegacyUser(w http.ResponseWriter, r *http.Request) {
 			data["next_reset_at"] = a.Next
 			data["reset_day"] = (a.Next - time.Now().Unix() + 86399) / 86400
 		}
+		data["gateway_urls"] = legacyAt(r).Gateways
 		if path == "getSubscribe" {
-			origin := s.FCBoard.PublicOrigin
+			origin := ""
+			if g := legacyAt(r).Gateways; len(g) > 0 {
+				origin = g[0]
+			}
 			u, e := url.Parse(origin)
 			if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.String() != "https://"+u.Host {
 				fcFailure(w, 503, "订阅入口尚未核准")

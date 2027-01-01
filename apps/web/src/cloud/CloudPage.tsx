@@ -56,6 +56,7 @@ export default function CloudPage({
       scope,
       routes[page],
       async (action, data) => {
+        if (action === 'legacy.addresses') return api.request('/v1/admin/legacy-config')
         const result = await api.request(
           action === 'refs'
             ? '/v1/admin/cloud-references'

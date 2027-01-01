@@ -116,7 +116,7 @@ func (s *Server) fcGatewayLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auth := "Bearer " + token
-	fcDGOK(w, map[string]any{"auth_data": auth, "token": auth, "device": fcDGDevice(d, true, true), "device_limit": fcLimit(limit), "device_policy": "strict"})
+	fcDGOK(w, map[string]any{"gateway_urls": legacyAt(r).Gateways, "auth_data": auth, "token": auth, "device": fcDGDevice(d, true, true), "device_limit": fcLimit(limit), "device_policy": "strict"})
 }
 
 func (s *Server) fcGatewayRequest(w http.ResponseWriter, r *http.Request, path string, a fcAccount, auth string) {

@@ -689,7 +689,7 @@ export function mountCloud(scope, route, request, go, selected, place = {}) {
   function schemaFields(r) {
     return (
       `<p class="help">拖动 ↕ 或使用上移、下移调整同组顺序。字段顺序同步到完整 JSON 和发布文件；数组排序会改变客户端读取顺序。彻底删除及排序需保存修订后生效。</p>` +
-      `<div class="toolbar config-fold-tools">${button('全部展开', 'tree.expand', { open: 'true' })}${button('全部折叠', 'tree.expand', { open: 'false' })}</div>` +
+      `<div class="toolbar config-fold-tools">${Array.isArray(r.content?.gateway_urls) && Array.isArray(r.content?.domains) ? button('填入旧版兼容地址', 'config.legacy') : ''}${button('全部展开', 'tree.expand', { open: 'true' })}${button('全部折叠', 'tree.expand', { open: 'false' })}</div>` +
       configFields(r.content, r.schema, [], r.field_order || {}) +
       button('添加参数', 'tree.add', { path: '[]' }, 'text', 'plus')
     )
@@ -2444,6 +2444,32 @@ export function mountCloud(scope, route, request, go, selected, place = {}) {
     'config.select': async (d) => {
       if (dirtyConfig() && !(await ask('当前配置尚未保存，确定切换修订？'))) return
       configId = Number(d.id)
+      render()
+    },
+    'config.legacy': async () => {
+      const form = scope.querySelector('#config-form')
+      const r = currentVersion()
+      const { config } = await request('legacy.addresses')
+      if (!config?.revision) throw new Error('请先保存客户端配置中的旧版兼容地址')
+      if (
+        !(await ask('将替换当前表单的网关地址、接口域名和接口前缀。核对后仍需手动保存和发布，继续吗？'))
+      )
+        return
+      if (!form.isConnected || currentVersion() !== r) return
+      const content = configContent(form)
+      if (!Array.isArray(content.gateway_urls) || !Array.isArray(content.domains))
+        throw new Error('当前文件不符合旧版配置结构')
+      r._savedContent ??= structuredClone(r.content)
+      r.content = {
+        ...content,
+        gateway_urls: config.gateway_urls,
+        domains: config.domains,
+        api_prefix: '/api/v1',
+      }
+      r.mode = form.elements.mode.value
+      r.summary = form.elements.summary.value
+      r._uiDirty = true
+      editorMode = 'json'
       render()
     },
     'config.mode': () => {

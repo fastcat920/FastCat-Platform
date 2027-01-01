@@ -303,7 +303,7 @@ func (s *Server) fcInvitations(w http.ResponseWriter, r *http.Request, a fcAccou
 	if main != "" {
 		codes = append(codes, map[string]any{"code": main, "status": 0, "created_at": created})
 	}
-	fcData(w, map[string]any{"codes": codes, "site_url": s.fcMemberPortal(), "stat": []any{count, history, pending, float64(rate) / 100, a.Commission}})
+	fcData(w, map[string]any{"codes": codes, "site_url": s.fcMemberPortal(r), "stat": []any{count, history, pending, float64(rate) / 100, a.Commission}})
 }
 
 // Serve the original, account-scoped history. Never expose a digest, a

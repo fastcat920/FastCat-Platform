@@ -17,9 +17,9 @@ import (
 // One reviewed mapping per legacy node. Never import API tokens, certificates
 // or DNS credentials from a user-supplied snapshot.
 type FCBoardNodeLink struct {
-	Source    string
-	TokenHash string
-	Config    json.RawMessage
+	Source    string          `json:"source"`
+	TokenHash string          `json:"token_hash"`
+	Config    json.RawMessage `json:"config"`
 }
 
 func (s *Server) fcNode(w http.ResponseWriter, r *http.Request) {
