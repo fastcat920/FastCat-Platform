@@ -53,7 +53,7 @@ const deskQueueScope = `WITH source AS (
 
 // Column order follows readThread. Neither list nor preview needs any
 // diagnostic authorizations, refresh tokens, or device session information.
-const deskQueueFields = `SELECT v.id,v.member,coalesce(v.email,''),coalesce(v.responsible,''),coalesce(f.name,''),v.closed,v.latest,
+const deskQueueFields = `SELECT 0::bigint,v.id,v.member,coalesce(v.email,''),coalesce(v.responsible,''),coalesce(f.name,''),v.closed,v.latest,
  v.member_seen,v.staff_seen,v.unread,0::bigint,0::bigint,''::text,''::text,v.round_no,v.channel,v.state,coalesce(v.waiting_since,0),0,false,v.desk_subject,v.desk_priority,v.desk_due,v.desk_progress,v.desk_revision,v.desk_note, (SELECT avatar FROM accounts WHERE id=v.account_id)
  FROM narrowed v LEFT JOIN staff f ON f.id=v.responsible `
 

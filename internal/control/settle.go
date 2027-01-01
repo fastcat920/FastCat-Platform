@@ -11,7 +11,7 @@ import (
 )
 
 // Only the unused part of extra traffic survives a billing boundary.
-const carryTraffic = "greatest(0,bonus_bytes-greatest(0,used-(SELECT quota FROM plans WHERE id=accounts.plan_id)))"
+const carryTraffic = "greatest(0,bonus_bytes-greatest(0,used-coalesce(custom_quota,held_quota,(SELECT quota FROM plans WHERE id=accounts.plan_id))))"
 
 // shift keeps the time of day and clamps the billing day at month end.
 func shift(at int64, months int) int64 {
@@ -57,6 +57,19 @@ func settle(q *request, tx pgx.Tx, o *api.Order, ref string, now int64) error {
 			return e
 		}
 		renewal := plan == quote.Plan && expiry > now
+		calendar, err := readCalendar(q, tx, q.account)
+		if err != nil {
+			return err
+		}
+		if calendar != nil && !renewal {
+			if _, err = tx.Exec(q, "DELETE FROM subscription_calendars WHERE account_id=$1", q.account); err != nil {
+				return err
+			}
+			calendar = nil
+		}
+		if renewal && expiry == fcPermanent {
+			return pricing.Unavailable
+		}
 		if !renewal {
 			// A prior gift, free trial, or legacy pending order can replace
 			// a plan without a credit reservation. Retire its remaining slices.
@@ -70,7 +83,7 @@ func settle(q *request, tx pgx.Tx, o *api.Order, ref string, now int64) error {
 			expiry = now
 			reset = 0
 		}
-		if reset == 0 {
+		if reset == 0 && calendar == nil {
 			reset = shift(now, 1)
 		}
 		if e := consumePeriods(q, tx, *o); e != nil {
@@ -85,6 +98,12 @@ func settle(q *request, tx pgx.Tx, o *api.Order, ref string, now int64) error {
 			return e
 		}
 		expiry = shift(expiry, quote.Months)
+		if calendar != nil {
+			if reset > 0 && reset <= now {
+				return conflict
+			} // maintenance must close the due cycle first
+			reset = fcNext(now, expiry, calendar.Method, calendar.Hold)
+		}
 		o.ServiceUntil = expiry
 		_, e := tx.Exec(q, `UPDATE accounts SET plan_id=$2,expires=$3,reset_at=$4,
     period=CASE WHEN $5 THEN period ELSE period+1 END,bonus_bytes=CASE WHEN $5 THEN bonus_bytes ELSE `+carryTraffic+` END,used=CASE WHEN $5 THEN used ELSE 0 END WHERE id=$1`, q.account, quote.Plan, expiry, reset, renewal && !quote.ResetOnRenew)
@@ -169,15 +188,33 @@ func (s *Server) advance(q *request) (any, error) {
 		}
 		var used, quota, expires, reset, period int64
 		var product api.Product
-		if e = tx.QueryRow(q, `SELECT a.used,(p.quota+a.bonus_bytes),a.expires,a.reset_at,a.period,r.config FROM accounts a JOIN plans p ON a.plan_id=p.id JOIN products r ON a.plan_id=r.plan_id WHERE a.id=$1`, q.account).Scan(&used, &quota, &expires, &reset, &period, &product); e != nil {
+		if e = tx.QueryRow(q, `SELECT a.used,(p.quota+a.bonus_bytes),a.expires,a.reset_at,a.period,r.config FROM accounts a JOIN account_plans p ON p.account_id=a.id JOIN products r ON a.plan_id=r.plan_id WHERE a.id=$1`, q.account).Scan(&used, &quota, &expires, &reset, &period, &product); e != nil {
 			return e
 		}
 		if in.Period != period {
 			return conflict
 		}
 		now := time.Now().Unix()
-		if !product.Advance || used < quota-quota/10 || reset <= now || expires < shift(reset, 1) {
+		calendar, err := readCalendar(q, tx, q.account)
+		if err != nil {
+			return err
+		}
+		if !product.Advance || used < quota-quota/10 || reset <= now || calendar == nil && expires < shift(reset, 1) {
 			return pricing.Unavailable
+		}
+		if calendar != nil {
+			until, hold, err := calendar.advance(now, expires)
+			if err != nil {
+				return err
+			}
+			if err = advancePeriods(q, tx, now, now+expires-until); err != nil {
+				return err
+			}
+			if _, err = tx.Exec(q, "UPDATE subscription_calendars SET not_before=$2 WHERE account_id=$1", q.account, hold); err != nil {
+				return err
+			}
+			_, err = tx.Exec(q, "UPDATE accounts SET bonus_bytes="+carryTraffic+",used=0,period=period+1,expires=$1,reset_at=$2 WHERE id=$3", until, fcNext(now, until, calendar.Method, hold), q.account)
+			return err
 		}
 		if e = advancePeriods(q, tx, now, reset); e != nil {
 			return e
@@ -202,6 +239,9 @@ func (s *Server) Maintain(ctx context.Context, now int64) error {
 		return e
 	}
 	if _, e := s.DB.Exec(ctx, "DELETE FROM verification_limits WHERE last_sent<=$1", now-3600); e != nil {
+		return e
+	}
+	if e := s.maintainAssistance(ctx, now); e != nil {
 		return e
 	}
 	if _, e := s.DB.Exec(ctx, "DELETE FROM support_permissions WHERE expires<=$1", now); e != nil {
@@ -245,13 +285,17 @@ func (s *Server) Maintain(ctx context.Context, now int64) error {
 		}
 	}
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-		rows, e := tx.Query(ctx, `SELECT id,reset_at FROM accounts WHERE NOT suspended AND reset_at>0 AND reset_at<=$1 AND expires>$1 ORDER BY id LIMIT 250 FOR UPDATE SKIP LOCKED`, now)
+		rows, e := tx.Query(ctx, `SELECT a.id,a.reset_at,a.expires,coalesce(c.method,-1),coalesce(c.not_before,0) FROM accounts a
+        LEFT JOIN subscription_calendars c ON c.account_id=a.id WHERE NOT a.suspended AND a.reset_at>0 AND a.reset_at<=$1 AND a.expires>$1 ORDER BY a.id LIMIT 250 FOR UPDATE OF a SKIP LOCKED`, now)
 		if e != nil {
 			return e
 		}
 		type due struct {
-			ID string
-			At int64
+			ID      string
+			At      int64
+			Expires int64
+			Method  int
+			Hold    int64
 		}
 		data, e := pgx.CollectRows(rows, pgx.RowToStructByPos[due])
 		if e != nil {
@@ -259,7 +303,12 @@ func (s *Server) Maintain(ctx context.Context, now int64) error {
 		}
 		for _, d := range data {
 			var elapsed int64
-			for d.At <= now {
+			for d.At > 0 && d.At <= now {
+				if d.Method >= 0 {
+					d.At = fcNext(d.At, d.Expires, d.Method, d.Hold)
+					elapsed++
+					continue
+				}
 				d.At, e = nextReset(ctx, tx, d.ID, d.At)
 				if e != nil {
 					return e

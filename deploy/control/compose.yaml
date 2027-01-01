@@ -30,7 +30,10 @@ services:
     networks: [database,entry]
     volumes:
       - "agents:/opt/fcp-agents:ro"
+      - "geo:/var/lib/fastcat/geo"
     environment:
+      FCP_GEO_DIR: /var/lib/fastcat/geo
+      FCP_GEO_AUTO: ${FCP_GEO_AUTO:-1}
       FCP_NODE_DIR: ${FCP_STACK_AGENT_ROOT:-}
     ports:
       - "127.0.0.1:${FCP_STACK_PORT:?}:8080"
@@ -66,3 +69,4 @@ networks:
 volumes:
   data: {}
   agents: {}
+  geo: {}

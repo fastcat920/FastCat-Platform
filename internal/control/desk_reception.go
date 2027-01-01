@@ -69,6 +69,9 @@ func routeDeskAI(ctx context.Context, tx pgx.Tx, thread string, seq int64, text 
 	if _, err = tx.Exec(ctx, "UPDATE support_threads SET ai_active=true WHERE id=$1", thread); err != nil {
 		return false, err
 	}
+	if handled, e := offerAIAssistance(ctx, tx, thread, seq, p, text, now); e != nil || handled {
+		return handled, e
+	}
 	return true, queueDeskAI(ctx, tx, thread, seq, p, now)
 }
 
@@ -126,7 +129,7 @@ func deskAnswer(ctx context.Context, tx pgx.Tx, thread string, seq, latest int64
 	if _, err = tx.Exec(ctx, "UPDATE support_threads SET latest=$2,staff_seen=greatest(staff_seen,$3) WHERE id=$1", thread, now, seq); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, "UPDATE support_rounds SET first_ai=$3 WHERE thread_id=$1 AND round_no=$2 AND first_ai=0", thread, round, now); err != nil {
+	if _, err = tx.Exec(ctx, "UPDATE support_rounds SET first_ai=greatest(started,$3) WHERE thread_id=$1 AND round_no=$2 AND first_ai=0", thread, round, now); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, "INSERT INTO notices(id,topic,ref,audience,created) VALUES($1,'message',$2,'customer',$3)", id(), strconv.FormatInt(reply, 10), now); err != nil {
@@ -232,6 +235,34 @@ func (s *Server) deskSummary(q *request) (any, error) {
 			}
 			if t.WaitingSince > 0 {
 				summary = append(summary, "待处理 · 客户正在等待回复")
+			}
+			var mayAssist bool
+			if t.AssistRevision > 0 {
+				if mayAssist, err = canInspectAssistance(q, tx); err != nil {
+					return err
+				}
+			}
+			if mayAssist {
+				v, e := assistanceState(q, tx, t, time.Now().Unix(), false)
+				if e != nil {
+					return e
+				}
+				seen := map[string]bool{}
+				for _, task := range v.Tasks {
+					if len(seen) == 3 {
+						break
+					}
+					if seen[task.Source] || task.Source == "" {
+						continue
+					}
+					seen[task.Source] = true
+					note := task.Source + " · " + task.Title
+					if task.Finding != nil {
+						note += " · " + task.Finding.Summary
+					}
+					summary = append(summary, note)
+				}
+				summary = append(summary, "接手后如需继续排查，请重新请求用户授权。")
 			}
 			lines = summary
 		}

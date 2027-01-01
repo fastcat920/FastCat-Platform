@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"fastcat.local/platform/internal/devicegeo"
 )
 
 func TestOrigin(t *testing.T) {
@@ -80,5 +82,47 @@ func TestEdgeSurfaces(t *testing.T) {
 	}
 	if _, e := Handler(map[string]string{"all": "https://any.invalid"}, static, proxy); e == nil {
 		t.Fatal("unknown surface")
+	}
+}
+
+func TestDevicePeerProxy(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Real-IP") != "" || r.Header.Get("CF-Connecting-IP") != "" || len(r.Header.Values("X-Forwarded-For")) > 1 {
+			t.Error("unexpected network headers")
+		}
+		_, _ = io.WriteString(w, r.Header.Get("X-Forwarded-For"))
+	}))
+	defer upstream.Close()
+	peers, err := devicegeo.Trusted("127.0.0.1/32,10.10.0.1/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := ProxyWithPeers(upstream.URL, nil, peers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, platform, proof, xff, want string }{
+		{"/v1/devices", "ios", "signed", "1.1.1.1, 8.8.8.8, 10.10.0.1", "8.8.8.8"},
+		{"/v1/client/network", "android", "signed", "2606:4700:4700::1111", "2606:4700:4700::1111"},
+		{"/v1/devices", "macos", "signed", "1.1.1.1, 192.168.1.2", ""},
+		{"/v1/devices", "ios", "", "8.8.8.8", ""},
+		{"/v1/devices", "", "signed", "8.8.8.8", ""},
+		{"/v1/admin/me", "ios", "signed", "8.8.8.8", ""},
+		{"/v1/agent/config", "ios", "signed", "8.8.8.8", ""},
+		{"/v1/web/overview", "ios", "signed", "8.8.8.8", ""},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.RemoteAddr = "127.0.0.1:5678"
+		req.Header.Set("X-Forwarded-For", tc.xff)
+		req.Header.Set("X-Real-IP", "1.1.1.1")
+		req.Header.Set("CF-Connecting-IP", "1.1.1.1")
+		req.Header.Set("X-FCP-Proof", tc.proof)
+		req.Header.Set("X-FCP-Platform", tc.platform)
+		req.Header.Set("Authorization", "Bearer test")
+		out := httptest.NewRecorder()
+		proxy.ServeHTTP(out, req)
+		if out.Code != 200 || out.Body.String() != tc.want {
+			t.Errorf("%s got %d %q", tc.path, out.Code, out.Body.String())
+		}
 	}
 }

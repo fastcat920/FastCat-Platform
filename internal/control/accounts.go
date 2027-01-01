@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"errors"
 	"fastcat.local/platform/api"
 	"github.com/jackc/pgx/v5"
@@ -22,10 +23,10 @@ func email(v string) string {
 }
 func (s *Server) plan(q *request) (any, error) {
 	var p api.Plan
-	if q.decode(&p) != nil || !shortName.MatchString(p.ID) || strings.TrimSpace(p.Name) == "" || len(p.Name) > 160 || p.Quota <= 0 || p.Devices < 1 || p.Devices > 200 {
+	if q.decode(&p) != nil || !shortName.MatchString(p.ID) || strings.TrimSpace(p.Name) == "" || len(p.Name) > 160 || p.Quota <= 0 || p.Devices < 1 || p.Devices > 200 || p.Bandwidth < 0 || p.Bandwidth > 100000 {
 		return nil, bad
 	}
-	_, e := s.DB.Exec(q, "INSERT INTO plans(id,name,device_limit,quota) VALUES($1,$2,$3,$4)", p.ID, p.Name, p.Devices, p.Quota)
+	_, e := s.DB.Exec(q, "INSERT INTO plans(id,name,device_limit,quota,bandwidth_mbps) VALUES($1,$2,$3,$4,$5)", p.ID, p.Name, p.Devices, p.Quota, p.Bandwidth)
 	return p, e
 }
 func (s *Server) account(q *request) (any, error) {
@@ -98,49 +99,58 @@ func (s *Server) login(q *request) (any, error) {
 	if e := s.proof(q, v.Public, ""); e != nil {
 		return nil, e
 	}
-	var uid string
-	var hash []byte
-	var rekey bool
-	e := s.DB.QueryRow(q, "SELECT id,secret,rekey FROM accounts WHERE email=$1 AND NOT suspended", email(v.Email)).Scan(&uid, &hash, &rekey)
-	if errors.Is(e, pgx.ErrNoRows) {
-		// Use the same cost on missing users to limit account enumeration.
-		bcrypt.GenerateFromPassword([]byte(v.Password), bcrypt.DefaultCost)
-		return nil, unauthorized
-	}
+	uid, hash, e := s.checkAccountPassword(q, email(v.Email), v.Password, false)
 	if e != nil {
 		return nil, e
-	}
-	if bcrypt.CompareHashAndPassword(hash, []byte(v.Password)) != nil {
-		return nil, unauthorized
-	}
-	// Replace a validated imported hash once without weakening a higher cost.
-	if rekey {
-		cost, e := bcrypt.Cost(hash)
-		if e != nil {
-			return nil, unauthorized
-		}
-		fresh, e := bcrypt.GenerateFromPassword([]byte(v.Password), max(cost, bcrypt.DefaultCost))
-		if e != nil {
-			return nil, e
-		}
-		tag, e := s.DB.Exec(q, "UPDATE accounts SET secret=$3,rekey=false WHERE id=$1 AND secret=$2 AND rekey AND NOT suspended", uid, hash, fresh)
-		if e != nil {
-			return nil, e
-		}
-		if tag.RowsAffected() == 0 {
-			if e = s.DB.QueryRow(q, "SELECT secret FROM accounts WHERE id=$1 AND NOT suspended AND NOT rekey", uid).Scan(&fresh); e != nil {
-				return nil, e
-			}
-			if bcrypt.CompareHashAndPassword(fresh, []byte(v.Password)) != nil {
-				return nil, unauthorized
-			}
-		}
-		hash = fresh
 	}
 	if q.r.URL.Path == "/v1/auth/web" {
 		return s.webSession(q, uid, hash, v.Public)
 	}
 	return s.enroll(q, uid, hash, v.Name, v.Public)
+}
+
+func (s *Server) checkAccountPassword(q context.Context, addr, password string, legacyOnly bool) (string, []byte, error) {
+	var uid string
+	var hash []byte
+	var rekey bool
+	stmt := "SELECT id,secret,rekey FROM accounts WHERE email=$1 AND NOT suspended AND closed_at=0"
+	if legacyOnly {
+		stmt += " AND EXISTS(SELECT FROM fcboard_users WHERE account_id=accounts.id)"
+	}
+	e := s.DB.QueryRow(q, stmt, addr).Scan(&uid, &hash, &rekey)
+	if errors.Is(e, pgx.ErrNoRows) {
+		// Use the same cost on missing users to limit account enumeration.
+		bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		return "", nil, unauthorized
+	}
+	if e != nil {
+		return "", nil, e
+	}
+	cost, ok := s.FCBoard.checkPassword(uid, hash, password, rekey)
+	if !ok {
+		return "", nil, unauthorized
+	}
+	// Replace a validated imported hash once without weakening a higher cost.
+	if rekey {
+		fresh, e := bcrypt.GenerateFromPassword([]byte(password), max(cost, bcrypt.DefaultCost))
+		if e != nil {
+			return "", nil, e
+		}
+		tag, e := s.DB.Exec(q, "UPDATE accounts SET secret=$3,rekey=false WHERE id=$1 AND secret=$2 AND rekey AND NOT suspended", uid, hash, fresh)
+		if e != nil {
+			return "", nil, e
+		}
+		if tag.RowsAffected() == 0 {
+			if e = s.DB.QueryRow(q, "SELECT secret FROM accounts WHERE id=$1 AND NOT suspended AND NOT rekey", uid).Scan(&fresh); e != nil {
+				return "", nil, e
+			}
+			if bcrypt.CompareHashAndPassword(fresh, []byte(password)) != nil {
+				return "", nil, unauthorized
+			}
+		}
+		hash = fresh
+	}
+	return uid, hash, nil
 }
 
 // Serialize registrations for the account even across multiple API replicas.
@@ -152,36 +162,35 @@ func (s *Server) enroll(q *request, uid string, hash []byte, name string, pub []
 	return session, e
 }
 func enrollLocked(q *request, tx pgx.Tx, uid string, hash []byte, name string, pub []byte, session *api.Session) error {
-	var slots, occupied int
-	if e := tx.QueryRow(q, `SELECT p.device_limit FROM accounts a JOIN plans p ON a.plan_id=p.id
+	var slots int
+	if e := tx.QueryRow(q, `SELECT p.device_limit FROM accounts a JOIN account_plans p ON p.account_id=a.id
      WHERE a.id=$1 AND a.secret=$2 AND NOT a.suspended FOR UPDATE OF a`, uid, hash).Scan(&slots); e != nil {
 		return e
 	}
-	err := tx.QueryRow(q, "SELECT id FROM devices WHERE account_id=$1 AND public_key=$2 AND NOT revoked FOR UPDATE", uid, pub).Scan(&session.Device)
+	// The account lock serializes both fresh registrations and returns. A
+	// matching key only reuses its slot while it has a valid session.
+	var active bool
+	err := tx.QueryRow(q, `SELECT d.id,EXISTS(SELECT FROM active_devices a WHERE a.id=d.id)
+ FROM devices d WHERE account_id=$1 AND public_key=$2
+ ORDER BY revoked,last_seen DESC,id LIMIT 1 FOR UPDATE OF d`, uid, pub).Scan(&session.Device, &active)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if !active {
+		if e := requireDeviceSlot(q, tx, uid, slots); e != nil {
+			return e
+		}
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		if e := tx.QueryRow(q, "SELECT count(*) FROM devices WHERE account_id=$1 AND NOT revoked", uid).Scan(&occupied); e != nil {
-			return e
-		}
-		// A pending downgrade must not gain more devices before payment.
-		var limit int
-		if e := tx.QueryRow(q, `SELECT coalesce(min(p.device_limit),$2::int) FROM orders o JOIN plans p ON p.id=o.quote->>'plan'
-         WHERE o.account_id=$1 AND o.status='pending' AND o.quote->>'action'='purchase' AND o.expires>$3`, uid, slots, time.Now().Unix()).Scan(&limit); e != nil {
-			return e
-		}
-		if occupied >= min(slots, limit) {
-			return api.Error{Code: "device_limit"}
-		}
 		session.Device = id()
 		if _, e := tx.Exec(q, "INSERT INTO devices(id,account_id,name,public_key) VALUES($1,$2,$3,$4)", session.Device, uid, name, pub); e != nil {
 			return e
 		}
-	} else if err != nil {
-		return err
 	} else {
 		if _, e := tx.Exec(q, "UPDATE sessions SET revoked=true WHERE device_id=$1 AND NOT revoked", session.Device); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(q, "UPDATE devices SET name=$1 WHERE id=$2", name, session.Device); e != nil {
+		if _, e := tx.Exec(q, "UPDATE devices SET name=$1,revoked=false,removed_at=0,removed_by='' WHERE id=$2", name, session.Device); e != nil {
 			return e
 		}
 	}
@@ -190,35 +199,64 @@ func enrollLocked(q *request, tx pgx.Tx, uid string, hash []byte, name string, p
 	}
 	session.Token = id()
 	session.Expires = time.Now().Add(30 * 24 * time.Hour).Unix()
-	_, err = tx.Exec(q, "INSERT INTO sessions(digest,device_id,expires) VALUES($1,$2,$3)", api.Hash([]byte(session.Token)), session.Device, session.Expires)
+	_, err = tx.Exec(q, "INSERT INTO sessions(digest,device_id,expires,foreground,presence_at) VALUES($1,$2,$3,true,floor(extract(epoch FROM now()))::bigint)", api.Hash([]byte(session.Token)), session.Device, session.Expires)
 	return err
 }
+func requireDeviceSlot(q context.Context, tx pgx.Tx, uid string, slots int) error {
+	var occupied int
+	if e := tx.QueryRow(q, "SELECT count(*) FROM active_devices WHERE account_id=$1", uid).Scan(&occupied); e != nil {
+		return e
+	}
+	// A pending downgrade must not gain more devices before payment.
+	var limit int
+	if e := tx.QueryRow(q, `SELECT coalesce(min(nullif(coalesce(a.custom_devices,CASE WHEN p.id=a.plan_id THEN a.held_devices END,p.device_limit),0)),$2::int) FROM orders o JOIN accounts a ON a.id=o.account_id JOIN plans p ON p.id=o.quote->>'plan'
+         WHERE o.account_id=$1 AND o.status='pending' AND o.quote->>'action'='purchase' AND o.expires>$3`, uid, slots, time.Now().Unix()).Scan(&limit); e != nil {
+		return e
+	}
+	// Only a grandfathered legacy subscription may have zero (unlimited)
+	// held devices. A pending change to a finite plan still reserves its cap.
+	if slots > 0 && occupied >= slots || limit > 0 && occupied >= limit {
+		return api.Error{Code: "device_limit"}
+	}
+	return nil
+}
+
 func (s *Server) logout(q *request) (any, error) {
 	if q.device == "" {
 		_, e := s.DB.Exec(q, "DELETE FROM web_sessions WHERE digest=$1", q.token)
 		return api.Result{OK: true}, e
 	}
-	_, e := s.DB.Exec(q, "UPDATE sessions SET revoked=true WHERE digest=$1", q.token)
+	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q, "SELECT 1 FROM accounts WHERE id=$1 FOR UPDATE", q.account); err != nil {
+			return err
+		}
+		// A delayed logout must never revoke a replacement login.
+		var current bool
+		if err := tx.QueryRow(q, "SELECT EXISTS(SELECT FROM sessions WHERE digest=$1 AND device_id=$2 AND NOT revoked)", q.token, q.device).Scan(&current); err != nil || !current {
+			return err
+		}
+		return revokeRegistration(q, tx, q.account, q.device, "logout")
+	})
 	return api.Result{OK: true}, e
 }
 func (s *Server) profile(q *request) (any, error) {
 	var a api.Account
-	e := s.DB.QueryRow(q, `SELECT a.id,a.email,a.plan_id,a.expires,a.used,(p.quota+a.bonus_bytes),p.device_limit,a.period,a.reset_at,p.name,coalesce(translate(encode(a.avatar,'base64'),chr(10),''),'') FROM accounts a JOIN plans p ON p.id=a.plan_id WHERE a.id=$1`, q.account).Scan(&a.ID, &a.Email, &a.Plan, &a.Expires, &a.Used, &a.Quota, &a.Devices, &a.Period, &a.ResetAt, &a.PlanName, &a.Avatar)
+	e := s.DB.QueryRow(q, `SELECT a.id,a.email,a.plan_id,a.expires,a.used,(p.quota+a.bonus_bytes),p.device_limit,p.bandwidth_mbps,a.period,a.reset_at,p.name,coalesce((select config->>'name_en' from products where plan_id=p.id),''),coalesce(translate(encode(a.avatar,'base64'),chr(10),''),'') FROM accounts a JOIN account_plans p ON p.account_id=a.id WHERE a.id=$1`, q.account).Scan(&a.ID, &a.Email, &a.Plan, &a.Expires, &a.Used, &a.Quota, &a.Devices, &a.Bandwidth, &a.Period, &a.ResetAt, &a.PlanName, &a.PlanNameEN, &a.Avatar)
 	return a, e
 }
 func (s *Server) devices(q *request) (any, error) {
-	// A registered device keeps its slot after sign-out. Only show version
-	// metadata from the same session, never a previous installation.
-	rows, e := s.DB.Query(q, `SELECT d.id,d.name,d.id=$1 AS current_device,
- coalesce(nullif(d.platform,''),a.platform,''),greatest(d.last_seen,a.last_seen) AS activity,
- CASE WHEN s.digest IS NULL OR s.revoked THEN 'signed_out' WHEN s.expires<=$3 THEN 'expired' ELSE 'active' END AS session_state,
- coalesce(a.version,''),coalesce(a.build,0)
- FROM devices d
- LEFT JOIN LATERAL (SELECT digest,revoked,expires FROM sessions WHERE device_id=d.id
-  ORDER BY revoked,expires DESC LIMIT 1) s ON true
- LEFT JOIN announcement_devices a ON a.device_id=d.id AND a.session_digest=s.digest
- WHERE d.account_id=$2 AND NOT d.revoked
- ORDER BY current_device DESC, (NOT coalesce(s.revoked,true) AND s.expires>$3) DESC, activity DESC,d.id`, q.device, q.account, time.Now().Unix())
+	return s.listDevices(q, false)
+}
+func (s *Server) deviceRoster(q *request) (any, error) {
+	return s.listDevices(q, true)
+}
+
+func (s *Server) listDevices(q *request, history bool) ([]api.Device, error) {
+	rows, e := s.DB.Query(q, `SELECT vpn_state,location,location_en,isp,isp_en,located_at,os_version,session_state='active' AND activity>extract(epoch FROM now())-300,
+        id,name,id=$1,platform,activity,session_state,version,build,device_state,removed_at,removed_by,last_online
+        FROM device_roster WHERE account_id=$2 AND ($3 OR device_state<>'removed')
+        ORDER BY id=$1 DESC,device_state='online' DESC,device_state='offline' DESC,
+        removed_at DESC,last_online DESC,activity DESC,id`, q.device, q.account, history)
 	if e != nil {
 		return nil, e
 	}
@@ -230,13 +268,33 @@ func (s *Server) revoke(q *request) (any, error) {
 		if _, e := tx.Exec(q, "SELECT 1 FROM accounts WHERE id=$1 FOR UPDATE", q.account); e != nil {
 			return e
 		}
-		return revokeRegistration(q, tx, q.account, target)
+		// A delayed self-removal must not disconnect a new login on the same device.
+		if q.device != "" {
+			var valid bool
+			if e := tx.QueryRow(q, "SELECT EXISTS(SELECT FROM sessions WHERE digest=$1 AND device_id=$2 AND NOT revoked AND expires>extract(epoch FROM now()))", q.token, q.device).Scan(&valid); e != nil {
+				return e
+			}
+			if !valid {
+				return unauthorized
+			}
+		}
+		return revokeRegistration(q, tx, q.account, target, "member")
 	})
 	return api.Result{OK: true}, err
 }
 
-func revokeRegistration(q *request, tx pgx.Tx, uid, device string) error {
-	tag, e := tx.Exec(q, "UPDATE devices SET revoked=true WHERE id=$1 AND account_id=$2 AND NOT revoked", device, uid)
+// An expired device has already released its slot. Preserve that removal
+// date if a subsequent account-wide signout also revokes its credentials.
+const revokeDeviceFields = `UPDATE devices d SET revoked=true,
+ removed_at=least(floor(extract(epoch FROM now()))::bigint,
+   coalesce((SELECT max(s.expires) FROM sessions s
+     WHERE s.device_id=d.id AND NOT s.revoked AND s.expires>0),d.last_seen))
+`
+const ownedRegistration = ` WHERE NOT d.revoked AND d.account_id=$1`
+const revokeDevicesSQL = revokeDeviceFields + `,removed_by='account'` + ownedRegistration
+
+func revokeRegistration(q context.Context, tx pgx.Tx, uid, device, source string) error {
+	tag, e := tx.Exec(q, revokeDeviceFields+`,removed_by=$3`+ownedRegistration+" AND d.id=$2", uid, device, source)
 	if e != nil {
 		return e
 	}
@@ -246,7 +304,7 @@ func revokeRegistration(q *request, tx pgx.Tx, uid, device string) error {
 	if _, e = tx.Exec(q, "DELETE FROM support_permissions WHERE session_digest IN (SELECT digest FROM sessions WHERE device_id=$1)", device); e != nil {
 		return e
 	}
-	_, e = tx.Exec(q, "UPDATE sessions SET revoked=true WHERE device_id=$1", device)
+	_, e = tx.Exec(q, "UPDATE sessions SET revoked=true WHERE device_id=$1 AND NOT revoked", device)
 	return e
 }
 

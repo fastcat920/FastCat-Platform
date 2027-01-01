@@ -129,6 +129,35 @@ func (p *Policy) Direct(host string) bool {
 	p.mu.Unlock()
 	return v
 }
+
+// DirectResolved preserves explicit rule order across the real IP and
+// its domain. A negative built-in exception also wins over an IP default.
+func (p *Policy) DirectResolved(host, address string) bool {
+	if p == nil || host == "" || len(host) > 253 {
+		return false
+	}
+	ip, err := netip.ParseAddr(address)
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, r := range p.rules {
+		if r.prefix.Contains(ip) || r.domain != "" && (h == r.domain || strings.HasSuffix(h, "."+r.domain)) {
+			return r.direct
+		}
+	}
+	if !p.cfg.SkipDomains {
+		if yes, found := suffix(baseDomains(), h); found && !yes {
+			return false
+		}
+		if p.Direct(h) {
+			return true
+		}
+	}
+	return p.Direct(address)
+}
+
 func (p *Policy) match(h string) bool {
 	ip, e := netip.ParseAddr(h)
 	ip = ip.Unmap()

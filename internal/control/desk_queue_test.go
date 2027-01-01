@@ -54,6 +54,11 @@ func TestDeskQueueScopeAndCounts(t *testing.T) {
 	for _, query := range []string{number, "#" + number, mail} {
 		expect(t, fetchDeskQueue(t, a, "open", query, 0).Total == 0, "unclaimed customer identity enumerated")
 	}
+	var workbench struct {
+		Support []struct{ Waiting, Active, Unread int }
+	}
+	must(t, a.Do(ctx, "POST", "/v1/admin/workbench", map[string]int64{"from": 1, "until": 3600}, &workbench))
+	expect(t, len(workbench.Support) == 1 && workbench.Support[0].Waiting == 2 && workbench.Support[0].Active == 0 && workbench.Support[0].Unread == 0, "unassigned messages affected my inbox: %+v", workbench)
 	page := fetchDeskQueue(t, a, "open", "", 0)
 	expect(t, page.Total == 3 && len(page.Items) == 1 && page.Items[0].ID == old, "wrong queue order")
 	expect(t, page.Counts["ai"] == 1 && page.Counts["waiting"] == 2 && page.Counts["guest"] == 2 && page.Counts["member"] == 1 && page.Counts["unread"] == 3 && page.Counts["overdue"] == 1, "inconsistent counts %+v", page.Counts)

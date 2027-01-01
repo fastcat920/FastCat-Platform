@@ -156,17 +156,17 @@ func (s *Server) businessReply(ctx context.Context, thread, intent string) (stri
 		return "最近一笔订单状态为「" + state + "」。如有扣款异常，请联系人工客服。", nil
 	case "devices":
 		var n, limit int
-		e = s.DB.QueryRow(ctx, `SELECT (SELECT count(*) FROM devices WHERE account_id=a.id AND NOT revoked),p.device_limit FROM accounts a JOIN plans p ON p.id=a.plan_id WHERE a.id=$1`, account).Scan(&n, &limit)
+		e = s.DB.QueryRow(ctx, `SELECT (SELECT count(*) FROM active_devices WHERE account_id=a.id),p.device_limit FROM accounts a JOIN account_plans p ON p.account_id=a.id WHERE a.id=$1`, account).Scan(&n, &limit)
 		return fmt.Sprintf("当前已使用 %d 台设备，设备上限 %d 台。", n, limit), e
 	case "nodes":
 		var n int
-		e = s.DB.QueryRow(ctx, `SELECT count(distinct l.id) FROM accounts a JOIN plans p ON p.id=a.plan_id JOIN authorized_account_lines b ON b.account_id=a.id JOIN available_lines l ON l.id=b.line_id JOIN agents g ON g.id=l.agent_id AND g.enabled WHERE a.id=$1 AND a.expires>$2 AND a.used<p.quota+a.bonus_bytes AND a.plan_id<>'未开通'`, account, time.Now().Unix()).Scan(&n)
+		e = s.DB.QueryRow(ctx, `SELECT count(distinct l.id) FROM accounts a JOIN account_plans p ON p.account_id=a.id JOIN authorized_account_lines b ON b.account_id=a.id JOIN available_lines l ON l.id=b.line_id JOIN agents g ON g.id=l.agent_id AND g.enabled WHERE a.id=$1 AND a.expires>$2 AND a.used<p.quota+a.bonus_bytes AND a.plan_id<>'未开通'`, account, time.Now().Unix()).Scan(&n)
 		return fmt.Sprintf("面板当前显示您有 %d 个可用节点。实际连接质量请查看客户端节点列表。", n), e
 	case "plan":
 		var name string
 		var expiry, remaining int64
 		var none bool
-		e = s.DB.QueryRow(ctx, `SELECT p.name,a.expires,greatest(0,p.quota+a.bonus_bytes-a.used),a.plan_id='未开通' FROM accounts a JOIN plans p ON p.id=a.plan_id WHERE a.id=$1`, account).Scan(&name, &expiry, &remaining, &none)
+		e = s.DB.QueryRow(ctx, `SELECT p.name,a.expires,greatest(0,p.quota+a.bonus_bytes-a.used),a.plan_id='未开通' FROM accounts a JOIN account_plans p ON p.account_id=a.id WHERE a.id=$1`, account).Scan(&name, &expiry, &remaining, &none)
 		if e != nil {
 			return "", e
 		}

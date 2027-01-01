@@ -57,6 +57,9 @@ func main() {
 			return e
 		}
 		defer os.Remove(*dir)
+		statsCtx, endStats := context.WithCancel(ctx)
+		defer endStats()
+		go s.API.RunDeviceStats(statsCtx)
 		if *enableMail {
 			if *ip != "127.0.0.1" {
 				return errors.New("test mailbox requires loopback")

@@ -16,7 +16,7 @@ func (s *Server) marketingStamp(q *request, now int64) (string, error) {
 	err := s.DB.QueryRow(q, `SELECT jsonb_build_array(
  a.id,a.plan_id,a.expires,a.expires>$2,a.period,a.bonus_bytes,a.member_bp,a.balance,a.commission,a.commission_debt,a.promoter_revision,a.invite_code,
  (SELECT revision FROM referral_policy),(SELECT revision FROM order_policy),
- (SELECT count(*) FROM devices WHERE account_id=a.id AND NOT revoked),
+ (SELECT count(*) FROM active_devices WHERE account_id=a.id),
  (SELECT count(*) FROM accounts c WHERE c.inviter=a.id),
  (SELECT count(*) FROM accounts c WHERE c.inviter=a.id AND `+validInvitation+`),
  (SELECT max(id) FROM marketing_events WHERE account_id=a.id),

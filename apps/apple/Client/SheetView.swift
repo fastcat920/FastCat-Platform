@@ -2,9 +2,25 @@ import SwiftUI
 
 #if os(macOS)
   import AppKit
+  import WebKit
   import UniformTypeIdentifiers
 #else
   import UIKit
+  #if os(iOS)
+    import WebKit
+  #endif
+#endif
+
+#if os(macOS)
+  // A reader uses the same detail column and back action as the directory.
+  // Identify it by document ID without hashing the HTML payload.
+  struct GuideDestination: Hashable {
+    let item: Value
+    var title: String { tr("使用文档") }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item.id == rhs.item.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(item.id) }
+    @MainActor var reader: some View { GuideReader(item: item) }
+  }
 #endif
 
 struct SheetView: View {
@@ -16,39 +32,21 @@ struct SheetView: View {
   var body: some View {
     Group {
       switch page {
-      #if os(iOS)
-        case .documents:
-          Form {
-            if loading || failed || rows.isEmpty {
-              records
-            } else {
-              ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
-                Section {
-                  VStack(alignment: .leading, spacing: 8) {
-                    Text(item["title"].string).font(.headline)
-                    Text(item["body"].string).textSelection(.enabled)
-                    Text(item["updated"].date).font(.footnote).foregroundStyle(.secondary)
-                  }
-                } header: {
-                  let category = item["category"].string
-                  if index == 0 || rows[index - 1]["category"].string != category {
-                    Text(category.isEmpty ? tr("文档") : category).textCase(nil)
-                  }
-                }
-              }
-            }
-          }.task(id: page) { await load() }
-      #endif
+      case .documents:
+        GuideDirectory(guides:rows,loading:loading,failed:failed,reload:load)
+          .task(id:page) { if rows.isEmpty {await load()} }
+      case .orders: ServiceOrders()
       case .support:
         Conversation(
           api: model.api, takeDiagnostic: {
             defer { model.diagnosticDraft = "" }
             return model.signedIn && model.supportEnabled ? model.diagnosticDraft : ""
           }, refresh: { model.applyLines($0) }, failed: { model.handle($0) },
-          onRead: {
+          onUnreadChange: { remaining in
             guard model.signedIn, model.sheet == .support else { return }
-            model.unread = 0
-            if model.noticeUnread > 0 { Task { await model.syncNotices() } }
+            let decreased = remaining < model.unread
+            model.unread = remaining
+            if decreased && model.noticeUnread > 0 { Task { await model.syncNotices() } }
           })
       case .signup: SignIn(register: true)
       case .qr: LoginCode()
@@ -61,7 +59,7 @@ struct SheetView: View {
       case .giftHistory: GiftHistory()
       case .rewards: RewardHistory()
       case .password, .deposit, .transfer, .withdraw: Editor(page: page)
-      #if os(iOS)
+      #if !os(macOS)
         case .lines: RouteList()
       #endif
       default:
@@ -70,24 +68,30 @@ struct SheetView: View {
           case .account: AccountDetails()
           case .avatar: AvatarEditor()
           case .shop: Store()
-          #if !os(iOS)
+          #if os(macOS)
             case .lines: RouteList()
           #endif
           case .wallet:
-            Block {
+            ClientActionCard {
               VStack(alignment: .leading, spacing: 5) {
                 Text(tr("可用余额")).foregroundStyle(.secondary)
                 Text(model.wallet["balance"].price).font(.title.bold())
               }.padding(.vertical, 4)
-              Button(tr("充值")) { model.sheet = .deposit }.clientRowAction()
+              Button { model.sheet = .deposit } label: {
+                Text(tr("充值"))
+                  #if os(macOS)
+                    .frame(maxWidth: .infinity)
+                  #endif
+              }.clientPrimaryAction()
+                #if os(macOS)
+                  .controlSize(.large)
+                #endif
             }
-            Action(title: tr("兑换礼品卡"), icon: "gift") { model.sheet = .redeem }
-            Action(title: tr("礼品卡记录"), icon: "list.bullet.rectangle") { model.sheet = .giftHistory }
             Action(title: tr("收支明细"), icon: "list.bullet") { model.sheet = .ledger }
           case .news: MarketingInbox()
           case .redeem: GiftRedemption()
           case .coupons: coupons
-          case .documents, .orders, .ledger, .commission, .withdrawals: records
+          case .ledger, .commission, .withdrawals: records
           default: EmptyView()
           }
         }.task(id: page) { await load() }
@@ -98,16 +102,22 @@ struct SheetView: View {
     guard
       let op =
         ([
-          Sheet.ledger: "history", .commission: "history", .documents: "content", .orders: "orders",
+          Sheet.ledger: "history", .commission: "history", .documents: "content",
           .withdrawals: "withdrawals",
         ])[page]
     else { return }
+    let session = model.sessionGeneration
     loading = true
     failed = false
     defer { loading = false }
     do {
-      let list = try await model.api.call(op).items
-      try Task.checkCancellation()
+      #if os(tvOS)
+        let args: Fields = page == .documents ? ["guideNative": true, "english": .bool(InterfaceLanguage.usesEnglish)] : [:]
+      #else
+        let args: Fields = page == .documents ? ["guideReader": true, "english": .bool(InterfaceLanguage.usesEnglish)] : [:]
+      #endif
+      let list = try await model.api.call(op, args).items
+      guard !Task.isCancelled, session == model.sessionGeneration else { return }
       if op == "history" {
         let pocket = page == .commission ? "commission" : "balance"
         rows = list.filter { $0["pocket"].string == pocket }
@@ -115,7 +125,7 @@ struct SheetView: View {
         rows = page == .documents ? list.filter { $0["kind"].string == "guide" } : list
       }
     } catch {
-      if !Task.isCancelled {
+      if !Task.isCancelled && session == model.sessionGeneration {
         failed = true
         model.handle(error)
       }
@@ -126,27 +136,20 @@ struct SheetView: View {
       ProgressView().frame(maxWidth: .infinity)
     } else if failed {
       Button(tr("重试")) { Task { await load() } }
+        .fcAction(.secondary, size: .small)
     } else if rows.isEmpty {
       Text(tr("暂无记录")).foregroundStyle(.secondary)
     } else {
-      ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
+      ForEach(Array(rows.enumerated()), id: \.offset) { _, item in
         switch page {
-        case .documents:
-          let category = item["category"].string
-          if index == 0 || rows[index - 1]["category"].string != category {
-            Text(category.isEmpty ? tr("文档") : category).font(.headline)
-          }
-          Block {
-            Text(item["title"].string).font(.headline)
-            Text(item["body"].string)
-            Text(item["updated"].date).font(.footnote).foregroundStyle(.secondary)
-          }
-        case .orders: OrderView(order: item) { await load() }
         case .withdrawals:
           Block {
             DetailRow(item["amount"].price, value: item["state"].status)
             Text(item["created"].date).foregroundStyle(.secondary)
           }
+          #if os(tvOS)
+            .tvReadingFocus()
+          #endif
         default:
           Block {
             let pocket = item["pocket"].string == "commission" ? tr("佣金") : tr("余额")
@@ -157,6 +160,9 @@ struct SheetView: View {
             Text(tr("{0} · 结余 {1}", item["created"].date, item["after"].price)).foregroundStyle(
               .secondary)
           }
+          #if os(tvOS)
+            .tvReadingFocus()
+          #endif
         }
       }
     }
@@ -168,7 +174,7 @@ struct SheetView: View {
       let s = item["state"].string
       let ready = s == "available"
       let d = item["discount"]
-      Block {
+      ClientActionCard {
         HStack {
           Text(
             d["type"].string == "amount"
@@ -177,12 +183,7 @@ struct SheetView: View {
           Spacer()
           Text(s == "pending" ? tr("待生效") : item["state"].status).font(.subheadline)
         }
-        #if os(iOS)
-          .foregroundStyle(ready ? Color.accentColor : Color.secondary)
-        #else
-          .foregroundStyle(.white).padding(14).background(
-            Color.fast, in: RoundedRectangle(cornerRadius: 14))
-        #endif
+        .foregroundStyle(ready ? Color.accentColor : Color.secondary)
         Text(item["title"].string).font(.headline)
         if item["first_only"].flag { Text(tr("仅限首单")) }
         Text(tr("有效期至 {0}", item["until"].date)).foregroundStyle(.secondary)
@@ -192,7 +193,26 @@ struct SheetView: View {
         if ready { CouponDestinations(item: item) }
       }
       .opacity(ready || s == "pending" ? 1 : 0.55)
+      #if os(tvOS)
+        .tvReadingFocus(!ready)
+      #endif
     }
+  }
+}
+
+/// iOS Form already groups these rows. Other clients use the same card
+/// and spacing as account details, leaving the submit action outside.
+private struct AccountFields<Content: View>: View {
+  @ViewBuilder var content: () -> Content
+  var body: some View {
+    #if os(iOS)
+      content()
+    #else
+      Block(content: content)
+        #if os(macOS)
+          .textFieldStyle(.roundedBorder).controlSize(.large)
+        #endif
+    #endif
   }
 }
 
@@ -239,6 +259,9 @@ struct Editor: View {
       }
       _ = try await model.api.call(page.rawValue, data)
       if page == .password {
+        #if !os(tvOS)
+          model.forgetLogin()
+        #endif
         model.clear()
         model.message = tr("密码已更新，请重新登录。")
         return
@@ -255,22 +278,24 @@ struct Editor: View {
   }
   var body: some View {
     ToolForm {
-      if page == .password {
-        SecureField(tr("当前密码"), text: $text).textContentType(.password)
-        SecureField(tr("新密码（至少 10 个字符）"), text: $extra).passwordPurpose(new: true)
-        Text(tr("更改后所有设备均需重新登录。")).font(.footnote).foregroundStyle(.secondary)
-      } else {
-        if page != .deposit {
-          DetailRow(tr("可用佣金"), value: model.wallet["commission"].price)
-        }
-        TextField(tr("金额（元）"), text: $text)
-          #if os(iOS)
-            .keyboardType(.decimalPad)
-          #endif
-        if page == .withdraw {
-          DetailRow(tr("提现方式"), value: tr("人工审核"))
-          TextField(tr("收款账号"), text: $extra)
-          Text(tr("请核对收款账号，提交后等待审核。")).font(.footnote).foregroundStyle(.secondary)
+      AccountFields {
+        if page == .password {
+          SecureField(tr("当前密码"), text: $text).textContentType(.password)
+          SecureField(tr("新密码（至少 10 个字符）"), text: $extra).passwordPurpose(new: true)
+          Text(tr("更改后所有设备均需重新登录。")).font(.footnote).foregroundStyle(.secondary)
+        } else {
+          if page != .deposit {
+            DetailRow(tr("可用佣金"), value: model.wallet["commission"].price)
+          }
+          TextField(tr("金额（元）"), text: $text)
+            #if os(iOS)
+              .keyboardType(.decimalPad)
+            #endif
+          if page == .withdraw {
+            DetailRow(tr("提现方式"), value: tr("人工审核"))
+            TextField(tr("收款账号"), text: $extra)
+            Text(tr("请核对收款账号，提交后等待审核。")).font(.footnote).foregroundStyle(.secondary)
+          }
         }
       }
       Button {
@@ -280,8 +305,12 @@ struct Editor: View {
           Task { await submit() }
         }
       } label: {
-        Text(saving ? tr("正在提交…") : page.title).frame(maxWidth: .infinity)
-      }.clientPrimaryAction().disabled(!allowed)
+        #if os(iOS)
+          Text(page.title)
+        #else
+          Text(saving ? tr("正在提交…") : page.title).frame(maxWidth: .infinity)
+        #endif
+      }.clientPrimaryAction(loading: saving).disabled(!allowed)
     }
     .disabled(saving)
     .alert(page.title, isPresented: $confirming) {
@@ -322,16 +351,16 @@ struct ProfilePicture: View {
 private struct AvatarEditor: View {
   @EnvironmentObject private var model: Member
   @State private var draft: Data?
-  @State private var saving = false
+  private enum Change { case save, restore }
+  @State private var change: Change?
+  private var saving: Bool { change != nil }
   var body: some View {
     let current = model.profile["avatar"].string
     VStack(spacing: 16) {
       ProfilePicture(encoded: draft?.base64EncodedString() ?? current, side: 112)
       #if os(iOS)
-        HStack {
-          AttachmentPicker(accepted: { draft = $0 }, failed: { model.handle($0) })
-          Text(tr("选择照片"))
-        }
+        AttachmentPicker(title: tr("选择照片"), accepted: { draft = $0 }, failed: { model.handle($0) })
+          .fcAction(.secondary, size: .medium)
       #elseif os(macOS)
         Button(tr("选择照片")) {
           let panel = NSOpenPanel()
@@ -344,19 +373,23 @@ private struct AvatarEditor: View {
             return
           }
           draft = data
-        }
+        }.fcAction(.secondary, size: .medium, fullWidth: true)
       #endif
-      Button(tr("保存头像")) { if let draft { Task { await save(draft) } } }.clientPrimaryAction().disabled(draft == nil)
-      if !current.isEmpty { Button(tr("恢复默认头像")) { Task { await save(Data()) } } }
+      Button(tr("保存头像")) { if let draft { Task { await save(draft) } } }
+        .clientPrimaryAction(loading: change == .save).disabled(draft == nil)
+      if !current.isEmpty {
+        Button(tr("恢复默认头像")) { Task { await save(Data()) } }
+          .fcAction(.neutral, size: .medium, loading: change == .restore)
+      }
     }.frame(maxWidth: .infinity).disabled(saving)
       #if os(iOS)
-        .buttonStyle(.borderless).padding(.vertical, 12)
+        .padding(.vertical, 12)
       #endif
   }
   private func save(_ data: Data) async {
     guard !saving else { return }
-    saving = true
-    defer { saving = false }
+    change = data.isEmpty ? .restore : .save
+    defer { change = nil }
     do {
       _ = try await model.api.call("avatar", ["image": .string(data.base64EncodedString())])
       if model.sheet == .avatar { model.sheet = nil }
@@ -373,7 +406,9 @@ private struct AccountVerification: View {
   @State private var code = ""
   @State private var sent = ""
   @State private var wait = 0
-  @State private var busy = false
+  private enum Operation { case send, submit }
+  @State private var operation: Operation?
+  private var busy: Bool { operation != nil }
   @State private var confirming = false
   private var reset: Bool { page == .recovery }
   private var closing: Bool { page == .closure }
@@ -385,49 +420,50 @@ private struct AccountVerification: View {
   }
   var body: some View {
     ToolForm {
-      if !closing {
-        TextField(reset ? tr("登录邮箱") : tr("新邮箱"), text: $email)
-          .textContentType(.username)
-          #if !os(macOS)
-            .textInputAutocapitalization(.never)
-              #if os(iOS)
-                .keyboardType(.emailAddress)
-              #endif
-          #endif
-          .autocorrectionDisabled()
-          .onChange(of: email) { _ in code = "" }
-      }
-      if !reset { SecureField(tr("当前密码"), text: $password).passwordPurpose(new: false) }
-      if !closing {
-        TextField(tr("六位验证码"), text: $code)
-          #if os(iOS)
-            .keyboardType(.numberPad).textContentType(.oneTimeCode)
-          #endif
-        Button(wait == 0 ? tr("发送验证码") : tr("{0} 秒后重发", wait)) { Task { await send() } }.disabled(
-          !canSend || wait > 0)
-        if sent == address && !sent.isEmpty {
-          Text(reset ? tr("若邮箱已注册，请查收验证码，10 分钟内有效。") : tr("请前往新邮箱查看验证码，10 分钟内有效。")).font(.footnote)
-            .foregroundStyle(.secondary)
+      AccountFields {
+        if !closing {
+          TextField(reset ? tr("登录邮箱") : tr("新邮箱"), text: $email)
+            .textContentType(.username)
+            #if !os(macOS)
+              .textInputAutocapitalization(.never)
+                #if os(iOS)
+                  .keyboardType(.emailAddress)
+                #endif
+            #endif
+            .autocorrectionDisabled()
+            .onValueChange(email) { _, _ in code = "" }
         }
+        if !reset { SecureField(tr("当前密码"), text: $password).passwordPurpose(new: false) }
+        if !closing {
+          TextField(tr("六位验证码"), text: $code)
+            #if os(iOS)
+              .keyboardType(.numberPad).textContentType(.oneTimeCode)
+            #endif
+          Button(wait == 0 ? tr("发送验证码") : tr("{0} 秒后重发", wait)) { Task { await send() } }
+            .fcAction(.secondary, size: .medium, loading: operation == .send)
+            .disabled(!canSend || wait > 0)
+          if sent == address && !sent.isEmpty {
+            Text(reset ? tr("若邮箱已注册，请查收验证码，10 分钟内有效。") : tr("请前往新邮箱查看验证码，10 分钟内有效。")).font(.footnote)
+              .foregroundStyle(.secondary)
+          }
+        }
+        if reset { SecureField(tr("新密码（至少 10 个字符）"), text: $password).passwordPurpose(new: true) }
+        Text(closing ? tr("注销后无法恢复，剩余套餐权益失效。系统将移除邮箱和头像，保留交易、审计及服务记录。") : tr("更改后将退出所有设备，需要重新登录。"))
+          .font(.footnote).foregroundStyle(.secondary)
       }
-      if reset { SecureField(tr("新密码（至少 10 个字符）"), text: $password).passwordPurpose(new: true) }
-      Text(closing ? tr("注销后无法恢复，剩余套餐权益失效。系统将移除邮箱和头像，保留交易、审计及服务记录。") : tr("更改后将退出所有设备，需要重新登录。"))
-        .font(.footnote).foregroundStyle(.secondary)
       if closing {
-        Button(tr("注销账户"), role: .destructive) { confirming = true }.disabled(!canSave)
+        Button(tr("注销账户"), role: .destructive) { confirming = true }
+          .fcAction(.destructive, loading: operation == .submit)
+          .disabled(!canSave)
           .alert(tr("确认永久注销？"), isPresented: $confirming) {
             Button(tr("取消"), role: .cancel) {}
             Button(tr("确认注销"), role: .destructive) { Task { await submit() } }
           }
       } else {
         Button(reset ? tr("重置密码") : tr("确认修改邮箱")) { Task { await submit() } }
-          .clientRowAction().disabled(!canSave)
+          .clientPrimaryAction(loading: operation == .submit).disabled(!canSave)
       }
-      if busy { ProgressView() }
     }
-    #if os(macOS)
-      .textFieldStyle(.roundedBorder).controlSize(.large)
-    #endif
     .disabled(busy)
     .task(id: wait) {
       guard wait > 0 else { return }
@@ -437,8 +473,8 @@ private struct AccountVerification: View {
   }
   private func send() async {
     guard !busy, wait == 0, canSend else { return }
-    busy = true
-    defer { busy = false }
+    operation = .send
+    defer { operation = nil }
     var fields: Fields = ["email": .string(address)]
     if !reset { fields["password"] = .string(password) }
     do {
@@ -450,8 +486,8 @@ private struct AccountVerification: View {
   }
   private func submit() async {
     guard !busy, canSave else { return }
-    busy = true
-    defer { busy = false }
+    operation = .submit
+    defer { operation = nil }
     let fields: Fields =
       closing
       ? ["confirm": true, "password": .string(password)]
@@ -459,9 +495,70 @@ private struct AccountVerification: View {
     do {
       _ = try await model.api.call(
         closing ? "closeAccount" : (reset ? "recover" : "emailChange"), fields)
+      #if !os(tvOS)
+        model.forgetLogin(matching: reset ? address : nil)
+      #endif
       if !reset { model.clear() }
       if model.sheet == page { model.sheet = nil }
       model.message = closing ? tr("账户已注销") : (reset ? tr("密码已更新，请重新登录。") : tr("邮箱已修改，请重新登录。"))
     } catch { model.handle(error) }
   }
 }
+
+#if !os(tvOS)
+  #if os(macOS)
+    typealias GuideRepresentable = NSViewRepresentable
+  #else
+    typealias GuideRepresentable = UIViewRepresentable
+  #endif
+
+  struct GuideReader: GuideRepresentable {
+    let item: Value
+
+    final class Delegate: NSObject, WKNavigationDelegate {
+      func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                   decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url else { decisionHandler(.cancel); return }
+        let scheme = url.scheme?.lowercased()
+        if action.navigationType == .linkActivated, scheme == "https" || scheme == "http",
+           url.host != nil, url.user == nil {
+          #if os(macOS)
+            NSWorkspace.shared.open(url)
+          #else
+            UIApplication.shared.open(url)
+          #endif
+          decisionHandler(.cancel)
+          return
+        }
+        let local = ["about:blank", "about:srcdoc"].contains(url.absoluteString.components(separatedBy: "#")[0])
+        let embed = action.targetFrame?.isMainFrame == false && scheme == "https"
+        decisionHandler(local || embed ? .allow : .cancel)
+      }
+    }
+
+    func makeCoordinator() -> Delegate { Delegate() }
+
+    private func reader(_ context: Context) -> WKWebView {
+      let config = WKWebViewConfiguration()
+      config.websiteDataStore = .nonPersistent()
+      config.preferences.javaScriptCanOpenWindowsAutomatically = false
+      let view = WKWebView(frame: .zero, configuration: config)
+      view.navigationDelegate = context.coordinator
+      #if os(iOS)
+        view.isOpaque = false
+        view.backgroundColor = .systemBackground
+        view.allowsLinkPreview = false
+      #endif
+      view.loadHTMLString(item["reader"].string, baseURL: nil)
+      return view
+    }
+
+    #if os(macOS)
+      func makeNSView(context: Context) -> WKWebView { reader(context) }
+      func updateNSView(_ view: WKWebView, context: Context) {}
+    #else
+      func makeUIView(context: Context) -> WKWebView { reader(context) }
+      func updateUIView(_ view: WKWebView, context: Context) {}
+    #endif
+  }
+#endif

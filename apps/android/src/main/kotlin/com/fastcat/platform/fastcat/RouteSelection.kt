@@ -1,28 +1,35 @@
 package com.fastcat.platform.fastcat
 
 import android.content.res.ColorStateList
+import android.graphics.Rect
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.widget.*
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import org.json.JSONArray
 import org.json.JSONObject
 
-private fun JSONObject.groupLabel() = optString("name").ifBlank { tr("分组优选") }
+private fun JSONObject.groupLabel() = optString("name").ifBlank { tr("线路分组") }
 
 private fun MainActivity.choiceName(): String {
     val savedName = state.optString("preferred_name")
     if (group.isNotEmpty()) {
         val label = network.list("groups").firstOrNull { it.optString("id") == group }?.groupLabel()
         val name = label ?: savedName.takeUnless { it.isBlank() || it == group }
-        return if (name == null) tr("分组优选") else name + " · " + tr(FCBrand.group)
+        return listOfNotNull(tr(FCBrand.group), name).joinToString(" · ")
     }
     if (selected.isEmpty()) return tr(FCBrand.auto)
     val label = network.list("lines").firstOrNull { it.optString("id") == selected }
-        ?.optString("name") ?: savedName
+        ?.optString("name")?.takeIf { it.isNotBlank() } ?: savedName.takeUnless { it == selected }.orEmpty()
     return listOf(tr(FCBrand.fixed), label).filter(String::isNotEmpty).joinToString(" · ")
 }
+
+private fun MainActivity.hasActiveRoute() =
+    connectionDisplay(connected, switching, state.optBoolean("recovering")) == ConnectionDisplay.Connected
 
 private fun MainActivity.groupProblem(): String =
     if (network.list("groups").any { it.optString("id") == group && it.optBoolean("manual_only") })
@@ -30,9 +37,47 @@ private fun MainActivity.groupProblem(): String =
     else tr("该分组暂无可用线路")
 
 fun MainActivity.routeCard(body: LinearLayout) {
-    body.panel {
-        val current = state.optString("name").takeIf { connected && it.isNotBlank() }
-        menu(tr(FCBrand.routes), current ?: choiceName()) { chooseLine() }
+    body.panel(top = 0) {
+        background = box(card, 24)
+        val current = state.optString("name").takeIf { hasActiveRoute() && it.isNotBlank() }
+        pad(16, 4)
+        row {
+            minimumHeight = dp(FCLayout.node - 8)
+            background = RippleDrawable(ColorStateList.valueOf(0x164566AE), null, context.box(android.graphics.Color.WHITE, 18))
+            slot(android.widget.ImageView(context).apply {
+                background = context.box(context.tint, 18)
+                setImageResource(R.drawable.ic_globe)
+                setColorFilter(context.accent)
+                scaleType = android.widget.ImageView.ScaleType.CENTER
+            }, dp(36), dp(36))
+            slot(android.widget.Space(context), dp(12), 1)
+            slot(stack().apply {
+                txt(tr("节点选择"), 12, hint)
+                val value = current ?: if (overviewState == OverviewState.Ready && network.list("lines").isEmpty())
+                    tr("暂无可用节点") else choiceName()
+                txt(value, 15, accent, 1, bold = true)
+            }, 0, AUTO, 1f)
+            val id = if (hasActiveRoute()) state.optString("line") else selected
+            if (id.isNotEmpty() && homeSampleVersion == network.optString("version")) {
+                homeSamples.optJSONObject(id)?.let { result ->
+                    val delay = result.optInt("ms").takeIf { result.optString("status") == "ok" && it > 0 }
+                    val text = if (delay != null) delayText(delay) else if (result.optString("status") == "timeout")
+                        tr("超时") else tr("无法连接")
+                    slot(label(text, 12, delayColor(delay), true).apply {
+                        pad(7, 5)
+                        maxWidth = context.dp(96)
+                        background = context.box(context.surface, 20)
+                        if (delay != null) contentDescription = tr("延迟 {0} 毫秒", delay)
+                    }, AUTO)
+                }
+            }
+            slot(label("  ›", 22, hint), AUTO)
+            isFocusable = true
+            isEnabled = !connecting && overviewState == OverviewState.Ready
+            setOnClickListener { chooseLine() }
+        }
+        // Saved preferences do not imply an empty or unavailable directory.
+        if (overviewState != OverviewState.Ready) return@panel
         val unavailable = network.optString("unavailable")
         when {
             unavailable.isNotEmpty() -> {
@@ -113,32 +158,60 @@ private fun MainActivity.chooseRoute(line: String, groupID: String, connect: Boo
     }
 }
 
+private fun MainActivity.delayText(ms: Int) = if (features.optString("latency") == "icon") "⚡" else "$ms ms"
+
+private fun MainActivity.delayColor(ms: Int?) = when {
+    ms == null -> bad
+    ms >= 500 -> tone("#964701", "#FFB65F")
+    else -> tone("#076B3B", "#57D7A0")
+}
+
 // Results are keyed by logical line, never by display order or by entrance.
 // Update only the trailing labels so scrolling and input focus stay intact.
 private class LineLatency(private val owner: MainActivity) {
     private val labels = mutableMapOf<TextView, List<String>>()
-    private var retry: Button? = null
     private var generation = 0
     private var run = 0
     private var snapshot = obj()
-    private var measuring = true
-
-    fun bind(top: LinearLayout) {
-        close()
-        snapshot = obj()
-        measuring = true
-        retry = top.slot(owner.action(tr("重新检测")) { start(true) }, 0, AUTO, 1f)
+    private var measuring = false
+    val refresh = owner.roundAction(tr("重新检测"), R.drawable.ic_refresh, floating = true) { if (!measuring) start(true) }
+    private val progress = ProgressBar(owner, null, android.R.attr.progressBarStyleSmall).apply {
+        visibility = View.GONE
+        contentDescription = tr("检测中")
+    }
+    val control = FrameLayout(owner).apply {
+        addView(refresh, FrameLayout.LayoutParams(FILL, FILL))
+        addView(progress, FrameLayout.LayoutParams(owner.dp(24), owner.dp(24), Gravity.CENTER))
     }
 
-    fun begin() = start(false)
+    fun clearLabels() = labels.clear()
 
-    fun attach(parent: LinearLayout, ids: List<String>, ink: Int) {
-        val label = parent.slot(owner.label("", 14, ink).apply {
-            gravity = Gravity.END
-            setPaddingRelative(owner.dp(6), 0, 0, 0)
+    fun begin(enabled: Boolean) {
+        generation++
+        cancel(run)
+        run = 0
+        if (enabled) start(false) else {
+            show(obj(), false)
+            refresh.isEnabled = false
+        }
+    }
+
+    fun retest(ids: List<String>) {
+        if (!measuring && ids.isNotEmpty()) start(true, ids)
+    }
+
+    fun attach(parent: LinearLayout, ids: List<String>) {
+        if (ids.isEmpty()) return
+        val label = parent.slot(owner.label("", 14, owner.hint, true).apply {
+            setPaddingRelative(owner.dp(4), 0, 0, 0)
+            minHeight = owner.dp(FCLayout.touch)
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setOnClickListener { retest(ids) }
             fontFeatureSettings = "tnum"
-            minWidth = paddingStart + listOf("5000 ms", tr("超时"), tr("无法连接"), tr("检测失败"))
-                .maxOf { kotlin.math.ceil(paint.measureText(it)).toInt() }
+            val width = (kotlin.math.ceil(paint.measureText("5000 ms")).toInt() + paddingStart)
+                .coerceIn(owner.dp(58), owner.dp(84))
+            minWidth = width
+            maxWidth = width + owner.dp(6)
         }, AUTO)
         labels[label] = ids
         update(label, ids)
@@ -149,22 +222,30 @@ private class LineLatency(private val owner: MainActivity) {
         val millis = results.filter { it.optString("status") == "ok" }
             .map { it.optInt("ms") }.filter { it > 0 }.minOrNull()
         val value = when {
-            millis != null -> if (owner.features.optString("latency") == "icon") "⚡" else "$millis ms"
+            millis != null -> owner.delayText(millis)
             results.size < ids.size -> if (measuring) "…" else tr("检测失败")
             results.any { it.optString("status") == "timeout" } -> tr("超时")
             else -> tr("无法连接")
         }
         if (label.text != value) label.text = value
-        label.contentDescription = if (millis != null) tr("延迟 {0} 毫秒", millis)
+        val description = if (millis != null) tr("延迟 {0} 毫秒", millis)
             else if (value == "…") tr("检测中") else value
+        // Own the hit area even while measuring, so a second tap never
+        // propagates to the parent row and switches the active route.
+        label.setTextColor(if (value == "…") owner.hint else owner.delayColor(millis))
+        label.isEnabled = !measuring
+        label.contentDescription = description + " · " + tr("重新检测")
     }
 
     private fun show(results: JSONObject, running: Boolean) {
         snapshot = results
         measuring = running
-        retry?.apply {
-            isEnabled = !running
-            text = if (running) tr("检测中") else tr("重新检测")
+        refresh.visibility = if (running) View.INVISIBLE else View.VISIBLE
+        progress.visibility = if (running) View.VISIBLE else View.GONE
+        refresh.isEnabled = !running
+        if (!running || results.length() > 0) {
+            owner.homeSampleVersion = owner.network.optString("version")
+            owner.homeSamples = results
         }
         labels.forEach { (label, ids) -> update(label, ids) }
     }
@@ -180,10 +261,17 @@ private class LineLatency(private val owner: MainActivity) {
         run = 0
     }
 
-    private fun start(force: Boolean) {
+    private fun start(force: Boolean, targets: List<String> = emptyList()) {
         val issued = ++generation
         val version = owner.network.optString("version")
-        show(obj(), true)
+        val retained = obj()
+        if (targets.isNotEmpty()) {
+            val checking = targets.toSet()
+            snapshot.keys().forEach { id ->
+                if (id !in checking) retained.put(id, snapshot.optJSONObject(id))
+            }
+        }
+        show(retained, true)
 
         // Only local progress reads use the serial worker after startup. The
         // handshakes run in the core and do not put the activity into busy mode.
@@ -200,7 +288,7 @@ private class LineLatency(private val owner: MainActivity) {
                         return@post
                     }
                     if (data == null) {
-                        show(obj(), false)
+                        show(retained, false)
                         if ((reply.exceptionOrNull() as? Failure)?.code == "unauthorized")
                             owner.fail("unauthorized")
                         return@post
@@ -213,14 +301,20 @@ private class LineLatency(private val owner: MainActivity) {
                     }
                     val running = data.optBoolean("running")
                     run = if (running) id else 0
-                    show(data.part("lines"), running)
+                    val results = data.part("lines")
+                    retained.keys().forEach { key ->
+                        if (!results.has(key)) results.put(key, retained.optJSONObject(key))
+                    }
+                    show(results, running)
                     if (running) Core.main.postDelayed({
                         request("latencyState", obj("run" to id))
                     }, 250L)
                 }
             }
         }
-        request("latencyStart", obj("version" to version, "force" to force))
+        val args = obj("version" to version, "force" to force)
+        if (targets.isNotEmpty()) args.put("targets", JSONArray(targets.distinct()))
+        request("latencyStart", args)
     }
 }
 
@@ -229,138 +323,289 @@ private class LineLatency(private val owner: MainActivity) {
 private fun JSONObject.ids(key: String): List<String> =
     optJSONArray(key)?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
 
-private class RouteDirectory(private val owner: MainActivity, private val body: LinearLayout) {
+
+private class RouteDirectory(private val owner: MainActivity) {
     private val latency = LineLatency(owner)
     private val expanded = mutableMapOf<String, Boolean>()
+    private val searchExpanded = mutableMapOf<String, Boolean>()
+    private val body = owner.stack().apply { gravity = Gravity.TOP; pad(16, 8) }
+    private val scroll = ScrollView(owner).apply { memberEdges(); addView(body) }
+    private var located = false
+    private var query = ""
+    private val countries by lazy {
+        val rules = owner.assets.open("RouteCountries.json").bufferedReader().use { JSONArray(it.readText()) }
+        List(rules.length()) {
+            val rule = rules.getJSONObject(it)
+            RouteCountry(rule.getString("flag"), rule.ids("phrases"), rule.ids("codes"))
+        }
+    }
 
-    fun close() = latency.close()
+    fun open() {
+        owner.memberPage(tr("选择线路"), action = latency.control, onDismiss = {
+            latency.close()
+            if (owner.logged && !owner.isDestroyed && !owner.isFinishing && owner.modal == null && !owner.busy)
+                owner.render()
+        }) {
+            val search = EditText(context).apply {
+                hint = tr("搜索")
+                setTextColor(context.ink)
+                setHintTextColor(context.hint)
+                textSize = 16f
+                isSingleLine = true
+                background = null
+                pad(0, 8)
+                imeOptions = EditorInfo.IME_ACTION_SEARCH
+                setOnEditorActionListener { _, _, _ ->
+                    context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
+                    clearFocus()
+                    true
+                }
+            }
+            val clear = ImageButton(context).apply {
+                contentDescription = tr("清除搜索")
+                visibility = View.GONE
+                background = null
+                setImageResource(R.drawable.ic_close)
+                setColorFilter(context.hint)
+                pad(16)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setOnClickListener { search.text.clear() }
+            }
+            slot(context.stack().apply {
+                pad(16, 4)
+                row {
+                    minimumHeight = context.dp(FCLayout.touch)
+                    background = context.box(context.card, 26)
+                    setPaddingRelative(context.dp(14), 0, context.dp(6), 0)
+                    slot(ImageView(context).apply {
+                        setImageResource(R.drawable.ic_search)
+                        setColorFilter(context.hint)
+                    }, context.dp(20), context.dp(20))
+                    slot(Space(context), context.dp(8), 1)
+                    slot(search, 0, AUTO, 1f)
+                    slot(clear, context.dp(48), context.dp(48))
+                }
+            })
+            slot(scroll, FILL, 0, 1f)
+            search.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    clear.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                    val next = s.toString().trim()
+                    if (query == next) return
+                    query = next
+                    searchExpanded.clear()
+                    scroll.scrollTo(0, 0)
+                    draw()
+                }
+            })
+        }
+        owner.rebuildLines = ::populate
+        populate()
+    }
 
-    fun populate() {
+    // Reveal a fixed selection just once, never after a search or a retest.
+    private fun reveal(view: View) {
+        if (located || query.isNotEmpty()) return
+        view.post {
+            if (located || !view.isShown || view.height <= 0 || query.isNotEmpty()) return@post
+            located = true
+            view.requestRectangleOnScreen(Rect(0, 0, view.width, view.height), true)
+        }
+    }
+
+    private fun populate() {
+        draw()
+        latency.begin(owner.network.list("lines").isNotEmpty())
+    }
+
+    // The group disclosure button owns the last hit target. Standalone rows
+    // leave the same space so the delay column stays put during a search.
+    private var delayInset = 14
+
+    private fun routeName(text: String, selected: Boolean) = owner.label(text, 16, owner.ink).apply {
+        if (selected) setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
+    }
+
+    private fun draw() {
+        latency.clearLabels()
         body.removeAllViews()
         val network = owner.network
         val lines = network.list("lines")
         val byID = lines.associateBy { it.getString("id") }
         val sections = network.list("sections")
-        if (owner.connected) body.txt(tr("已连接 · ") + owner.state.optString("name"), 14, owner.good, 6)
+        delayInset = if (sections.any { it.optString("id").isNotEmpty() }) FCLayout.touch else 14
+        body.txt(tr("选择方式") + " · " + owner.choiceName(), 14, owner.ink, 5, true)
+        val actual = owner.state.optString("name")
+        if (owner.hasActiveRoute() && actual.isNotBlank())
+            body.txt(tr("实际连接") + " · " + actual, 14, owner.good, 4)
         if (lines.isEmpty()) {
-            latency.close()
-            body.txt(failText(network.optString("unavailable").ifBlank { "no_line" }), 14, owner.hint, 12)
+            body.txt(failText(network.optString("unavailable").ifBlank { "no_line" }), 14, owner.hint, 20)
+            body.btn(tr("刷新账户")) { owner.refresh() }
             return
         }
-        if (network.optBoolean("manual_only")) {
-            if (owner.group.isEmpty()) body.txt(failText("manual_only"), 14, owner.hint, 12)
-        } else {
-            val auto = owner.selected.isEmpty() && owner.group.isEmpty()
-            body.btn(tr(FCBrand.auto) + if (auto) "  ✓" else "", primary = auto) {
-                owner.chooseRoute("", "")
-            }
-        }
-        if (owner.group.isNotEmpty() && sections.none {
-            it.optString("id") == owner.group && it.ids("lines").isNotEmpty()
-        }) {
-            body.txt(owner.groupProblem(), 14, owner.hint, 10)
-        }
-        val top = body.row(10) {}
-        latency.bind(top)
-        val directory = body.slot(owner.stack())
-        val current = owner.selected.ifEmpty { owner.state.optString("line").takeIf { owner.connected }.orEmpty() }
-        val focus = sections.firstOrNull {
-            if (owner.group.isNotEmpty()) it.optString("id") == owner.group
-            else current.isNotEmpty() && current in it.ids("primary")
-        } ?: sections.firstOrNull()
-        if (sections.isEmpty()) {
-            lines.forEach { node(directory, it) }
-        } else {
-            for (g in sections) {
-                val primary = g.ids("primary").mapNotNull(byID::get)
-                if (g.optString("id").isEmpty()) {
-                    if (sections.size > 1) directory.txt(tr("其他节点"), 15, owner.hint, 16, true)
-                    primary.forEach { node(directory, it) }
-                } else {
-                    section(directory, g, primary, g === focus)
+        if (query.isEmpty()) {
+            if (network.optBoolean("manual_only")) {
+                if (owner.group.isEmpty()) body.txt(failText("manual_only"), 14, owner.hint, 12)
+            } else {
+                val excluded = sections.filter { it.optBoolean("manual_only") }
+                    .flatMap { it.ids("primary") }.toSet()
+                val current = if (owner.hasActiveRoute()) owner.state.optString("line") else owner.selected
+                val candidates = autoTargets(byID.keys.toList(), excluded, current)
+                card {
+                    row {
+                        setPaddingRelative(context.dp(14), context.dp(4), context.dp(delayInset), context.dp(4))
+                        minimumHeight = context.dp(FCLayout.menu)
+                        val selected = owner.selected.isEmpty() && owner.group.isEmpty()
+                        choiceIndicator(selected)
+                        symbol(R.drawable.ic_bolt)
+                        slot(routeName(tr(FCBrand.auto), selected), 0, AUTO, 1f)
+                        latency.attach(this, candidates)
+                        select { owner.chooseRoute("", "") }
+                    }
                 }
             }
+            if (owner.group.isNotEmpty() && sections.none {
+                it.optString("id") == owner.group && it.ids("lines").isNotEmpty()
+            }) body.txt(owner.groupProblem(), 14, owner.hint, 10)
         }
-        latency.begin()
+        var matched = false
+        fun matches(line: JSONObject) = line.optString("name").contains(query, ignoreCase = true)
+        val listed = mutableSetOf<String>()
+        for (section in sections) {
+            if (section.optString("id").isEmpty()) continue
+            val primary = section.ids("primary").filter(listed::add).mapNotNull(byID::get)
+            val groupMatch = section.groupLabel().contains(query, ignoreCase = true)
+            val visible = if (groupMatch) primary else primary.filter(::matches)
+            if (!groupMatch && visible.isEmpty()) continue
+            matched = true
+            section(section, visible)
+        }
+        val other = lines.filter { it.optString("id") !in listed && matches(it) }
+        if (other.isNotEmpty()) {
+            matched = true
+            card {
+                if (sections.any { it.optString("id").isNotEmpty() }) {
+                    txt(tr("其他节点"), 16, context.ink, bold = true).pad(14, 12)
+                }
+                other.forEach { node(this, it) }
+            }
+        }
+        if (!matched) body.txt(tr("没有匹配的内容"), 15, owner.hint, 28, center = true)
     }
 
-    private fun section(parent: LinearLayout, group: JSONObject, lines: List<JSONObject>, initial: Boolean) {
+    private fun card(content: LinearLayout.() -> Unit) = body.panel(10) { pad(0); content() }
+
+    private fun LinearLayout.symbol(resource: Int) {
+        slot(ImageView(context).apply {
+            setImageResource(resource)
+            setColorFilter(context.accent)
+        }, context.dp(22), context.dp(22))
+        slot(Space(context), context.dp(9), 1)
+    }
+
+    private fun LinearLayout.select(action: () -> Unit) {
+        isFocusable = true
+        background = RippleDrawable(ColorStateList.valueOf(0x204566AE), null, context.box(android.graphics.Color.WHITE, 18))
+        setOnClickListener { action() }
+    }
+
+    private fun section(group: JSONObject, lines: List<JSONObject>) {
         val id = group.getString("id")
         val choices = group.ids("lines")
         val selected = owner.group == id && choices.isNotEmpty()
-        val name = listOf(group.optString("icon"), group.groupLabel()).filter(String::isNotBlank).joinToString("  ")
+        val name = listOf(group.optString("icon"), group.groupLabel()).filter(String::isNotBlank).joinToString(" ")
         val count = (choices + group.ids("primary")).distinct().size
-        val header = parent.row(12) {
-            minimumHeight = owner.dp(54)
-            isFocusable = true
-            pad(4, 6)
-            slot(owner.stack().apply {
-                txt(name + "  ·  " + count + if (selected) "  ✓" else "", 16, if (selected) owner.accent else owner.ink, bold = true)
-                val subtitle = listOf(
-                    if (choices.isEmpty()) tr("仅手动选择") else "",
-                    group.optString("description"),
-                ).filter(String::isNotBlank).joinToString(" · ")
-                if (subtitle.isNotEmpty()) txt(subtitle, 13, owner.hint, 3)
-            }, 0, AUTO, 1f)
-            if (choices.isNotEmpty()) latency.attach(this, choices, owner.hint)
-        }
-        val arrow = header.slot(owner.label("", 16, owner.hint), AUTO)
-        val children = parent.slot(owner.stack())
-        fun toggle(open: Boolean) {
-            expanded[id] = open
-            arrow.text = if (open) "  ▾" else "  ▸"
-            arrow.contentDescription = if (open) tr("收起分组") else tr("展开分组")
-            children.visibility = if (open) View.VISIBLE else View.GONE
-            if (open && children.childCount == 0) {
-                if (choices.isNotEmpty()) {
-                    children.btn(tr(FCBrand.group) + if (selected) "  ✓" else "", primary = selected, top = 4) {
-                        owner.chooseRoute("", id)
-                    }
-                }
-                lines.forEach { node(children, it) }
+        val expansion = if (query.isEmpty()) expanded else searchExpanded
+        val initial = query.isNotEmpty() || owner.group.isEmpty() && owner.selected in group.ids("primary")
+        card {
+            val arrow = ImageButton(context).apply {
+                setImageResource(R.drawable.ic_arrow)
+                setColorFilter(context.hint)
+                background = null
+                pad(14)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                if (lines.isEmpty()) visibility = View.GONE
             }
+            val header = row {
+                minimumHeight = context.dp(FCLayout.menu)
+                setPaddingRelative(context.dp(14), context.dp(4), if (lines.isEmpty()) context.dp(delayInset) else 0, context.dp(4))
+                if (choices.isNotEmpty()) choiceIndicator(selected)
+                symbol(R.drawable.ic_folder)
+                slot(context.stack().apply {
+                    // Wrap short titles with their count. Only the title shrinks
+                    // when the available width is less than the pair needs.
+                    slot(context.stack(true).apply {
+                        val badge = context.label(count.toString(), 12, android.graphics.Color.WHITE, true).apply {
+                            gravity = Gravity.CENTER
+                            minWidth = context.dp(22)
+                            background = context.box(android.graphics.Color.parseColor(FCBrand.brand), 12)
+                            pad(4, 1)
+                        }
+                        slot(routeName(name, selected), AUTO, AUTO, 1f)
+                        slot(Space(context), context.dp(6), 1)
+                        slot(badge, AUTO)
+                    }, AUTO)
+                    val subtitle = listOf(
+                        if (choices.isEmpty()) tr("仅手动选择") else "", group.optString("description"),
+                    ).filter(String::isNotBlank).joinToString(" · ")
+                    if (subtitle.isNotBlank()) txt(subtitle, 12, context.hint, 2)
+                }, 0, AUTO, 1f)
+                latency.attach(this, choices)
+                slot(arrow, context.dp(FCLayout.touch), context.dp(FCLayout.touch))
+            }
+            val children = slot(context.stack())
+            fun toggle(open: Boolean) {
+                expansion[id] = open
+                arrow.rotation = if (open) 90f else 0f
+                arrow.contentDescription = if (open) tr("收起分组") else tr("展开分组")
+                children.visibility = if (open) View.VISIBLE else View.GONE
+                if (open && children.childCount == 0) {
+                    lines.forEach { node(children, it, grouped = true) }
+                }
+            }
+            arrow.setOnClickListener { toggle(expansion[id] != true) }
+            if (choices.isNotEmpty()) header.select { owner.chooseRoute("", id) }
+            else if (lines.isNotEmpty()) header.select { toggle(expansion[id] != true) }
+            toggle(expansion[id] ?: initial)
+            if (selected) reveal(header)
         }
-        header.setOnClickListener { toggle(expanded[id] != true) }
-        toggle(expanded[id] ?: initial)
     }
 
-    private fun node(parent: LinearLayout, line: JSONObject) {
+    private fun node(parent: LinearLayout, line: JSONObject, grouped: Boolean = false) {
         val id = line.getString("id")
         val name = line.getString("name")
         val selected = owner.group.isEmpty() && owner.selected == id
-        val current = owner.connected && owner.state.optString("line") == id
-        val ink = if (selected) owner.tone("#FFFFFF", "#13265B") else owner.ink
-        parent.row(6) {
-            val choice = owner.stack(true).apply {
-                minimumHeight = owner.dp(52)
-                pad(10, 8)
-                isSelected = selected
-                isFocusable = true
-                background = RippleDrawable(
-                    ColorStateList.valueOf(0x20294DC3),
-                    owner.box(if (selected) owner.accent else owner.surface, 13), null,
-                )
-                setOnClickListener { owner.chooseRoute(id, "") }
-                slot(owner.stack().apply {
-                    txt(if (selected) "✓  $name" else name, 15, ink, bold = true)
-                    val detail = listOf(line.optString("rate"), if (current) tr("当前连接") else "")
-                        .filter(String::isNotEmpty).joinToString("  ·  ")
-                    if (detail.isNotEmpty()) txt(detail, 12,
-                        if (selected) ink else if (current) owner.good else owner.hint, 2)
-                }, 0, AUTO, 1f)
-                latency.attach(this, listOf(id), ink)
+        val current = owner.hasActiveRoute() && owner.state.optString("line") == id
+        val flag = routeFlag(name, countries)
+        if (grouped || parent.childCount > 0) parent.separator(46)
+        val choice = parent.row {
+            minimumHeight = owner.dp(FCLayout.detail)
+            setPaddingRelative(owner.dp(14), owner.dp(6), owner.dp(delayInset), owner.dp(6))
+            choiceIndicator(selected)
+            slot(owner.label(flag, 20).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, AUTO)
+            slot(Space(context), owner.dp(9), 1)
+            slot(owner.stack().apply {
+                slot(routeName(name.replace(flag, "").trim().ifEmpty { name }, selected))
+                val status = when { current -> tr("已连接"); selected -> tr("已选择"); else -> "" }
+                val protocol = owner.network.optString("protocol").ifBlank { "FCP/1" }
+                val detail = if (status.isEmpty()) protocol else "$protocol · $status"
+                txt(detail, 12, if (current) owner.good else owner.hint, 2)
+            }, 0, AUTO, 1f)
+            latency.attach(this, listOf(id))
+            select { owner.chooseRoute(id, "") }
+            setOnLongClickListener { anchor ->
+                PopupMenu(context, anchor).apply {
+                    menu.add(tr("复制")).setOnMenuItemClickListener { owner.copy(tr("节点选择"), name); true }
+                    menu.add(tr("重新检测")).setOnMenuItemClickListener { latency.retest(listOf(id)); true }
+                    show()
+                }
+                true
             }
-            slot(choice, 0, AUTO, 1f)
         }
+        if (selected) reveal(choice)
     }
 }
 
-fun MainActivity.chooseLine() {
-    var directory: RouteDirectory? = null
-    sheet(tr("选择线路"), onDismiss = { directory?.close() }, expanded = true) {
-        val list = RouteDirectory(this@chooseLine, this)
-        directory = list
-        rebuildLines = list::populate
-        list.populate()
-    }
-}
+fun MainActivity.chooseLine() = RouteDirectory(this).open()

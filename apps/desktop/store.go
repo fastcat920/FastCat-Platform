@@ -12,31 +12,89 @@ import (
 	"fastcat.local/platform/api"
 )
 
-type basket struct {
-	Cart  api.Cart
-	Quote api.Quote
-	Key   string
+type periodChoice struct {
+	name, caption, total, discount string
+	selected, original             bool
 }
 
-func statusLabel(s string) string {
-	m := map[string]string{"void": tr("已作废"), "paid": tr("已支付"), "pending": tr("待处理"), "canceled": tr("已取消"), "cancelled": tr("已取消"), "available": tr("可使用"), "expired": tr("已过期"), "future": tr("待生效"), "used": tr("已使用"), "held": tr("已锁定"), "reserved": tr("已锁定"), "requested": tr("待审核"), "declined": tr("已拒绝"), "approved": tr("已通过"), "rejected": tr("已拒绝")}
-	if v := m[s]; v != "" {
-		return v
+func periodRow(months, selected int, q api.Quote) item {
+	v := &periodChoice{
+		name: cycle(months), total: money(q.Final + q.Credit),
+		caption:  strings.ReplaceAll(tr("{0} / 月"), "{0}", money(q.Monthly)),
+		selected: months == selected, original: months == 1 && q.DiscountBP > 0,
 	}
-	return s
+	if v.original {
+		v.caption = money(q.Original)
+	}
+	if q.DiscountBP > 0 {
+		v.discount = fmt.Sprintf("−%g%%", float64(q.DiscountBP)/100)
+	}
+	// Also keep a complete plain-text label for native controls and accessibility.
+	caption := v.caption
+	if v.original {
+		caption = tr("原价    ") + caption
+	}
+	label := v.name + "    " + caption + "    " + v.total
+	if v.discount != "" {
+		label += "    " + v.discount
+	}
+	return item{kind: "button", text: label, id: "period:" + strconv.Itoa(months), period: v}
 }
+
+type basket struct {
+	Cart   api.Cart
+	Quote  api.Quote
+	Key    string
+	Parent string
+}
+
+// A pending coupon is handled separately as an upcoming benefit.
+func statusLabel(s string) string {
+	switch s {
+	case "paid":
+		return tr("已支付")
+	case "pending":
+		return tr("待支付")
+	case "canceled", "cancelled":
+		return tr("已取消")
+	case "available":
+		return tr("可使用")
+	case "expired":
+		return tr("已失效")
+	case "future":
+		return tr("待生效")
+	case "used":
+		return tr("已使用")
+	case "held", "reserved":
+		return tr("已锁定")
+	case "void":
+		return tr("已作废")
+	case "requested":
+		return tr("审核中")
+	case "declined":
+		return tr("已退回")
+	case "rejected":
+		return tr("已拒绝")
+	case "approved":
+		return tr("已通过")
+	default:
+		return s
+	}
+}
+
 func (a *app) store() page {
 	p := a.frame(tr(fcStore))
+	p.root = true
 	a.announcementBanner(&p)
-	p.shortcut = item{kind: "button", text: tr("优惠券"), id: "coupons"}
-	p.button(tr(fcOrders), "orders")
-	seen := false
+	p.shortcut = shortcut("coupons", tr("优惠券"))
+	cards := 0
 	for _, v := range a.overview.Store {
 		if !v.Visible {
 			continue
 		}
-		seen = true
-		p.heading(v.Name)
+		cards++
+		first := len(p.rows)
+		p.heading(localized(v.Name, v.NameEN))
 		if v.Offer != nil {
 			for _, x := range v.Offer.Periods {
 				if x.Campaign == "" || x.Until <= time.Now().Unix() {
@@ -49,8 +107,14 @@ func (a *app) store() page {
 			}
 		}
 		buy := a.showEstimate(&p, v)
-		p.label(fmt.Sprintf(tr("%s / 月    ·    %d 台设备"), size(v.Quota), v.Devices))
-		if runs := a.overview.PlanText[v.Plan]; len(runs) != 0 {
+		quota := strings.ReplaceAll(strings.ReplaceAll(size(v.Quota), ".00 ", " "), ".0 ", " ")
+		p.metrics([3]string{tr("套餐流量"), tr("单设备带宽"), tr("设备数量")},
+			[3]string{quota, speedLabel(v.Bandwidth), strings.ReplaceAll(tr("{0} 台"), "{0}", strconv.Itoa(v.Devices))})
+		runs := a.overview.PlanText[v.Plan]
+		if translated := a.overview.PlanTextEN[v.Plan]; useEnglish.Load() && len(translated) > 0 {
+			runs = translated
+		}
+		if len(runs) != 0 {
 			var text strings.Builder
 			for _, r := range runs {
 				text.WriteString(r.Text)
@@ -58,16 +122,30 @@ func (a *app) store() page {
 			p.rows = append(p.rows, item{kind: "planText", text: text.String(), runs: runs})
 		}
 		if buy {
+			if v.Offer != nil && len(v.Offer.Periods) > 1 {
+				for _, next := range v.Offer.Periods[1:] {
+					if next.Campaign != "" && next.Campaign != v.Offer.Periods[0].Campaign && next.Months > 0 {
+						p.menu(next.Campaign, cycle(next.Months)+" · "+money(next.Total), "offer:"+strconv.Itoa(next.Months)+":"+v.Plan)
+						break
+					}
+				}
+			}
 			p.primary(tr("立即购买"), "purchase:"+v.Plan)
+		} else if v.Offer == nil || v.Offer.Blocked == "" {
+			p.note(tr("此套餐暂无可用周期"))
+		}
+		for i := first; i < len(p.rows); i++ {
+			p.rows[i].planCard = cards
 		}
 	}
-	if !seen {
-		p.note(tr("暂无可购套餐"))
+	if cards == 0 {
+		p.note(tr("暂无可购买的套餐"))
 	}
 	return p
 }
 func (a *app) coupons() page {
 	p := a.frame(tr("优惠券"))
+	p.backTo("store")
 	for _, c := range a.overview.Coupons {
 		status := yn(c.State == "pending", tr("待生效"), statusLabel(c.State))
 		value := "−" + money(c.Discount.Value)
@@ -96,7 +174,7 @@ func (a *app) coupons() page {
 			}
 			for _, v := range a.overview.Store {
 				if (v.Visible || v.Plan == a.overview.Account.Plan && a.overview.Summary.Renew) && (c.Plan == "" || c.Plan == v.Plan) {
-					p.button(tr("去使用   ·   ")+v.Name, "use:"+c.ID+":"+v.Plan)
+					p.button(tr("去使用   ·   ")+localized(v.Name, v.NameEN), "use:"+c.ID+":"+v.Plan)
 				}
 			}
 		}
@@ -129,6 +207,17 @@ func (a *app) periods(id string) []int {
 	return months
 }
 func (a *app) estimate(cart api.Cart) (page, error) {
+	parent := a.page
+	switch parent {
+	case "home", "profile", "coupons", "deposit", "wallet":
+	default:
+		parent = "store"
+	}
+	return a.estimateFrom(cart, parent)
+}
+
+// A period/coupon change or server re-quote replaces the same order screen.
+func (a *app) estimateFrom(cart api.Cart, parent string) (page, error) {
 	var q api.Quote
 	options := a.periods(cart.Plan)
 	if cart.Action == "purchase" && cart.Months == 0 && len(options) > 0 {
@@ -137,16 +226,25 @@ func (a *app) estimate(cart api.Cart) (page, error) {
 	if e := a.call("quote", cart, &q); e != nil {
 		return page{}, e
 	}
-	a.checkout = &basket{cart, q, nonce()}
+	a.checkout = &basket{Cart: cart, Quote: q, Key: nonce(), Parent: parent}
 	a.page = "checkout"
 	p := a.frame(tr("确认订单"))
+	p.backTo(parent)
 	if cart.Action == "deposit" {
 		p.heading(tr("钱包充值"))
 	} else {
 		p.heading(a.planName(cart.Plan))
+		for _, v := range a.overview.Store {
+			if v.Plan == cart.Plan {
+				p.note(planBandwidth(v.Bandwidth))
+				break
+			}
+		}
 	}
+	p.groupServiceRows(0)
 	if cart.Action == "purchase" {
-		p.note(tr("选择周期"))
+		p.heading(tr("选择周期"))
+		periods := len(p.rows)
 		for _, n := range options {
 			v := q
 			if n != cart.Months {
@@ -158,28 +256,21 @@ func (a *app) estimate(cart api.Cart) (page, error) {
 					continue
 				}
 			}
-			price := cycle(n) + "     " + money(v.Final+v.Credit)
-			if n > options[0] {
-				price += tr("     折合 ") + money(v.Monthly) + tr("/月")
-			}
-			if v.DiscountBP > 0 {
-				price += fmt.Sprintf("      −%.1f%%", float64(v.DiscountBP)/100)
-			}
-			if n == cart.Months {
-				p.label("✓   " + price)
-			} else {
-				p.button(price, "period:"+strconv.Itoa(n))
-			}
+			p.rows = append(p.rows, periodRow(n, cart.Months, v))
 		}
-		p.note(tr("优惠券"))
-		p.button(tr("自动选择最优价格"), "coupon:")
-		p.button(tr("不使用优惠券"), "coupon:-")
+		p.groupServiceRows(periods)
+		p.heading(tr("优惠券"))
+		coupons := len(p.rows)
+		p.button(yn(cart.Coupon == "", "✓   ", "")+tr("自动选择最优价格"), "coupon:")
+		p.button(yn(cart.Coupon == "-", "✓   ", "")+tr("不使用优惠券"), "coupon:-")
 		for _, v := range a.overview.Coupons {
 			if v.State == "available" && v.Blocked == "" && (len(v.Options) == 0 || slices.Contains(v.Options, api.CouponOption{Plan: cart.Plan, Months: cart.Months})) {
-				p.button(yn(q.CouponID == v.ID, "✓   ", "")+v.Title, "coupon:"+v.ID)
+				p.button(yn(cart.Coupon == v.ID && q.CouponID == v.ID, "✓   ", "")+v.Title, "coupon:"+v.ID)
 			}
 		}
+		p.groupServiceRows(coupons)
 	}
+	amounts := len(p.rows)
 	p.label(tr("订单类型") + "    " + orderType(q))
 	if q.PreviousUntil > 0 {
 		p.note(tr("原到期时间") + "    " + date(q.PreviousUntil))
@@ -201,11 +292,25 @@ func (a *app) estimate(cart api.Cart) (page, error) {
 		p.note(q.Campaign + " · " + tr("加赠") + " " + bonusLabel(*q.Bonus))
 	}
 	p.heading(tr("还需支付   ") + money(q.Payable))
+	p.groupServiceRows(amounts)
 	if q.Change == nil || q.Change.Method != "unverified" {
-		p.primary(tr("提交订单"), "checkout")
+		p.rows = append(p.rows, quoteAction(q, time.Now()))
 	}
 	return p, nil
 }
+func quoteAction(q api.Quote, now time.Time) item {
+	due := strings.Replace(tr("还需支付 {0}"), "{0}", money(q.Payable), 1)
+	row := item{kind: "primary", id: "checkout", text: tr("提交订单") + " · " + due, quoteUntil: q.ValidUntil}
+	if row.quoteExpired(now) {
+		row.text = tr("刷新报价")
+	}
+	return row
+}
+
+func (r item) quoteExpired(now time.Time) bool {
+	return r.id == "checkout" && r.quoteUntil <= now.Unix()
+}
+
 func (a *app) checkoutAction(op, arg string) (page, error) {
 	b := a.checkout
 	if b == nil || a.page != "checkout" {
@@ -218,7 +323,20 @@ func (a *app) checkoutAction(op, arg string) (page, error) {
 		} else {
 			cart.Coupon = arg
 		}
-		return a.estimate(cart)
+		return a.estimateFrom(cart, b.Parent)
+	}
+	if b.Quote.Change != nil && b.Quote.Change.Method == "unverified" {
+		return page{}, errors.New("invalid_input")
+	}
+	if b.Quote.ValidUntil <= time.Now().Unix() {
+		// Do not submit an unseen replacement quote. Preserve the checkout
+		// key in case a previous response for this cart was lost in transit.
+		p, err := a.estimateFrom(b.Cart, b.Parent)
+		if err == nil {
+			a.checkout.Key = b.Key
+			p.notice = tr("价格或优惠已变化，请核对后重新提交。")
+		}
+		return p, err
 	}
 	var o api.Order
 	e := a.call("checkout", api.Checkout{Cart: b.Cart, Expected: b.Quote.Version, Expires: b.Quote.ValidUntil, Key: b.Key}, &o)
@@ -232,7 +350,7 @@ func (a *app) checkoutAction(op, arg string) (page, error) {
 			if err := a.refresh(); err != nil {
 				return page{}, err
 			}
-			p, err := a.estimate(cart)
+			p, err := a.estimateFrom(cart, b.Parent)
 			p.notice = tr("价格或优惠已变化，请核对后重新提交。")
 			return p, err
 		}
@@ -274,7 +392,7 @@ func (p *page) showPlanChange(q api.Quote, state string) {
 	if d == nil {
 		return
 	}
-	p.label(tr("原套餐") + "    " + d.Name + " · " + date(d.Expires))
+	p.label(tr("原套餐") + "    " + localized(d.Name, d.NameEN) + " · " + date(d.Expires))
 	if state == "pending" {
 		p.note(tr("完成后立即切换套餐，重新计算有效期和流量。"))
 	}
@@ -284,10 +402,12 @@ func (p *page) showPlanChange(q api.Quote, state string) {
 	case "unverified":
 		p.note(tr("原套餐记录不完整，请先联系客服核对折抵。"))
 	default:
-		if d.Method == "combined" && d.PeriodEnd > 0 {
+		if p.section != "checkout" && d.Method == "combined" && d.PeriodEnd > 0 {
 			p.note(tr("折抵可用流量") + "    " + size(d.Remaining) + " / " + size(d.Quota))
 		}
-		p.note(tr("本期剩余价值") + "    " + money(d.Current))
+		if p.section != "checkout" {
+			p.note(tr("本期剩余价值") + "    " + money(d.Current))
+		}
 		if d.FutureMonths > 0 {
 			p.note(tr("后续周期价值") + "    " + money(d.Future))
 		}
@@ -298,4 +418,15 @@ func (p *page) showPlanChange(q api.Quote, state string) {
 	if d.Forfeited > 0 {
 		p.label(tr("超出部分不退还") + "    " + money(d.Forfeited))
 	}
+}
+
+func speedLabel(speed int) string {
+	if speed > 0 {
+		return strconv.Itoa(speed) + " Mbps"
+	}
+	return tr("不限速")
+}
+
+func planBandwidth(speed int) string {
+	return tr("单设备带宽") + "    " + speedLabel(speed)
 }

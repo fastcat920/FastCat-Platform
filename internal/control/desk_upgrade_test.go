@@ -35,6 +35,9 @@ func TestDeskUpgradeLegacyData(t *testing.T) {
 	must(t, member.Do(ctx, "POST", "/v1/support/open", nil, &m))
 	must(t, guest.Do(ctx, "POST", "/v1/support/open", nil, &g))
 	noticeExec(t, f, `
+    DROP TRIGGER assist_stop ON support_threads;
+    DROP TRIGGER assist_seat_updated ON notification_duty;
+    DROP VIEW assist_allowed_staff;
     DROP TRIGGER support_round_transfer ON support_threads;
     DROP TRIGGER z_desk_cancel ON support_threads;
     DROP TABLE desk_ai_jobs,desk_policy,support_rounds,notification_desk_presence;

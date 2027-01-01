@@ -46,7 +46,7 @@ type dutyConfig struct {
 	Revision   int64  `json:"revision"`
 }
 
-func (s *Server) deskDutyStatus(q *request, uid string, roles []string) (any, error) {
+func (s *Server) deskDutyStatus(q *request, uid string, roles []string) (map[string]any, error) {
 	var active, enabled, supervisor, foreground, pushable, available, dispatchEnabled bool
 	var maximum int
 	var capabilities []string
@@ -242,7 +242,7 @@ func holdConversation(ctx context.Context, tx pgx.Tx, e noticeEvent, now int64) 
  WHERE id=$1 AND NOT closed AND
  CASE WHEN $2='support.reply' THEN t.account_id=$3 AND t.member_seen<$4::text::bigint
  ELSE t.assigned IN(SELECT id FROM staff WHERE account_id=$3) AND t.staff_seen<$4::text::bigint END
- AND notification_viewing($3,t.id,$5))`, e.Fields["resource"], e.Kind, e.Target, e.Fields["seq"], now).Scan(&hold)
+ AND notification_viewing($3,t.id,$5,$2<>'support.reply'))`, e.Fields["resource"], e.Kind, e.Target, e.Fields["seq"], now).Scan(&hold)
 	if err != nil || !hold {
 		return false, err
 	}
@@ -251,7 +251,7 @@ func holdConversation(ctx context.Context, tx pgx.Tx, e noticeEvent, now int64) 
 }
 
 // The same check runs before fan-out and again for delayed/retried jobs.
-// Never carry the conversation transcript into any notification channel.
+// Queues and inboxes only carry references. APNs previews recheck access at send time.
 func freshConversation(ctx context.Context, db channelReader, k, uid string, data map[string]string, now int64) (bool, error) {
 	if !(strings.HasPrefix(k, "desk.") || k == "support.reply") || data["preview"] == "yes" {
 		return true, nil
@@ -269,7 +269,7 @@ func freshConversation(ctx context.Context, db channelReader, k, uid string, dat
  WHEN $3='desk.timeout' THEN w.first_seq::text=$4 AND notification_desk_receiving(s.id,$1)
  WHEN $3 IN ('desk.new','desk.handoff') THEN t.assigned IS NULL AND t.staff_seen<$4::text::bigint AND notification_desk_receiving(s.id,$1) AND w.first_seq<=$4::text::bigint
  ELSE t.assigned=s.id AND t.staff_seen<$4::text::bigint AND w.first_seq<=$4::text::bigint AND notification_desk_receiving(s.id,$1) END
- AND ($3 IN ('desk.escalation','desk.offline') OR NOT notification_viewing($2,t.id,$1)))`,
+ AND ($3 IN ('desk.escalation','desk.offline') OR NOT notification_viewing($2,t.id,$1,$3<>'support.reply')))`,
 		now, uid, k, data["seq"], data["resource"], data["round"]).Scan(&ok)
 	return ok, err
 }

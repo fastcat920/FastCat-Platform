@@ -440,7 +440,8 @@ export function RichEditor({
   const error =
     limit && text.length > limit
       ? '内容超出长度限制'
-      : !guide && new TextEncoder().encode(text).length > (name === 'body' ? 4800 : 4096)
+      : !guide &&
+          new TextEncoder().encode(text).length > (name === 'body' || name === 'body_en' ? 4800 : 4096)
         ? '内容过长，请精简后保存'
         : name === 'body' && !text.trim()
           ? '请填写正文'

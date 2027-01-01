@@ -1,0 +1,7 @@
+{
+  "kind": "synthetic-loopback",
+  "lines": [
+    {"line_id":"fcp-basic","rate_bp":12500,"enabled":true},
+    {"line_id":"fcp-other","rate_bp":10000,"enabled":true}
+  ]
+}

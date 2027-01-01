@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { confirmDiscard } from './confirm-discard.mjs'
 import { chromium } from 'playwright-core'
 const dir = process.env.FCP_LAB_DIR
 const desktop = process.env.FCP_EXERCISE === 'release-ui'
@@ -163,6 +164,54 @@ try {
   assert.equal(ios.prompt.background, undefined)
   const getFiles = async () => await (await p.request.get(web + '/v1/public/downloads')).json()
   assert.equal((await getFiles()).find((v) => v.platform === 'ios').artifacts[0].url, url)
+  // Use the live local catalog with device user agents. No external package is opened.
+  for (const [os, agent] of [
+    ['Android', 'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36'],
+    ['iOS', 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15'],
+    ['iOS', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15'],
+  ]) {
+    const site = await browser.newPage({
+      locale: 'zh-CN',
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      userAgent: agent,
+    })
+    site.setDefaultTimeout(7500)
+    if (agent.includes('Macintosh')) {
+      // Playwright's single touch point is not representative of iPadOS.
+      await site.addInitScript(() =>
+        Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 }),
+      )
+    }
+    await site.route('**/*', (r) =>
+      new URL(r.request().url()).origin === web ? r.continue() : r.abort(),
+    )
+    await site.goto(web)
+    const files = site.locator('.client-files')
+    if (os === 'Android') {
+      await site.getByRole('button', { name: '查看 Android 安装说明' }).click()
+      await files.getByText('此平台暂无公开下载').waitFor()
+      await site.screenshot({
+        path: join(dir, '..', 'ui', 'download-alternative.png'),
+        animations: 'disabled',
+      })
+      await files.getByRole('button', { name: '查看 iOS 版' }).click()
+      await files.getByText('iOS 安装指南').waitFor()
+      await site.getByRole('button', { name: '查看 Android 安装说明' }).click()
+      await files.getByText('Android 安装指南').waitFor()
+      await files.getByRole('button', { name: '查看 iOS 版' }).click()
+    } else {
+      await files.getByText('iOS 安装指南').waitFor()
+      await files.getByRole('link', { name: /iOS · App Store/ }).waitFor()
+      const direct = site.getByRole('link', { name: 'iOS · 前往 App Store' })
+      await direct.waitFor()
+      assert.equal(await direct.getAttribute('href'), url)
+    }
+    assert.equal(await files.getByRole('link', { name: /iOS · App Store/ }).getAttribute('href'), url)
+    assert.ok(await site.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await site.close()
+  }
+  console.log('PASS platform-specific download, touch Mac UA, unavailable platform fallback and return')
   const stable = web + '/v1/public/downloads/ios/universal'
   const redirect = await p.request.get(stable, { maxRedirects: 0 })
   assert.equal(redirect.status(), 302)
@@ -172,8 +221,10 @@ try {
   await p.getByRole('button', { name: '新建分类', exact: true }).click()
   await p.locator('dialog input[name=name]').fill('客户端')
   await p.getByRole('button', { name: '保存分类', exact: true }).click()
-  await p.locator('.guideCategory').first().waitFor()
+  await p.getByRole('dialog', { name: '新建分类' }).waitFor({ state: 'hidden' })
+  await p.locator('.guideCategory').filter({ hasText: '客户端' }).first().waitFor()
   await p.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
   await click('新建文档')
   await p.locator('dialog select').first().selectOption({ label: '客户端' })
   const chooser = dialog.getByLabel('插入客户端下载链接')
@@ -181,7 +232,8 @@ try {
   await chooser.selectOption({ label: 'iOS App Store · 固定直链' })
   const text = await dialog.locator('textarea[name=body]').inputValue()
   assert.ok(text.includes(stable) && text.includes(url))
-  await p.keyboard.press('Escape')
+  await confirmDiscard(p, () => p.keyboard.press('Escape'))
+  await dialog.waitFor({ state: 'hidden' })
   await click('版本发布')
   await click('操作')
   await click('编辑版本')
@@ -265,7 +317,6 @@ try {
       (await getFiles()).some((x) => x.platform === 'linux'),
       false,
     )
-    await click('操作')
     await click('取消定时发布')
     await p.getByText('等待发布').waitFor({ state: 'hidden' })
     await openDesktop()

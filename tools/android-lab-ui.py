@@ -50,12 +50,12 @@ def find(role, tap=False):
             if item.get("enabled") != "true" or item.get("clickable") != "true":
                 continue
             pkg = item.get("package")
-            if role != "allow" and pkg == "com.fastcat.platform.fastcat.local" and matches(item, role):
+            if role != "allow" and pkg == "com.fastcat.app" and matches(item, role):
                 pass
             elif (role == "allow" and pkg == "com.android.vpndialogs"
                   and item.get("resource-id") == "android:id/button1"):
                 pass
-            elif (role == "allow" and pkg == "com.fastcat.platform.fastcat.local"
+            elif (role == "allow" and pkg == "com.fastcat.app"
                   and matches(item, "断开连接")):
                 return  # already approved on this test AVD
             else:
@@ -82,37 +82,54 @@ def button(label):
         tree = current_ui()
         for row in tree.iter("node"):
             if (row.get("enabled") == "true" and row.get("clickable") == "true"
-                    and row.get("package") == "com.fastcat.platform.fastcat.local"
-                    and any(d.get("text") in (label, catalog[label]) for d in row.iter("node"))):
+                    and row.get("package") == "com.fastcat.app"
+                    and (matches(row, label) or any(d.get("text") in (label, catalog[label])
+                                                   for d in row.iter("node")))):
                 return tree, row
         time.sleep(0.5)
     raise SystemExit("Missing Android button " + label)
 
 
-def check_routes():
-    tap(button("选择线路")[1])
+def check_routes(connected):
+    tap(button("节点选择")[1])
     icon = os.environ.get("FCP_EXPECTED_CONFIG") == "candidate"
-    for attempt in range(2):
+    for attempt in range(3):
         tree, retry = button("重新检测")
+        texts = [row.get("text", "") for row in tree.iter("node")]
+        def has_field(key):
+            return any(s.startswith((key + " · ", catalog[key] + " · ")) for s in texts)
+        assert has_field("选择方式"), "Missing saved choice"
+        assert has_field("实际连接") == connected, "Actual route should reflect the live tunnel only"
+        # The leading radio indicator is a drawable. Check semantic selection
+        # and distinguish the trailing latency target from the group expander.
         selected = next(r for r in tree.iter("node")
                         if r.get("selected") == "true" and r.get("clickable") == "true"
-                        and any(d.get("text", "").startswith("✓") for d in r.iter("node")))
-        title, delay = selected
-        name = next(d for d in title.iter("node") if d.get("text", "").startswith("✓"))
+                        and any(d.get("content-desc", "").endswith(("重新检测", catalog["重新检测"]))
+                                for d in r.iter("node")))
+        delay = next(d for d in selected.iter("node")
+                     if d.get("content-desc", "").endswith(("重新检测", catalog["重新检测"])))
+        name = next(d for d in selected.iter("node")
+                    if d is not delay and any(c.isalnum() for c in d.get("text", "")))
         x1, y1, x2, y2 = bounds(name)
         left, top, right, bottom = bounds(delay)
         assert x1 < x2 <= left < right and max(y1, top) < min(y2, bottom)
         assert re.fullmatch(r"⚡" if icon else r"[1-9]\d* ms", delay.get("text"))
         if not attempt:
             position = bounds(name)
+            identity = name.get("text")
             tap(retry)
         else:
             assert position == bounds(name), "Retest moved the selected route"
-    output = "android-line-icon.png" if icon else "android-line-latency.png"
+            assert identity == name.get("text"), "Latency tap changed selection"
+            if attempt == 1:
+                assert delay.get("clickable") == "true" and delay.get("enabled") == "true"
+                tap(delay)
+    output = "android-line-icon.png" if icon else (
+        "android-line-live.png" if connected else "android-line-latency.png")
     (Path("build/ui") / output).write_bytes(subprocess.check_output(
         ["adb", "exec-out", "screencap", "-p"], timeout=18))
     tap(selected)
-    print("PASS Android route row, inline latency and retest")
+    print("PASS Android route selection, whole directory and isolated latency retest", connected)
 
 
 verify()
@@ -124,12 +141,13 @@ elif sys.argv[1] == "disconnect":
     find("断开连接", True)
     find("点击连接")
 elif sys.argv[1] == "modes":
-    for label in ("全局模式", "规则模式"):
+    for label in ("全局代理", "智能分流"):
         tap(button(label)[1])
         find("断开连接")
-        assert button(label)[1].get("selected") == "true"
+        # Native RadioButton conveys the current mode through checked.
+        assert button(label)[1].get("checked") == "true", label
     print("PASS Android live global and rule mode")
-elif sys.argv[1] == "lines":
-    check_routes()
+elif sys.argv[1] in ("lines", "lines-connected"):
+    check_routes(sys.argv[1] == "lines-connected")
 elif sys.argv[1] != "verify":
-    raise SystemExit("Expected verify, connect, lines, modes or disconnect")
+    raise SystemExit("Expected verify, connect, lines, lines-connected, modes or disconnect")

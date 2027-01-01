@@ -1,23 +1,19 @@
 import Foundation
+import XPC
 import NetworkExtension
 
-final class SystemSession: NSObject, NSXPCListenerDelegate, FCRegistration, @unchecked Sendable {
+final class SystemSession: @unchecked Sendable {
   static let shared = SystemSession()
   private struct State: @unchecked Sendable {
-    var pending: [String:NSXPCConnection] = [:]
-    var current: NSXPCConnection?
+    var pending: [String:TunnelChannel] = [:]
+    var current: TunnelChannel?
     var stop: (@Sendable () -> Void)?
     var cache: Data?
   }
   private let state = Locked(State())
-  func listener(_ listener: NSXPCListener, shouldAcceptNewConnection channel: NSXPCConnection) -> Bool {
-    guard Bridge.restrict(channel, to: Bridge.app) else { return false }
-    channel.remoteObjectInterface = NSXPCInterface(with: FCSigning.self)
-    channel.exportedInterface = NSXPCInterface(with: FCRegistration.self)
-    channel.exportedObject = self
-    channel.interruptionHandler = { [weak channel] in channel?.invalidate() }
-    channel.invalidationHandler = { [weak channel, weak self] in
-      guard let channel, let self else { return }
+  func accept(_ peer: xpc_connection_t) {
+    guard let channel = TunnelChannel(peer, expecting: Bridge.app) else { return }
+    channel.start(onClose: { [self] channel in
       let stop = state.withLock { s -> (@Sendable () -> Void)? in
         s.pending = s.pending.filter { $0.value !== channel }
         guard s.current === channel else { return nil }
@@ -25,17 +21,17 @@ final class SystemSession: NSObject, NSXPCListenerDelegate, FCRegistration, @unc
         return s.stop
       }
       stop?()
+    }) { [self] channel, op, data in
+      guard op == "register", data.count == 36 else { return nil }
+      let ticket = String(decoding: data, as: UTF8.self)
+      guard UUID(uuidString: ticket) != nil else { return nil }
+      return state.withLock { s in
+        guard s.pending.count < 16, s.pending[ticket] == nil, s.current !== channel,
+              !s.pending.values.contains(where: { $0 === channel }) else { return nil }
+        s.pending[ticket] = channel
+        return Data([1])
+      }
     }
-    channel.resume()
-    return true
-  }
-  func register(_ ticket: String, reply: @escaping (Bool) -> Void) {
-    guard UUID(uuidString: ticket) != nil, let channel = NSXPCConnection.current() else { reply(false); return }
-    reply(state.withLock { s in
-      guard s.pending.count < 16, s.pending[ticket] == nil else { return false }
-      s.pending[ticket] = channel
-      return true
-    })
   }
   func begin(_ ticket: String, stop: @escaping @Sendable () -> Void) throws {
     try state.withLock { s in
@@ -54,14 +50,13 @@ final class SystemSession: NSObject, NSXPCListenerDelegate, FCRegistration, @unc
   func cache(_ data: Data) { state.withLock { $0.cache = data } }
   func read(_ name: String) throws -> Data? {
     if name == "public-config-tunnel-v1" { return state.withLock { $0.cache } }
-    return try ask { $0.read(name, reply: $1) }
+    return try ask("read", Data(name.utf8))
   }
-  func ask(_ body: (FCSigning, @escaping @Sendable (Data?) -> Void) -> Void) throws -> Data? {
+  func ask(_ op: String, _ input: Data) throws -> Data? {
     guard let c = state.withLock({ $0.current }) else { throw Failure("storage") }
     let done = DispatchSemaphore(value: 0)
     let value = Locked<Data?>(nil)
-    guard let remote = c.remoteObjectProxyWithErrorHandler({ _ in done.signal() }) as? FCSigning else { throw Failure("storage") }
-    body(remote) { data in value.withLock { $0 = data }; done.signal() }
+    c.request(op, input) { data in value.withLock { $0 = data }; done.signal() }
     guard done.wait(timeout: .now() + 5) == .success else { throw Failure("timeout") }
     return value.withLock { $0 }
   }
@@ -81,12 +76,14 @@ final class Identity: Sendable {
     publicKey = key
   }
   func sign(_ data: Data) throws -> Data {
-    guard let proof = try SystemSession.shared.ask({ $0.sign(data, reply: $1) }) else { throw Failure("storage") }
+    guard let proof = try SystemSession.shared.ask("sign", data) else { throw Failure("storage") }
     return proof
   }
 }
-let listener = NSXPCListener(machServiceName: Bridge.service)
-listener.delegate = SystemSession.shared
-listener.resume()
+let listener = xpc_connection_create_mach_service(Bridge.service, nil, UInt64(XPC_CONNECTION_MACH_SERVICE_LISTENER))
+xpc_connection_set_event_handler(listener) { peer in
+  if xpc_get_type(peer) == XPC_TYPE_CONNECTION { SystemSession.shared.accept(peer) }
+}
+xpc_connection_resume(listener)
 NEProvider.startSystemExtensionMode()
 dispatchMain()

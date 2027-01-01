@@ -52,6 +52,56 @@ export const table = (headers, rows, blank = '暂无数据') =>
   rows.length
     ? `<div class="table-wrap"><table><thead><tr>${headers.map((h) => `<th>${escape(h)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c ?? ''}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
     : empty(blank, '查询结果将在这里显示。')
+
+// Cloud pages and drawers render independent action columns in the shadow root.
+export function wireActions(zone) {
+  for (const tbl of zone.querySelectorAll('table:not(.has-actions)')) {
+    const heading = tbl.tHead?.rows[0]?.lastElementChild
+    if (heading?.textContent.trim() !== '操作') continue
+    const cells = [...tbl.tBodies[0].rows].map((row) => row.lastElementChild)
+    const actions = cells.map(
+      (cell) =>
+        [...cell.querySelectorAll('button, a[href]')].filter((button) => !button.closest('[hidden]'))
+          .length,
+    )
+    if (!actions.some(Boolean)) {
+      heading.remove()
+      for (const cell of cells) cell.remove()
+      continue
+    }
+    tbl.classList.add('has-actions')
+    for (const [index, cell] of cells.entries()) {
+      if (actions[index] <= 2) {
+        if (actions[index]) cell.classList.add('direct-actions')
+        else cell.replaceChildren()
+        continue
+      }
+      const menu = document.createElement('div')
+      menu.className = 'row-menu'
+      menu.popover = 'auto'
+      menu.append(...cell.childNodes)
+      const trigger = document.createElement('button')
+      trigger.type = 'button'
+      trigger.className = 'button text row-trigger'
+      trigger.textContent = '操作'
+      trigger.popoverTargetElement = menu
+      cell.append(trigger, menu)
+      menu.addEventListener('toggle', () => {
+        if (!menu.matches(':popover-open')) return
+        const rect = trigger.getBoundingClientRect()
+        menu.style.left = Math.max(8, rect.right - menu.offsetWidth) + 'px'
+        menu.style.top =
+          Math.max(
+            8,
+            rect.bottom + 6 + menu.offsetHeight < innerHeight
+              ? rect.bottom + 6
+              : rect.top - menu.offsetHeight - 6,
+          ) + 'px'
+      })
+    }
+  }
+}
+
 export const date = (n) =>
   n
     ? (typeof n === 'number' ? new Date(n * 1000) : new Date(n)).toLocaleString('zh-CN', {
@@ -107,6 +157,7 @@ export function dialogs(scope) {
     const dialog = scope.querySelector('#dialog')
     dialog.classList.add('record-drawer')
     dialog.innerHTML = `<form id="modal-form"><div class="dialog-head"><div><h2 id="dialog-title">${escape(title)}</h2><p>${escape(description)}</p></div>${button('×', 'modal.close', {}, 'icon-only')}</div><div class="dialog-body"><div class="dialog-error" role="alert"></div>${body}</div><div class="dialog-foot">${button('取消', 'modal.close')}<button type="submit" class="button ${danger ? 'danger' : 'primary'}">${escape(submit)}</button></div></form>`
+    wireActions(dialog)
     const editor = dialog.querySelector('form')
     editor.addEventListener('input', () => {
       editor.dataset.dirty = 'true'

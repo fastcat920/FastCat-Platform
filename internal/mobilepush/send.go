@@ -33,7 +33,15 @@ type bearer struct {
 	until time.Time
 }
 
+// ChatAlert belongs exclusively inside aps.alert. It is never notification
+// metadata, a destination, a log field or a channel template.
+type ChatAlert struct{ Title, Body string }
+
 type Message struct {
+	Chat                                     *ChatAlert `json:"-"`
+	Silent, Support                          bool
+	Assist                                   bool
+	Expires                                  int64
 	Platform                                 string
 	Token, Environment, Language, Thread, ID string
 	Notice                                   string
@@ -184,9 +192,27 @@ func (s *Sender) send(ctx context.Context, channel string, c Config, m Message, 
 			msg = "New visitor message"
 		}
 	}
-	title := "FastCat Support"
+	brand := "快猫"
+	title := "快猫客服"
+	if m.Language == "en" {
+		brand, title = "FastCat", "FastCat Support"
+	}
 	if m.Notice != "" {
-		title, msg, kind = "FastCat", m.Notice, "notification"
+		title, msg, kind = brand, m.Notice, "notification"
+	}
+	if m.Assist {
+		msg = "请打开客服会话查看待确认的请求"
+		if m.Language == "en" {
+			msg = "Open support to review a pending request"
+		}
+	}
+	now := time.Now().Unix()
+	expires := now + 3600
+	if m.Expires > 0 {
+		expires = min(expires, m.Expires)
+	}
+	if expires <= now {
+		return Result{Permanent: true, Code: "EXPIRED"}
 	}
 	h := http.Header{"Content-Type": {"application/json"}}
 	var addr string
@@ -195,8 +221,8 @@ func (s *Sender) send(ctx context.Context, channel string, c Config, m Message, 
 		addr = "https://fcm.googleapis.com/v1/projects/" + c.ProjectID + "/messages:send"
 		h.Set("Authorization", "Bearer "+access)
 		payload = map[string]any{"message": map[string]any{
-			"token": m.Token, "data": map[string]string{"type": kind, "messageId": m.ID, "conversationId": m.Thread, "unreadCount": strconv.Itoa(m.Unread)},
-			"android": map[string]string{"priority": "HIGH", "ttl": "3600s"},
+			"token": m.Token, "data": map[string]string{"type": kind, "messageId": m.ID, "conversationId": m.Thread, "unreadCount": strconv.Itoa(m.Unread), "silent": strconv.FormatBool(m.Silent), "support": strconv.FormatBool(m.Support)},
+			"android": map[string]string{"priority": "HIGH", "ttl": strconv.FormatInt(expires-now, 10) + "s"},
 		}}
 		if m.Notice != "" {
 			payload["message"].(map[string]any)["data"].(map[string]string)["title"] = msg
@@ -220,12 +246,18 @@ func (s *Sender) send(ctx context.Context, channel string, c Config, m Message, 
 		h.Set("apns-topic", topic)
 		h.Set("apns-push-type", "alert")
 		h.Set("apns-priority", "10")
-		h.Set("apns-expiration", strconv.FormatInt(time.Now().Unix()+3600, 10))
+		h.Set("apns-expiration", strconv.FormatInt(expires, 10))
 		if probe {
 			msg = "Connection probe"
+		} else if m.Support && m.Chat != nil && m.Chat.Title != "" && m.Chat.Body != "" &&
+			(channel == StaffAPNs || channel == UserAPNs && m.Platform == "ios") {
+			title, msg = m.Chat.Title, m.Chat.Body
 		}
-		payload = map[string]any{"type": kind, "messageId": m.ID, "conversationId": m.Thread,
+		payload = map[string]any{"support": m.Support, "type": kind, "messageId": m.ID, "conversationId": m.Thread,
 			"aps": map[string]any{"alert": map[string]string{"title": title, "body": msg}, "sound": "default", "badge": m.Unread, "thread-id": m.Thread}}
+		if m.Silent {
+			delete(payload["aps"].(map[string]any), "sound")
+		}
 		if m.Platform == "tvos" {
 			payload["aps"] = map[string]any{"badge": m.Unread}
 		}

@@ -178,6 +178,7 @@ try {
     await staffTab.locator('.sectionBar [aria-current=page]').filter({ hasText: '优惠券' }).waitFor()
     await memberTab.goto(base + '/#/member')
     await login(memberTab, member)
+    await click(memberTab, '商店')
     await click(memberTab, '优惠券')
     await ready(memberTab, '优惠券')
     const saved = await Promise.all([
@@ -188,7 +189,7 @@ try {
     await stop()
     await start(next)
     await Promise.all([staffTab.reload(), memberTab.reload()])
-    await staffTab.getByRole('button', { name: '新建优惠券', exact: true }).waitFor()
+    await staffTab.getByRole('button', { name: '创建模板', exact: true }).waitFor()
     await ready(memberTab, '优惠券')
     assert.equal(await memberTab.getByRole('button', { name: '领取', exact: true }).count(), 0)
     for (const title of ['邀请返佣', '礼品卡', '优惠活动', '优惠券']) {
@@ -278,9 +279,9 @@ try {
   await p.goto(base + '/#/member')
   await login(p, member)
   await click(p, '我的')
-  await click(p, '设备与账户')
+  await p.getByRole('button',{name:/^设备管理/}).click()
   await p.reload()
-  await p.getByRole('heading',{name:'设备与账户',exact:true}).first().waitFor()
+  await p.getByRole('heading',{name:'设备管理',exact:true}).first().waitFor()
   assert.deepEqual(await slots(p), ['fcp.member.v1', 'fcp.staff.v1'])
   await p.goto(base + '/#/console')
   await p.getByRole('button', { name: '网络管理', exact: true }).first().waitFor()

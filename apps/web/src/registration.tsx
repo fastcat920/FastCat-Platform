@@ -34,6 +34,9 @@ function Registration({ close }: { close: () => void }) {
     enabled: boolean
     invite: boolean
     verify: boolean
+    block_aliases: boolean
+    whitelist_enabled: boolean
+    email_domains: string
     plan: string
     days: number
     mail: boolean
@@ -42,6 +45,7 @@ function Registration({ close }: { close: () => void }) {
   const { submit, busy } = useTask()
   const [chosen, choose] = useState<string>()
   const [open, enable] = useState<boolean>()
+  const [whitelist, setWhitelist] = useState<boolean>()
   const gift = chosen ?? data?.plan ?? ''
   const selected = plans.data?.find((p) => p.plan === gift)
   return (
@@ -80,6 +84,9 @@ function Registration({ close }: { close: () => void }) {
               enabled: f.has('enabled'),
               invite: f.has('invite'),
               verify: f.has('verify'),
+              block_aliases: f.has('block_aliases'),
+              whitelist_enabled: f.has('whitelist_enabled'),
+              email_domains: field(f, 'email_domains'),
               plan: gift,
               days: gift ? Number(field(f, 'days')) : 0,
             })
@@ -108,7 +115,7 @@ function Registration({ close }: { close: () => void }) {
               disabled={!data.mail && !data.verify}
               defaultChecked={data.verify}
             />
-            注册时验证邮箱
+            邮箱验证（注册时发送验证码）
           </label>
           {!data.mail && <p className="caption">尚未配置邮件服务，暂时无法发送验证码。</p>}
           {can('mail') && (
@@ -119,6 +126,35 @@ function Registration({ close }: { close: () => void }) {
               </button>
             </div>
           )}
+          <label className="check">
+            <input type="checkbox" name="block_aliases" defaultChecked={data.block_aliases} />
+            禁止使用多别名
+          </label>
+          <small>开启后，所有邮箱 @ 前含加号或英文句点的地址均无法注册。</small>
+          <label className="check">
+            <input
+              type="checkbox"
+              name="whitelist_enabled"
+              checked={whitelist ?? data.whitelist_enabled}
+              onChange={(e) => setWhitelist(e.target.checked)}
+            />
+            邮箱后缀白名单
+          </label>
+          <label
+            hidden={!(whitelist ?? data.whitelist_enabled)}
+            style={(whitelist ?? data.whitelist_enabled) ? undefined : { display: 'none' }}
+          >
+            允许注册的邮箱后缀
+            <textarea
+              name="email_domains"
+              defaultValue={data.email_domains}
+              rows={3}
+              required={whitelist ?? data.whitelist_enabled}
+              placeholder="qq.com, gmail.com"
+              maxLength={8192}
+            />
+            <small>用逗号或换行分隔。仅匹配完整域名，子域名需单独填写。</small>
+          </label>
           <label>
             注册赠送套餐
             <select value={gift} onChange={(e) => choose(e.target.value)}>

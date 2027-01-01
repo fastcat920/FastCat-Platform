@@ -41,11 +41,11 @@ func (s *Server) announcementFeed(q *request) (any, error) {
 	}
 	var result json.RawMessage
 	err := s.DB.QueryRow(q, `SELECT coalesce(jsonb_agg(jsonb_build_object(
- 'id',a.id,'number',a.number,'title',a.title,'body',CASE WHEN $4<>'' THEN a.body ELSE '' END,
+ 'id',a.id,'number',a.number,'title',a.title,'title_en',a.title_en,'body_en',CASE WHEN $4<>'' THEN a.body_en ELSE '' END,'body',CASE WHEN $4<>'' THEN a.body ELSE '' END,
  'round',a.round,'locale',a.locale,'revision',a.revision,'level',a.policy->>'level','pinned',a.pinned,
  'starts',CASE WHEN a.starts=0 THEN a.updated ELSE a.starts END,'ends',a.ends,'read',coalesce(r.read_at,0),'opened',coalesce(r.opened,0),'dismissed',coalesce(r.dismissed,false))
  ORDER BY (a.policy->>'level'='urgent') DESC,a.pinned DESC,CASE WHEN a.starts=0 THEN a.updated ELSE a.starts END DESC,a.number DESC),'[]'::jsonb)
- FROM announcement_list a LEFT JOIN announcement_receipts r ON r.account_id=$2 AND r.article=a.id AND r.round=a.round
+ FROM localized_announcements a LEFT JOIN announcement_receipts r ON r.account_id=$2 AND r.article=a.id AND r.round=a.round
  WHERE `+announcementOpen+` AND ($4='' OR a.id=$4) AND CASE WHEN $2='' THEN (a.policy->>'site')::boolean
  ELSE ann_can_read(a.policy,$2,$3,$1) END`, time.Now().Unix(), q.account, q.device, id).Scan(&result)
 	return result, err
@@ -119,8 +119,9 @@ func scheduleAnn(ctx context.Context, tx pgx.Tx, a, prev announcement, now int64
 			return err
 		}
 	}
-	if a.Published && a.Round == prev.Round && a.Title != prev.Title {
-		if _, err := tx.Exec(ctx, "UPDATE notification_messages SET title=$3 WHERE resource=$1 AND ann_round=$2 AND title=$4", a.ID, a.Round, a.Title, prev.Title); err != nil {
+	if a.Published && a.Round == prev.Round && (a.Title != prev.Title || a.TitleEN != prev.TitleEN) {
+		if _, err := tx.Exec(ctx, `UPDATE notification_messages SET title=CASE WHEN language='en' THEN $5 ELSE $3 END
+ WHERE resource=$1 AND ann_round=$2 AND title=CASE WHEN language='en' THEN $6 ELSE $4 END`, a.ID, a.Round, a.Title, prev.Title, a.headline("en"), prev.headline("en")); err != nil {
 			return err
 		}
 	}
@@ -189,4 +190,11 @@ func prepareAnn(ctx context.Context, tx pgx.Tx, e noticeEvent, uid string, now i
 	var read int64
 	err = tx.QueryRow(ctx, "SELECT coalesce((SELECT read_at FROM announcement_receipts WHERE article=$1 AND round=$2 AND account_id=$3),0)", a.ID, a.Round, uid).Scan(&read)
 	return a, read, true, err
+}
+
+func (a announcement) headline(language string) string {
+	if language == "en" && a.TitleEN != "" {
+		return a.TitleEN
+	}
+	return a.Title
 }

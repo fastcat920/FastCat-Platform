@@ -39,6 +39,8 @@ func TestColdStartRotation(t *testing.T) {
 				return
 			}
 			w.Write(feed.Load().([]byte))
+		case "/v1/admin/support/heartbeat":
+			json.NewEncoder(w).Encode(map[string]int64{"session_expires": time.Now().Add(30 * 24 * time.Hour).Unix()})
 		case "/v1/client/overview", "/v1/admin/me":
 			currentHits.Add(1)
 			if r.Header.Get("Authorization") != "Bearer local-session" {
@@ -90,6 +92,15 @@ func TestColdStartRotation(t *testing.T) {
 		t.Cleanup(m.Close)
 		return m
 	}
+	t.Run("desk-renewal", func(t *testing.T) {
+		m := start(t, "desk", after)
+		now := time.Now().Unix()
+		result := m.Invoke("deskHeartbeat", `{"view":"native","visible":true,"sequence":1}`)
+		var persisted saved
+		if json.Unmarshal([]byte(m.SavedSession()), &persisted) != nil || persisted.Session.Expires < now+30*86400 || persisted.Session.Token != "local-session" {
+			t.Fatalf("heartbeat not persisted: %s", result)
+		}
+	})
 	t.Run("seat-permission", func(t *testing.T) {
 		m := start(t, "desk", after)
 		m.Invoke("staff", "")

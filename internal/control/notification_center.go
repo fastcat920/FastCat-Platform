@@ -48,13 +48,15 @@ type noticeRule struct {
 	Members    []string `json:"members"`
 }
 type noticePreferences struct {
-	Marketing  *bool    `json:"announcementMarketing,omitempty"`
-	Language   string   `json:"language"`
-	Disabled   []string `json:"disabled"`
-	Muted      []string `json:"muted"`
-	QuietStart int      `json:"quietStart"`
-	QuietEnd   int      `json:"quietEnd"`
-	Offset     int      `json:"offset"`
+	MessageSound *bool    `json:"messageSound,omitempty"`
+	SupportSound *bool    `json:"supportSound,omitempty"`
+	Marketing    *bool    `json:"announcementMarketing,omitempty"`
+	Language     string   `json:"language"`
+	Disabled     []string `json:"disabled"`
+	Muted        []string `json:"muted"`
+	QuietStart   int      `json:"quietStart"`
+	QuietEnd     int      `json:"quietEnd"`
+	Offset       int      `json:"offset"`
 }
 
 var noticeCatalog = map[string]noticeSpec{
@@ -70,7 +72,9 @@ type noticeEvent struct {
 func defaultNoticeRule(k string) noticeRule {
 	r := noticeRule{Enabled: true, Channels: []string{"inbox"}, Mode: "parallel", Delay: 300, Groups: []int64{}, Members: []string{}}
 	switch k {
-	case "desktop.alert", "discovery.alert", "rules.alert":
+	case "system.failed":
+		r.Channels = []string{"inbox", "telegram", "mail"}
+	case "system.ok", "desktop.alert", "discovery.alert", "rules.alert":
 		r.Channels = []string{"inbox", "telegram"}
 	case "client.update":
 		r.Channels = []string{"inbox", "push"}
@@ -105,8 +109,16 @@ func readNoticeRule(ctx context.Context, db channelReader, k string) (r noticeRu
 	r.saved = true
 	return r.withInbox(), rev, err
 }
+
+// Older clients could mute chat replies. Respect channel and quiet-hour
+// preferences, but never suppress chat delivery via the retired topic.
+func (p *noticePreferences) normalizeTopics() {
+	p.Muted = slices.DeleteFunc(p.Muted, func(k string) bool { return k == "support.reply" })
+}
+
 func noticePrefs(ctx context.Context, db channelReader, uid string) (p noticePreferences, rev int64, err error) {
 	err = db.QueryRow(ctx, "SELECT config,revision FROM notification_preferences WHERE account_id=$1", uid).Scan(&p, &rev)
+	p.normalizeTopics()
 	if errors.Is(err, pgx.ErrNoRows) {
 		return noticePreferences{Language: "zh", Muted: []string{}, Disabled: []string{}, Offset: 480}, 0, nil
 	}
@@ -284,6 +296,9 @@ func (s *Server) expandNotice(ctx context.Context, now int64) (bool, error) {
 		_, _ = s.DB.Exec(ctx, `UPDATE notification_events SET due=$2,outcome='retrying'
  WHERE id=$1 AND processed=0 AND due<=$3`, eventID, now+30, now)
 	}
+	if found && err == nil {
+		wakeQueue(s.deliveryWake)
+	}
 	return found, err
 }
 
@@ -335,6 +350,7 @@ func (s *Server) fanOutNotice(ctx context.Context, tx pgx.Tx, e noticeEvent, spe
 			return false, nil
 		}
 		publication = a
+		e.Fields["headline"] = a.headline(p.Language)
 		r = a.Policy.delivery(r)
 		if err := a.campaign(ctx, tx, uid, now, p, &r); err != nil {
 			return false, err
@@ -465,11 +481,15 @@ func (s *Server) RunNotifications(ctx context.Context) {
 	for _, run := range []func(context.Context){s.scheduleNotifications, s.scheduleOffers, s.runNoticeCloud, s.runTelegram} {
 		wg.Go(func() { run(ctx) })
 	}
-	wg.Go(func() { noticeWorker(ctx, "announcement", s.issueAnnouncement) })
-	wg.Go(func() { noticeWorker(ctx, "outbox", s.expandNotice) })
+	wg.Go(func() { noticeWorker(ctx, "announcement", nil, s.issueAnnouncement) })
+	wg.Go(func() { noticeWorker(ctx, "outbox", s.noticeWake, s.expandNotice) })
 	for _, channel := range []string{"mail", "telegram", "push", ""} {
 		wg.Go(func() {
-			noticeWorker(ctx, "delivery", func(ctx context.Context, now int64) (bool, error) {
+			var wake <-chan struct{}
+			if channel == "push" {
+				wake = s.deliveryWake
+			}
+			noticeWorker(ctx, "delivery", wake, func(ctx context.Context, now int64) (bool, error) {
 				return s.deliverNoticeChannel(ctx, now, channel)
 			})
 		})
@@ -477,7 +497,15 @@ func (s *Server) RunNotifications(ctx context.Context) {
 	wg.Wait()
 }
 
-func noticeWorker(ctx context.Context, label string, work func(context.Context, int64) (bool, error)) {
+// Coalesce bursts. Workers drain durable jobs and retain their periodic recovery scan.
+func wakeQueue(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func noticeWorker(ctx context.Context, label string, wake <-chan struct{}, work func(context.Context, int64) (bool, error)) {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for ctx.Err() == nil {
@@ -493,6 +521,7 @@ func noticeWorker(ctx context.Context, label string, work func(context.Context, 
 		select {
 		case <-ctx.Done():
 			return
+		case <-wake:
 		case <-tick.C:
 		}
 	}

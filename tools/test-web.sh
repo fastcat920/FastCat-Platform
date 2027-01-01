@@ -7,8 +7,8 @@ test -d apps/web/node_modules || (cd apps/web && npm ci --no-fund --no-audit --i
 go run ./cmd/contracts -check
 (cd apps/web; npm run build)
 go build -mod=readonly -trimpath -tags web -o build/test-web-service ./cmd/experience
-# The marketing scenarios change prices, stock and referral rules. Each suite
-# receives an independent loopback service so the fixtures cannot collide.
+# These scenarios create categories, members, orders, prices and notices.
+# Give each independent journey its own isolated experience service.
 run_site() (
  export FCP_LAB_DIR="$PWD/build/site-$1-$$"
  service=build/test-web-service
@@ -30,21 +30,35 @@ run_site() (
  cd apps/web
  if [[ "$1" == versions || "$1" == desktop-versions ]];then
   node test/versions.mjs
+ elif [[ "$1" == localization ]];then
+  node test/localization.mjs
  elif [[ "$1" == announcements ]];then
   node test/announcements.mjs
  elif [[ "$1" == marketing ]];then
   node test/marketing.mjs
- else
+ elif [[ "$1" == devices ]];then
+  node test/device-stats.mjs
+ elif [[ "$1" == workspace ]];then
   for file in test/cloud/*.mjs; do node "$file"; done
+  node test/action-layout.mjs
   node test/workspace.mjs
-  npm test
+ elif [[ "$1" == member ]];then
   node test/member.mjs
+  node test/migration.mjs
+ elif [[ "$1" == service ]];then
+  npm test
+ else
+  exit 2
  fi
 )
+run_site workspace
+run_site devices
 run_site service
+run_site member
 run_site versions
 run_site desktop-versions
 run_site announcements
+run_site localization
 run_site marketing
 FCP_ADMIN_FLOW_BROWSER=1 go test -count=1 -tags web -timeout 3m -run '^TestAdminJourneysBrowser$' ./internal/control -v
 FCP_SPLIT_BROWSER=1 go test -count=1 -tags web -timeout 2m -run '^TestSplitBrowser$' ./internal/control -v

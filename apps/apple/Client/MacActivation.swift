@@ -2,24 +2,11 @@
 import Foundation
 import SystemExtensions
 
-private final class Signing: NSObject, FCSigning {
-  let identity: Identity
-  init(identity: Identity) { self.identity = identity }
-  func read(_ name: String, reply: @escaping (Data?) -> Void) {
-    switch name {
-    case "public": reply(identity.publicKey)
-    case "session-v1", "public-config-v1": reply(try? Vault.read(name))
-    default: reply(nil)
-    }
-  }
-  func sign(_ data: Data, reply: @escaping (Data?) -> Void) {
-    reply(data.count > 0 && data.count < 65536 ? try? identity.sign(data) : nil)
-  }
-}
+import XPC
 
 @MainActor final class MacActivation: NSObject, @preconcurrency OSSystemExtensionRequestDelegate {
   private var waiting: CheckedContinuation<Void, Error>?
-  private var connection: NSXPCConnection?
+  private var connection: TunnelChannel?
   func close() {
     waiting?.resume(throwing: Failure("unavailable"))
     waiting = nil
@@ -36,13 +23,23 @@ private final class Signing: NSObject, FCSigning {
     }
     try Task.checkCancellation()
     close()
-    let channel = NSXPCConnection(machServiceName: Bridge.service, options: .privileged)
-    guard Bridge.restrict(channel, to: Bridge.provider) else { throw Failure("configuration") }
-    channel.remoteObjectInterface = NSXPCInterface(with: FCRegistration.self)
-    channel.exportedInterface = NSXPCInterface(with: FCSigning.self)
-    channel.exportedObject = Signing(identity: try Identity(create: false))
+    let identity = try Identity(create: false)
+    let peer = xpc_connection_create_mach_service(Bridge.service, nil, UInt64(XPC_CONNECTION_MACH_SERVICE_PRIVILEGED))
+    guard let channel = TunnelChannel(peer, expecting: Bridge.provider) else { throw Failure("configuration") }
     connection = channel
-    channel.resume()
+    channel.start(onClose: { _ in }) { _, op, data in
+      switch op {
+      case "read":
+        let name = String(decoding: data, as: UTF8.self)
+        switch name {
+        case "public": return identity.publicKey
+        case "session-v1", "public-config-v1": return try? Vault.read(name)
+        default: return nil
+        }
+      case "sign": return !data.isEmpty && data.count < 65536 ? try? identity.sign(data) : nil
+      default: return nil
+      }
+    }
     let ticket = UUID().uuidString
     let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
       let pending = Locked<CheckedContinuation<Bool, Never>?>(c)
@@ -50,15 +47,14 @@ private final class Signing: NSObject, FCSigning {
         let once = pending.withLock { v in defer { v = nil }; return v }
         once?.resume(returning: result)
       }
-      let remote = channel.remoteObjectProxyWithErrorHandler { _ in finish(false) } as? FCRegistration
-      remote?.register(ticket, reply: finish)
+      channel.request("register", Data(ticket.utf8)) { finish($0 == Data([1])) }
       DispatchQueue.main.asyncAfter(deadline: .now() + 5) { finish(false) }
     }
     guard ok, channel === connection else { close(); throw Failure("unavailable") }
     return ticket
   }
   func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) {
-    MacDelegate.member?.message = tr("请在系统设置中允许 FastCat 网络扩展")
+    MacDelegate.member?.message = tr("请在系统设置中允许快猫网络扩展")
   }
   func request(_ request: OSSystemExtensionRequest, actionForReplacingExtension current: OSSystemExtensionProperties, withExtension extensionInfo: OSSystemExtensionProperties) -> OSSystemExtensionRequest.ReplacementAction {
     current.bundleVersion.compare(extensionInfo.bundleVersion, options: .numeric) == .orderedDescending ? .cancel : .replace

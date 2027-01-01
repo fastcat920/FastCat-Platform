@@ -63,6 +63,24 @@ func ProbeLocal(ctx context.Context, pc net.PacketConn, addr *net.UDPAddr, name 
 	return c.CloseWithError(0, "health")
 }
 
+// EntryLookup is limited to physical peer host names. The original address
+// still selects the signed grant and ServerName still authenticates the peer.
+type EntryLookup func(context.Context, string) ([]netip.Addr, error)
+type entryLookupKey struct{}
+
+func WithEntryLookup(ctx context.Context, lookup EntryLookup) context.Context {
+	if lookup == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, entryLookupKey{}, lookup)
+}
+func entryAddresses(ctx context.Context, host string) ([]netip.Addr, error) {
+	if lookup, ok := ctx.Value(entryLookupKey{}).(EntryLookup); ok {
+		return lookup(ctx, host)
+	}
+	return uplink.Resolver().LookupNetIP(ctx, "ip", host)
+}
+
 // DialPeer performs a transport handshake. Clients authenticate the winner separately.
 func DialPeer(ctx context.Context, addr, serverName string, roots *x509.CertPool, allow func(netip.Addr) bool) (*quic.Conn, error) {
 	if ctx == nil || serverName == "" {
@@ -80,7 +98,7 @@ func DialPeer(ctx context.Context, addr, serverName string, roots *x509.CertPool
 		ips = []netip.Addr{ip}
 	} else {
 		start := time.Now()
-		resolved, err := uplink.Resolver().LookupNetIP(ctx, "ip", host)
+		resolved, err := entryAddresses(ctx, host)
 		recordStage(ctx, "entryDNS", start, err)
 		if err != nil {
 			return nil, err

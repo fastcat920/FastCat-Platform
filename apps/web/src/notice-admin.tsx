@@ -58,6 +58,7 @@ type EventGroup = {
   deliveries: number
   recipients: number
   readers: number
+  unknown_count: number
   accepted: number
   failed: number
   skipped: number
@@ -270,6 +271,7 @@ function Rules({ templates, config }: { templates: boolean; config: Config }) {
       ) : (
         <AdminTable
           label="通知规则"
+          secondary={['站内', 'Telegram', '邮件', '推送']}
           items={items}
           rowKey={(p) => p.kind}
           widths={{
@@ -935,7 +937,7 @@ const reasons: Record<string, string> = {
 function History({ config }: { config: Config }) {
   const { api, reload, notify } = useApp()
   const { target } = useSpace()
-  const [filter, apply] = usePageState<Condition[]>(
+  const [savedFilter, apply] = usePageState<Condition[]>(
     'deliveries',
     target.id
       ? [{ field: target.filter === 'article' ? 'article' : 'delivery', op: '=', value: target.id }]
@@ -943,18 +945,28 @@ function History({ config }: { config: Config }) {
         ? [
             { field: 'channel', op: '=', value: target.channel },
             ...(target.from && target.until ? dateConditions('date', target.from, target.until) : []),
-            ...(target.filter === 'tests' || target.filter === 'business'
-              ? [{ field: 'test', op: '=', value: String(target.filter === 'tests') }]
-              : []),
           ]
         : [],
+  )
+  const previousType = savedFilter.find((f) => f.field === 'test')
+  const filter = savedFilter.filter((f) => f.field !== 'test')
+  const [category, chooseCategory] = usePageState(
+    'deliveryType',
+    previousType
+      ? (previousType.op === '=') === (previousType.value === 'true')
+        ? 'tests'
+        : 'business'
+      : target.filter === 'tests'
+        ? 'tests'
+        : target.id || (target.channel && target.filter !== 'business')
+          ? 'all'
+          : 'business',
   )
   const [pages, set] = usePageState('deliveryPages', [0])
   const fields: Fields = {
     article: ['公告编号', 'text'],
     event: ['事件编号', 'number'],
     delivery: ['发送编号', 'number'],
-    test: ['记录类型', { true: '测试发送', false: '业务通知' }],
     kind: ['通知事件', Object.fromEntries(Object.entries(config.specs).map(([k, v]) => [k, v.name]))],
     audience: ['接收对象', audiences],
     member: ['用户 ID', 'number'],
@@ -973,6 +985,7 @@ function History({ config }: { config: Config }) {
   const { data, message } = useQuery<(Entry | EventGroup)[]>(apiPath + '/history', {
     grouped,
     event,
+    record_type: category,
     conditions: encodeConditions(fields, filter),
     before: (grouped ? groups : pages).at(-1),
   })
@@ -997,8 +1010,23 @@ function History({ config }: { config: Config }) {
         }}
       />
       {message}
-      <div className="actions">
-        <div className="noticeChannels" role="group" aria-label="记录视图">
+      <div className="noticeChannels">
+        <select
+          aria-label="记录类型"
+          className="historyType"
+          value={category}
+          onChange={(e) => {
+            set([0])
+            move([0])
+            focus(0)
+            chooseCategory(e.target.value)
+          }}
+        >
+          <option value="business">业务通知</option>
+          <option value="tests">测试发送</option>
+          <option value="all">全部记录</option>
+        </select>
+        <div className="noticeChannels noticeLogChoice" role="group" aria-label="记录视图">
           <button
             aria-pressed={grouped}
             onClick={() => {
@@ -1030,6 +1058,7 @@ function History({ config }: { config: Config }) {
           grouped ? (
             <AdminTable
               label="通知事件汇总"
+              secondary={['渠道', '跳过']}
               items={(data as EventGroup[]).slice(0, 50)}
               rowKey={(p) => String(p.event)}
               columns={[
@@ -1052,8 +1081,12 @@ function History({ config }: { config: Config }) {
                 ['渠道', (p) => p.channels.map((k) => channels[k]).join('、')],
                 ['入箱或受理 / 总数', (p) => p.accepted + ' / ' + p.deliveries],
                 [
-                  '失败或未知',
-                  (p) => <span className={p.failed ? 'needsAttention' : ''}>{p.failed}</span>,
+                  '失败 / 未知',
+                  (p) => (
+                    <span className={p.failed || p.unknown_count ? 'needsAttention' : ''}>
+                      {p.failed} / {p.unknown_count}
+                    </span>
+                  ),
                 ],
                 ['跳过', (p) => p.skipped],
                 ['已读', (p) => p.readers],

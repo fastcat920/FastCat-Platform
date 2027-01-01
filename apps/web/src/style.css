@@ -15,7 +15,7 @@
   --quiet: #5d6a83;
   --border: #dfe5f0;
   --faint: #f7f9fd;
-  --primary: #284cca;
+  --primary: #4566ae;
   --on: #fff;
   --ok: #067653;
   --soft: #e0f6ee;
@@ -29,7 +29,7 @@
   -webkit-font-smoothing: antialiased;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:where(:not([data-member-theme='light'])) {
     --bg: #10141d;
     --bg2: #243052;
     --surface: #191f2d;
@@ -37,7 +37,7 @@
     --quiet: #a7b2cc;
     --border: #30394f;
     --faint: #20283a;
-    --primary: #a9bdff;
+    --primary: #b0c7f7;
     --on: #102050;
     --ok: #64ddb3;
     --soft: #113e39;
@@ -276,7 +276,7 @@ header > * {
   padding: 40px;
 }
 .intro {
-  background: linear-gradient(145deg, #142e85, #284cca 65%, #4065df);
+  background: linear-gradient(145deg, #30497e, #4566ae 65%, #6282bc);
   color: #fff;
   display: flex;
   flex-direction: column;
@@ -503,7 +503,7 @@ button.line:hover:not(:disabled) {
   position: relative;
   overflow: hidden;
   padding: 28px 30px;
-  background: linear-gradient(113deg, #193789 0%, #284cca 57%, #496de5);
+  background: linear-gradient(113deg, #314d88 0%, #4566ae 57%, #5674b2);
   color: white;
   border: none;
 }
@@ -610,7 +610,7 @@ progress::-moz-progress-bar {
   overflow: hidden;
 }
 .coupon header {
-  background: linear-gradient(112deg, #234399, #4c70d9);
+  background: linear-gradient(112deg, #365591, #5674b2);
   padding: 17px 22px;
   color: #fff;
 }
@@ -714,7 +714,16 @@ dialog::backdrop {
   font-size: 0.95rem;
   padding: 9px 0;
 }
-.bill .line:last-child {
+.bill .priceBreakdown {
+  padding: 10px 0;
+  color: var(--quiet);
+  font-size: 0.92rem;
+  border-block: 1px solid var(--border);
+}
+.bill .priceBreakdown summary {
+  cursor: pointer;
+}
+.bill > .line:last-child {
   font-weight: 600;
   font-size: 1.05rem;
 }
@@ -879,6 +888,22 @@ summary {
   right: auto;
   bottom: auto;
 }
+/* Keep the navigation visible between actions. Leave the footer clear inside drawers. */
+#root:has(.adminShell):not(:has(dialog[open])) > .toast:not(.danger) {
+  top: auto;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  padding: 10px 14px;
+  border-radius: 14px;
+}
+@media (max-width: 760px) {
+  .toast.memberFeedback:not(.danger) {
+    top: auto;
+    bottom: calc(24px + env(safe-area-inset-bottom));
+    padding: 10px 14px;
+    font-size: 0.92rem;
+    border-radius: 14px;
+  }
+}
 .line > span:first-of-type {
   min-width: 0;
 }
@@ -943,4 +968,20 @@ button.line > .right:empty + svg {
 .memberPromotion time {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+select.webLanguage {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+select.webLanguage.compact {
+  flex: none;
+  min-height: 36px;
+  height: 36px;
+  padding: 4px 6px;
+  font-size: 0.875rem;
+  border: 1px solid var(--line);
+  background-color: var(--surface);
+  color: var(--ink);
 }

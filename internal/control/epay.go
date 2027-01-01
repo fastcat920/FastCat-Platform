@@ -83,6 +83,7 @@ func (s *Server) epayRoutes(m *http.ServeMux) {
 		}{first, s.Gateway != nil || s.BeginPayment != nil, methods}, err
 	}, "admin"))
 	m.HandleFunc("GET /v1/orders/{id}/methods", s.wrap(s.orderMethods, "user"))
+	m.HandleFunc("POST /v1/admin/epay/sort", s.wrap(s.sortEPay, "admin"))
 	m.HandleFunc("POST /v1/admin/epay", s.wrap(s.saveEPay, "admin"))
 	for _, method := range []string{"GET", "POST"} {
 		m.HandleFunc(method+" "+checkout.EPayNotify, s.epayCallback)
@@ -124,6 +125,33 @@ func (s *Server) returnOrder(q *request) (any, error) {
 		return nil, api.Error{Code: "not_found"}
 	}
 	return o, e
+}
+
+// Ordering is presentation metadata. Keep the channel revision and sealed
+// configuration intact so that reordering never invalidates a pending order.
+func (s *Server) sortEPay(q *request) (any, error) {
+	var v struct{ Before, After []string }
+	if q.decode(&v) != nil || len(v.Before) < 2 || len(v.Before) != len(v.After) || len(v.Before) > 9999 {
+		return nil, bad
+	}
+	if s.Gateway != nil || s.BeginPayment != nil {
+		return nil, conflict
+	}
+	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
+		if _, e := tx.Exec(q, "LOCK TABLE epay_settings IN SHARE ROW EXCLUSIVE MODE"); e != nil {
+			return e
+		}
+		var valid bool
+		if e := tx.QueryRow(q, "SELECT ARRAY(SELECT channel FROM "+currentEPay+" ORDER BY priority,position)=$1::text[] AND $2::text[] <@ $1 AND (SELECT count(DISTINCT x) FROM unnest($2::text[]) x)=cardinality($1)", v.Before, v.After).Scan(&valid); e != nil {
+			return e
+		}
+		if !valid {
+			return conflict
+		}
+		_, e := tx.Exec(q, "UPDATE epay_settings e SET priority=r.pos::integer FROM "+currentEPay+" JOIN unnest($1::text[]) WITH ORDINALITY AS r(key,pos) ON r.key=m.channel WHERE e.revision=m.revision", v.After)
+		return e
+	})
+	return api.Result{OK: true}, err
 }
 
 func (s *Server) saveEPay(q *request) (any, error) {
@@ -190,6 +218,13 @@ func (s *Server) saveEPay(q *request) (any, error) {
 	}
 	if a.Priority == nil {
 		a.Priority = old.Priority
+		if a.Priority == nil {
+			var last int
+			if err = tx.QueryRow(q, "SELECT least(9999,coalesce(max(priority)+1,1000)) FROM "+currentEPay).Scan(&last); err != nil {
+				return nil, err
+			}
+			a.Priority = &last
+		}
 	}
 	if a.Key == "" {
 		if a.URL != old.URL || a.PID != old.PID {
@@ -251,6 +286,18 @@ func (s *Server) startEPay(q *request) (any, error) {
 		}
 		if o.State != "pending" || o.Expires <= time.Now().Unix() || o.Quote.Payable <= 0 {
 			return conflict
+		}
+		if choice.Channel == "" && choice.Revision == 0 {
+			if _, e := tx.Exec(q, "LOCK TABLE epay_settings IN SHARE MODE"); e != nil {
+				return e
+			}
+			var needChoice bool
+			if e := tx.QueryRow(q, "SELECT count(*)>1 AND NOT EXISTS(SELECT FROM epay_orders WHERE order_id=$1) FROM "+currentEPay+" WHERE enabled", o.ID).Scan(&needChoice); e != nil {
+				return e
+			}
+			if needChoice {
+				return api.Error{Code: "payment_method_required"}
+			}
 		}
 		a, err := s.readEPay(tx.QueryRow(q, "SELECT "+epayColumns+" FROM "+currentEPay+`
  WHERE enabled AND ($1='' OR channel=$1) AND ($2::bigint=0 OR revision=$2)

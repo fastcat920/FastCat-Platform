@@ -24,18 +24,23 @@ const memberStateSQL = `CASE
  ELSE 'active' END`
 
 var memberFilterFields = map[string]filterColumn{
-	"email":   {"a.email", "text"},
-	"id":      {"a.member_no", "number"},
-	"account": {"a.id", "text"},
-	"state":   {memberStateSQL, "choice"},
-	"plan":    {"a.plan_id", "choice"},
-	"access":  {"coalesce((SELECT group_id FROM account_access WHERE account_id=a.id),'')", "text"},
-	"group":   {"coalesce((SELECT g.name FROM access_groups g JOIN account_access u ON u.group_id=g.id WHERE u.account_id=a.id),'跟随套餐')", "text"},
-	"admin":   {"EXISTS(SELECT FROM staff s WHERE s.account_id=a.id AND s.enabled AND s.role='manager')", "bool"},
-	"staff":   {"EXISTS(SELECT FROM staff s WHERE s.account_id=a.id AND s.enabled AND s.employee)", "bool"},
-	"user":    {"NOT EXISTS(SELECT FROM staff s WHERE s.account_id=a.id AND s.enabled)", "bool"},
-	"quota":   {"p.quota+a.bonus_bytes", "gb"}, "used": {"a.used", "gb"}, "remaining": {"greatest(p.quota+a.bonus_bytes-a.used,0)", "gb"},
-	"devices":    {"SELECT count(*) FROM devices d WHERE d.account_id=a.id AND NOT d.revoked", "number"},
+	"bandwidth":  {"p.bandwidth_mbps", "number"},
+	"balance":    {"a.balance", "money"},
+	"commission": {"a.commission", "money"},
+	"custom":     {"a.custom_quota IS NOT NULL OR a.custom_devices IS NOT NULL OR a.custom_bandwidth IS NOT NULL", "bool"},
+	"held":       {"a.held_groups IS NOT NULL OR a.held_quota IS NOT NULL OR a.held_devices IS NOT NULL OR a.held_bandwidth IS NOT NULL", "bool"},
+	"email":      {"a.email", "text"},
+	"id":         {"a.member_no", "number"},
+	"account":    {"a.id", "text"},
+	"state":      {memberStateSQL, "choice"},
+	"plan":       {"a.plan_id", "choice"},
+	"access":     {"coalesce((SELECT group_id FROM account_access WHERE account_id=a.id),'')", "text"},
+	"group":      {"coalesce((SELECT g.name FROM access_groups g JOIN account_access u ON u.group_id=g.id WHERE u.account_id=a.id),'跟随套餐')", "text"},
+	"admin":      {"EXISTS(SELECT FROM staff s WHERE s.account_id=a.id AND s.enabled AND s.role='manager')", "bool"},
+	"staff":      {"EXISTS(SELECT FROM staff s WHERE s.account_id=a.id AND s.enabled AND s.employee)", "bool"},
+	"user":       {"NOT EXISTS(SELECT FROM staff s WHERE s.account_id=a.id AND s.enabled)", "bool"},
+	"quota":      {"p.quota+a.bonus_bytes", "gb"}, "used": {"a.used", "gb"}, "remaining": {"greatest(p.quota+a.bonus_bytes-a.used,0)", "gb"},
+	"devices":    {"SELECT count(*) FROM active_devices d WHERE d.account_id=a.id", "number"},
 	"limit":      {"p.device_limit", "number"},
 	"registered": {"a.registered_at", "date"}, "expires": {"a.expires", "date"},
 }
@@ -50,7 +55,7 @@ var orderFilterFields = map[string]filterColumn{
 	"months":     {"(o.quote->>'months')::bigint", "number"},
 	"amount":     {"(o.quote->>'final')::bigint", "money"},
 	"payable":    {"CASE WHEN o.status='paid' THEN (o.quote->>'payable')::bigint END", "money"},
-	"commission": {"SELECT coalesce(sum(net),0) FROM referral_rewards m WHERE m.settled>0 AND m.order_id=o.id", "money"},
+	"commission": {"SELECT coalesce(sum(net),0) FROM reward_history m WHERE m.settled>0 AND m.order_id=o.id", "money"},
 	"created":    {"o.created", "date"}, "paid": {"o.paid", "date"},
 }
 var numericFilter = regexp.MustCompile("^[0-9]{1,20}([.][0-9]{1,9})?$")
@@ -140,4 +145,20 @@ func filterSQL(fields map[string]filterColumn, conditions []filterCondition, arg
 		sql.WriteString(" AND " + expr + op + param)
 	}
 	return sql.String(), args, nil
+}
+
+func memberSQL(anyMatch bool, rows []filterCondition, args []any) (string, []any, error) {
+	if !anyMatch || len(rows) < 2 || len(rows) > 20 {
+		return filterSQL(memberFilterFields, rows, args)
+	}
+	parts := make([]string, 0, len(rows))
+	for i := range rows {
+		clause, next, e := filterSQL(memberFilterFields, rows[i:i+1], args)
+		if e != nil {
+			return "", nil, e
+		}
+		args = next
+		parts = append(parts, "("+strings.TrimPrefix(clause, " AND ")+")")
+	}
+	return " AND (" + strings.Join(parts, " OR ") + ")", args, nil
 }

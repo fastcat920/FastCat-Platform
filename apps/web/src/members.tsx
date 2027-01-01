@@ -1,8 +1,12 @@
+import { deviceStates, vpnStates } from './device-status'
+import { Traffic } from './traffic'
+import { MemberLimits, readLimits, sourceOf, type Limits } from './member-limits'
+import { bandwidth } from './bandwidth'
 import { EditorBar } from './ui'
 import { Metrics, DetailTabs } from './detail'
 import { usePageState } from './page-state'
 import { RegistrationButton } from './registration'
-import { SecondaryActions } from './list-tools'
+import { RowActions, SecondaryActions } from './list-tools'
 import { AddUser, csv, BatchMembers, GroupOptions } from './admin-actions'
 import { cents } from './ui'
 import { orderKinds } from './commerce'
@@ -12,6 +16,7 @@ import type { MemberInfo, MemberPage, MemberFilter, MemberAction, MemberActivity
 import {
   at,
   bytes,
+  deviceTime,
   label,
   money,
   useLoad,
@@ -39,7 +44,7 @@ const actions = {
   suspend: '停用账户',
   restore: '恢复账户',
   signout: '下线所有设备',
-  revoke: '撤销单台设备',
+  revoke: '移除单台设备',
 }
 const filters = {
   active: '有效',
@@ -72,7 +77,7 @@ function MemberStatus({ user }: { user: MemberInfo }) {
 export function Members() {
   const { target, can, visit, page } = useSpace()
   const sending = page === 'noticeBroadcast'
-  const [special, show] = useState<{ user: MemberInfo; kind: 'group' | 'balance' | 'reset' | 'close' }>()
+  const [special, show] = useState<{ user: MemberInfo; kind: 'group' | 'balance' | 'reset' }>()
   function manage(user: MemberInfo, action: keyof typeof actions) {
     inspect()
     pick(user)
@@ -96,6 +101,11 @@ export function Members() {
     remaining: ['剩余流量（GB）', 'number'],
     devices: ['设备数', 'number'],
     limit: ['设备限制', 'number'],
+    bandwidth: ['单设备带宽（Mbps）', 'number'],
+    balance: ['余额（元）', 'number'],
+    commission: ['佣金（元）', 'number'],
+    custom: ['有独立权益', yesNo],
+    held: ['保留原套餐权益', yesNo],
     registered: ['注册时间', 'date'],
     expires: ['到期时间', 'date'],
     account: ['账户标识', 'text'],
@@ -106,6 +116,23 @@ export function Members() {
   const { busy, run, submit } = useTask()
   const [data, set] = useState<MemberPage>()
   const [selection, pick] = useState<MemberInfo>()
+  const [deleting, setDeleting] = useState<MemberInfo>()
+  function deleteButton(v: MemberInfo) {
+    if (
+      sending ||
+      api.staff?.role !== 'manager' ||
+      v.is_admin ||
+      v.is_staff ||
+      v.email === api.staff.email
+    )
+      return null
+    return (
+      <button type="button" className="danger" onClick={() => setDeleting(v)}>
+        删除用户
+      </button>
+    )
+  }
+  const [matchAny, setAny] = usePageState('matchAny', false)
   const [conditions, saveFilters] = usePageState<Condition[]>('filters', () => [
     ...(target.id && (target.filter === 'access' || target.filter === 'plan')
       ? [{ field: target.filter, op: '=', value: target.id }]
@@ -120,10 +147,16 @@ export function Members() {
   ])
   const [loaded, rememberLoaded] = usePageState('pageSize', 30)
   const detail = data?.members.find((x) => x.id === recordId && !x.closed)
-  const filter = { query: '', state: '', after: '', conditions: encodeConditions(fields, conditions) }
+  const filter = {
+    matchAny,
+    query: '',
+    state: '',
+    after: '',
+    conditions: encodeConditions(fields, conditions),
+  }
   const [mode, switchTo] = useState<keyof typeof actions>('suspend')
   const load = async (
-    f: MemberFilter & { conditions?: ReturnType<typeof encodeConditions> },
+    f: MemberFilter & { matchAny?: boolean; conditions?: ReturnType<typeof encodeConditions> },
     reset = false,
   ) => {
     const page = await api.request<MemberPage>('/v1/admin/members/search', f)
@@ -173,6 +206,39 @@ export function Members() {
       live = false
     }
   }, [api, revision])
+  const exportAction = (
+    <button
+      disabled={!data?.members.length || busy}
+      title="导出全部符合条件的用户，包括尚未加载的记录"
+      onClick={() =>
+        run(async () => {
+          const rows = (await allMatches()).map((v) => [
+            v.member_no,
+            v.email,
+            v.plan_name,
+            status(v),
+            v.usage,
+            v.quota,
+            v.expires === 253402271999 ? '长期有效' : at(v.expires),
+          ])
+          csv('用户', [['ID', '邮箱', '套餐', '状态', '已用字节', '总字节', '到期时间'], ...rows])
+        })
+      }
+    >
+      导出筛选用户
+    </button>
+  )
+  const batchAction = (
+    <BatchMembers
+      sending={sending}
+      key={JSON.stringify([matchAny, conditions])}
+      filter={filter}
+      more={!!data?.next}
+      allMatches={allMatches}
+      users={data?.members || []}
+      done={() => load({ ...filter, after: '' })}
+    />
+  )
   return (
     <>
       <Card
@@ -180,41 +246,23 @@ export function Members() {
         extra={
           <div className="actions">
             {!sending && <RegistrationButton />}
-            {sending && <button onClick={() => visit('library')}>发布营销公告</button>}
-            {sending && <button onClick={() => visit('noticeHistory')}>查看发送记录</button>}
-            <SecondaryActions>
-              <button
-                disabled={!data?.members.length || busy}
-                title="导出全部符合条件的用户，包括尚未加载的记录"
-                onClick={() =>
-                  run(async () => {
-                    const rows = (await allMatches()).map((v) => [
-                      v.member_no,
-                      v.email,
-                      v.plan_name,
-                      status(v),
-                      v.usage,
-                      v.quota,
-                      at(v.expires),
-                    ])
-                    csv('用户', [
-                      ['ID', '邮箱', '套餐', '状态', '已用字节', '总字节', '到期时间'],
-                      ...rows,
-                    ])
-                  })
-                }
-              >
-                导出筛选用户
-              </button>
-              <BatchMembers
-                sending={sending}
-                key={JSON.stringify(conditions)}
-                more={!!data?.next}
-                allMatches={allMatches}
-                users={data?.members || []}
-                done={() => load({ ...filter, after: '' })}
-              />
-            </SecondaryActions>
+            {sending ? (
+              <>
+                <RowActions label="更多" secondary>
+                  {can('noticeHistory') && (
+                    <button onClick={() => visit('noticeHistory')}>查看发送记录</button>
+                  )}
+                  {can('library') && <button onClick={() => visit('library')}>发布营销公告</button>}
+                  {exportAction}
+                </RowActions>
+                {batchAction}
+              </>
+            ) : (
+              <SecondaryActions>
+                {exportAction}
+                {batchAction}
+              </SecondaryActions>
+            )}
             {!sending && api.staff?.role === 'manager' && (
               <AddUser done={() => load({ ...filter, after: '' })} />
             )}
@@ -225,13 +273,21 @@ export function Members() {
           result={data && (data.next ? '已加载 ' : '共 ') + data.members.length + ' 人'}
           fields={fields}
           initial={conditions}
+          matchAny={matchAny}
           disabled={busy || (!data && !initialError)}
-          apply={async (rows) => {
+          apply={async (rows, either) => {
             await load(
-              { query: '', state: '', after: '', conditions: encodeConditions(fields, rows) },
+              {
+                query: '',
+                state: '',
+                after: '',
+                matchAny: either,
+                conditions: encodeConditions(fields, rows),
+              },
               true,
             )
             saveFilters(rows)
+            setAny(either)
             chooseRecord('')
           }}
         />
@@ -243,6 +299,7 @@ export function Members() {
         ) : (
           <AdminTable
             label="用户列表"
+            secondary={['ID', '设备数']}
             items={data.members}
             rowKey={(v) => v.id}
             columns={[
@@ -266,22 +323,31 @@ export function Members() {
                 ),
               ],
               ['状态', (v) => <MemberStatus user={v} />],
-              ['套餐', (v) => v.plan_name || v.plan || '—'],
-              ['权限组', (v) => v.access || '跟随套餐'],
               [
-                '流量用量',
+                '套餐',
                 (v) => (
-                  <span className={v.quota > 0 && v.usage >= v.quota ? 'danger' : undefined}>
-                    {v.plan === '未开通' ? '—' : bytes(v.usage) + ' / ' + bytes(v.quota)}
+                  <span>
+                    {v.plan_name || v.plan || '—'}
+                    {v.access && <small>指定权限组 · {v.access}</small>}
                   </span>
                 ),
               ],
-              ['设备数', (v) => v.devices + ' / ' + v.limit],
+              [
+                '剩余流量 / 总量',
+                (v) => (
+                  <span className={v.quota > 0 && v.usage >= v.quota ? 'danger' : undefined}>
+                    {v.plan === '未开通'
+                      ? '—'
+                      : bytes(Math.max(0, v.quota - v.usage)) + ' / ' + bytes(v.quota)}
+                  </span>
+                ),
+              ],
+              ['设备数', (v) => v.devices + ' / ' + (v.limit === 0 ? '不限' : v.limit)],
               [
                 '到期时间',
                 (v) =>
                   v.expires ? (
-                    <span className={v.expires <= now() ? 'danger' : undefined}>{at(v.expires)}</span>
+                    <span className={v.expires <= now() ? 'danger' : undefined}>{v.expires === 253402271999 ? '长期有效' : at(v.expires)}</span>
                   ) : (
                     '尚未开通'
                   ),
@@ -290,7 +356,7 @@ export function Members() {
                 '操作',
                 (v) =>
                   v.closed ? (
-                    '—'
+                    deleteButton(v)
                   ) : (
                     <div className="operatorActions">
                       {api.staff?.role === 'manager' && !v.is_admin && !v.is_staff && (
@@ -333,11 +399,7 @@ export function Members() {
                           <button onClick={() => manage(v, v.suspended ? 'restore' : 'suspend')}>
                             {v.suspended ? '恢复账户' : '停用账户'}
                           </button>
-                          {api.staff?.role === 'manager' && (
-                            <button className="danger" onClick={() => show({ user: v, kind: 'close' })}>
-                              注销用户
-                            </button>
-                          )}
+                          {deleteButton(v)}
                         </>
                       )}
                     </div>
@@ -385,6 +447,57 @@ export function Members() {
           }}
         />
       )}
+      {deleting && (
+        <Modal title="删除用户" locked={busy} close={() => setDeleting(undefined)}>
+          <form
+            className="stack"
+            onSubmit={submit(async (f) => {
+              await api.request('/v1/admin/members/' + deleting.id + '/delete', {
+                revision: deleting.revision,
+                confirm_id: field(f, 'confirm_id'),
+                reason: field(f, 'reason'),
+              })
+              setDeleting(undefined)
+              set(
+                (page) => page && { ...page, members: page.members.filter((v) => v.id !== deleting.id) },
+              )
+              notify('已删除用户')
+              await load(filter)
+            })}
+          >
+            <strong>
+              {deleting.closed ? '已注销用户' : deleting.email} · ID {deleting.member_no}
+            </strong>
+            <p className="danger">
+              删除后无法恢复。{!deleting.closed && '所有设备将下线，账户资料将匿名化。'}
+              用户将从列表移除，订单、资金流水和审计记录保留。
+            </p>
+            <label>
+              输入用户 ID {deleting.member_no} 确认删除
+              <input
+                name="confirm_id"
+                inputMode="numeric"
+                autoComplete="off"
+                pattern={String(deleting.member_no)}
+                title="请输入上方显示的用户 ID"
+                required
+              />
+            </label>
+            <label>
+              删除原因
+              <textarea
+                name="reason"
+                placeholder="请勿填写密码或其他敏感信息"
+                maxLength={100}
+                required
+              />
+            </label>
+            <button className="danger" disabled={busy}>
+              确认删除用户
+            </button>
+          </form>
+        </Modal>
+      )}
       {selection && (
         <Modal title={actions[mode]} locked={busy} close={() => pick(undefined)}>
           <form
@@ -408,7 +521,7 @@ export function Members() {
               {selection.suspended
                 ? '恢复后用户需要重新登录。'
                 : mode === 'revoke'
-                  ? '仅使所选设备下线，其他设备继续使用。'
+                  ? '选中设备将退出登录并释放一个名额，其他设备不受影响。'
                   : mode === 'signout'
                     ? '用户可立即重新登录，现有设备名额将全部释放。'
                     : '所有会话将失效，用户在恢复前无法登录。'}
@@ -443,33 +556,66 @@ function Activity({
 }) {
   const { data: v, message } = useLoad<MemberActivity>('/v1/admin/members/' + id + '/activity')
   const live = v?.devices.filter((d) => !d.revoked) ?? []
+  const removed = v?.devices.filter((d) => d.revoked) ?? []
   return (
     <>
       {message ??
         (v && (
           <>
             {!choose && !orders && (
-              <details open className="memberLog">
-                <summary>
-                  登记设备 {live.length} / {v.limit}　·　网页会话 {v.web}
-                </summary>
-                {v.devices.length === 0 && <p className="caption">无登记记录</p>}
-                {v.devices.map((d) => (
-                  <div key={d.id} className="memberEntry">
-                    <span>
-                      {d.name} · {d.platform || '平台未记录'} · {d.id.slice(-6)}
-                      {d.last_seen ? ' · ' + at(d.last_seen) : ''}
-                    </span>
-                    <small>
-                      {d.revoked
-                        ? '已撤销'
-                        : d.session_until > now()
-                          ? '会话截至 ' + at(d.session_until)
-                          : '无有效会话'}
+              <>
+                <details open className="memberLog">
+                  <summary>
+                    有效设备 {live.length} / {v.limit === 0 ? '不限' : v.limit} · 在线{' '}
+                    {live.filter((d) => d.state === 'online').length} · 网页会话 {v.web}
+                  </summary>
+                  {!live.length && <p className="caption">暂无有效设备</p>}
+                  {live.map((d) => (
+                    <div key={d.id} className="memberEntry">
+                      <span>
+                        <strong>{d.name}</strong> · #{d.id.slice(-8)}
+                        <small>
+                          {d.platform || '平台未记录'} {d.os_version}
+                          {d.version && ' · ' + d.version + (d.build ? ' (' + d.build + ')' : '')}
+                        </small>
+                        {!!d.last_online && <small>最近在线 {deviceTime(d.last_online)}</small>}
+                        {(d.location || d.isp) && (
+                          <small>
+                            最近网络 {[d.location, d.isp].filter(Boolean).join(' · ')}
+                            {d.located_at ? ' · ' + deviceTime(d.located_at) : ''}
+                          </small>
+                        )}
+                      </span>
+                      <span>
+                        <strong>{deviceStates[d.state || 'offline']}</strong>
+                        <small>{vpnStates[d.vpn_state || 'unknown']}</small>
+                        {d.session_until > 0 && <small>会话截至 {deviceTime(d.session_until)}</small>}
+                      </span>
+                    </div>
+                  ))}
+                  {live.some((d) => d.located_at) && (
+                    <small className="caption">
+                      归属地为 IP 估算结果 ·{' '}
+                      <a href="https://db-ip.com/" target="_blank" rel="noreferrer">
+                        IP by DB-IP
+                      </a>
                     </small>
-                  </div>
-                ))}
-              </details>
+                  )}
+                </details>
+                {!!removed.length && (
+                  <details className="memberLog">
+                    <summary>已移除设备 {removed.length} · 近 90 天 · 不占名额</summary>
+                    {removed.map((d) => (
+                      <div key={d.id} className="memberEntry">
+                        <span>
+                          <strong>{d.name}</strong> · #{d.id.slice(-8)}
+                        </span>
+                        <small>{d.removed_at ? '移除于 ' + deviceTime(d.removed_at) : '已移除'}</small>
+                      </div>
+                    ))}
+                  </details>
+                )}
+              </>
             )}
             {orders && (
               <details open className="memberLog">
@@ -491,14 +637,14 @@ function Activity({
         ))}
       {choose && (
         <label>
-          撤销设备
+          移除设备
           <select required name="device" defaultValue="">
             <option value="" disabled>
-              {live.length ? '选择一台设备' : '无可撤销的设备'}
+              {live.length ? '选择一台设备' : '无可移除的设备'}
             </option>
             {live.map((d) => (
               <option key={d.id} value={d.id}>
-                {d.name} · {d.id.slice(-6)}
+                {d.name} · #{d.id.slice(-8)} · {deviceStates[d.state || 'offline']}
               </option>
             ))}
           </select>
@@ -523,6 +669,7 @@ function MemberDetails({
   const { data, message } = useLoad<
     Pick<
       AccountLookup,
+      | 'bandwidth_mbps'
       | 'quota'
       | 'used'
       | 'member_bp'
@@ -534,8 +681,12 @@ function MemberDetails({
       | 'plan_name'
       | 'expires'
     > &
-      Pick<MemberInfo, 'suspended' | 'revision' | 'member_no'> & {
+      Pick<MemberInfo, 'suspended' | 'revision' | 'member_no'> &
+      Limits & {
         override: string
+        groups_held?: boolean
+        held_group_names?: string
+        device_limit: number
         restriction: string
         nodes: {
           id: string
@@ -603,16 +754,47 @@ function MemberDetails({
                 data.plan_name || data.plan
               )}
               {data.plan !== '未开通' && (
-                <small>到期时间　{data.expires ? at(data.expires) : '—'}</small>
+                <small>到期时间　{data.expires === 253402271999 ? '长期有效' : data.expires ? at(data.expires) : '—'}</small>
               )}
             </span>
           </Line>
           {data.plan !== '未开通' && (
-            <Line label="可用流量 / 总量">
-              {bytes(Math.max(0, data.quota - data.used))} / {bytes(data.quota)}
-            </Line>
+            <>
+              <Line label="可用流量 / 总量">
+                <span>
+                  {bytes(Math.max(0, data.quota - data.used))} / {bytes(data.quota)}
+                  <small>
+                    {sourceOf(data, 'quota')} · 套餐基准 {bytes(data.base_quota)}
+                  </small>
+                </span>
+              </Line>
+              <Line label="设备上限">
+                <span>
+                  {data.device_limit} 台
+                  <small>
+                    {sourceOf(data, 'devices')} · 套餐基准 {data.base_devices} 台
+                  </small>
+                </span>
+              </Line>
+              <Line label="单设备带宽">
+                <span>
+                  {bandwidth(data.bandwidth_mbps)}
+                  <small>
+                    {sourceOf(data, 'bandwidth')} · 套餐基准 {bandwidth(data.base_bandwidth)}
+                  </small>
+                </span>
+              </Line>
+            </>
           )}
-          <Line label="访问来源">{data.override ? '指定权限组 · ' + data.override : '跟随套餐'}</Line>
+          <Line label="访问来源">
+            {data.override
+              ? '指定权限组 · ' + data.override
+              : data.groups_held
+                ? '保留原权限组 · ' + (data.held_group_names || '无')
+                : data.plan === '未开通'
+                  ? '未开通套餐'
+                  : '跟随套餐'}
+          </Line>
           <details className="memberLog">
             <summary>
               实际可用节点 {data.restriction ? 0 : data.nodes.filter((l) => l.available).length} · 启用{' '}
@@ -706,7 +888,7 @@ function MemberDetails({
           {!user.is_staff && !user.is_admin && !data.suspended && (
             <div className="actions">
               <button disabled={!user.devices} onClick={() => manage('revoke')}>
-                撤销单台设备
+                移除单台设备
               </button>
               <button onClick={() => manage('signout')}>下线全部设备</button>
             </div>
@@ -728,38 +910,6 @@ function MemberDetails({
   )
 }
 
-function Traffic({ id }: { id: string }) {
-  const { data, message } = useLoad<{
-    quota: number
-    used: number
-    days: { day: string; up: number; down: number; billed: number }[]
-  }>('/v1/admin/members/' + encodeURIComponent(id) + '/traffic')
-  if (!data) return message
-  return (
-    <>
-      <Line label="已用 / 剩余">
-        {bytes(data.used)} / {bytes(Math.max(0, data.quota - data.used))}
-      </Line>
-      <small>近 30 天 · 按上报日期（UTC）汇总，含重置前的记录</small>
-      {data.days.length ? (
-        <AdminTable
-          label="流量记录"
-          items={data.days}
-          rowKey={(v) => v.day}
-          columns={[
-            ['日期', (v) => v.day],
-            ['上传', (v) => bytes(v.up)],
-            ['下载', (v) => bytes(v.down)],
-            ['计费', (v) => bytes(v.billed)],
-          ]}
-        />
-      ) : (
-        <Empty>暂无流量记录</Empty>
-      )}
-    </>
-  )
-}
-
 function AccountEdit({
   user,
   kind,
@@ -767,20 +917,28 @@ function AccountEdit({
   done,
 }: {
   user: MemberInfo
-  kind: 'group' | 'balance' | 'reset' | 'close'
+  kind: 'group' | 'balance' | 'reset'
   close: () => void
   done: () => Promise<void>
 }) {
   const { api, notify } = useApp()
   const { busy, submit } = useTask()
   const { data, message } = useLoad<
-    MemberInfo & { balance: number; used: number; period: number; override: string }
+    MemberInfo &
+      Limits & {
+        balance: number
+        used: number
+        period: number
+        override: string
+        groups_held?: boolean
+        held_group_names?: string
+      }
   >('/v1/admin/members/' + encodeURIComponent(user.id) + '/entitlements')
   const [value, input] = useState(''),
     [sign, setSign] = useState(1)
   const amount =
     /^\d{1,7}(\.\d{1,2})?$/.test(value) && Number(value) <= 1000000 ? sign * cents(value) : 0
-  const title = { group: '编辑用户', balance: '调整余额', reset: '重置流量', close: '注销用户' }[kind]
+  const title = { group: '编辑用户', balance: '调整余额', reset: '重置流量' }[kind]
   return (
     <Modal title={title} locked={busy} close={close}>
       <strong>
@@ -795,14 +953,16 @@ function AccountEdit({
             className="stack"
             onSubmit={submit(async (f) => {
               const reason = field(f, 'reason')
-              if (kind === 'group' || kind === 'close') {
-                if (kind === 'close' && field(f, 'confirm') !== user.email) {
-                  notify('请准确输入用户邮箱', true)
+              if (kind === 'group') {
+                const group = field(f, 'group')
+                const limits = readLimits(f)
+                if (!group && !limits) {
+                  notify('请选择要修改的权限组或权益', true)
                   return
                 }
-                const group = field(f, 'group')
                 await api.request('/v1/admin/members/batch', {
-                  action: kind,
+                  action: group ? 'group' : 'limits',
+                  limits,
                   group: group === ':default' ? '' : group,
                   reason,
                   members: [{ id: user.id, revision: user.revision }],
@@ -824,18 +984,22 @@ function AccountEdit({
           >
             {kind === 'group' && (
               <>
-                <Line label="当前权限组">{data.override || '跟随套餐'}</Line>
+                <Line label="当前权限组">
+                  {data.override ||
+                    (data.groups_held
+                      ? '保留原权限组 · ' + (data.held_group_names || '无')
+                      : '跟随套餐')}
+                </Line>
                 <label>
                   修改权限组
-                  <select name="group" defaultValue="" required>
-                    <option disabled value="">
-                      请选择
-                    </option>
+                  <select name="group" defaultValue="">
+                    <option value="">不修改</option>
                     <option value=":default">跟随套餐</option>
                     <GroupOptions />
                   </select>
                 </label>
                 <small>指定权限组会覆盖套餐节点范围。后台身份请点击邮箱，在基本资料中设置。</small>
+                {data.plan !== '未开通' && <MemberLimits data={data} />}
               </>
             )}
             {kind === 'balance' && (
@@ -870,12 +1034,6 @@ function AccountEdit({
                 <Line label="已用流量">{bytes(data.used)} → 0 B</Line>
                 <small>立即开启新的计量周期，原连接授权失效。历史计费记录与套餐到期时间保留。</small>
               </>
-            )}
-            {kind === 'close' && (
-              <label>
-                注销后无法恢复。请输入该用户的邮箱确认
-                <input name="confirm" required autoComplete="off" />
-              </label>
             )}
             <label>
               操作原因

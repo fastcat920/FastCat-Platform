@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Card, Line, Modal, useApp, useLoad, useTask } from './ui'
 import { useSpace } from './workspace'
 type Target = { stamp: string; name: string; url: string }
@@ -25,7 +25,11 @@ const names: Record<string, string> = {
 export function Discovery({ section, legacy }: { section: string; legacy: React.ReactNode }) {
   const { api, reload, notify } = useApp()
   const { visit } = useSpace()
-  const { data, message, loading } = useLoad<Registry>(api.staff?.role === 'manager' ? path : null)
+  const [watching, poll] = useState(false)
+  const { data, message, loading } = useLoad<Registry>(
+    api.staff?.role === 'manager' ? path : null,
+    watching ? 8000 : 0,
+  )
   const { busy, submit, run } = useTask()
   const [issued, mark] = useState(0)
   const [confirming, confirm] = useState<Pending>()
@@ -37,8 +41,18 @@ export function Discovery({ section, legacy }: { section: string; legacy: React.
     targets: string[]
   }>()
   const [probes, probe] = useState<Record<string, boolean>>({})
+  const head = data?.history?.[0]
+  const pendingSync = head?.targets.some(
+    (t) => (data?.states.find((s) => s.stamp === t.stamp)?.status ?? 'queued') === 'queued',
+  )
+  useEffect(() => {
+    poll(!!pendingSync && !busy && !draft && !confirming && !discarding && section !== 'history')
+  }, [pendingSync, busy, draft, confirming, discarding, section])
   if (!data) return message
-  const head = data.history?.[0]
+  const expired = head && head.expires <= Date.now() / 1000
+  const verified = (head?.targets || []).filter((t) =>
+    data.states.some((s) => s.stamp === t.stamp && s.status === 'verified'),
+  ).length
   const syncing = issued > (head?.revision || 0)
   const saved = syncing ? null : data.pending
   const outdated = saved && saved.previous !== (head?.revision || 0)
@@ -68,11 +82,15 @@ export function Discovery({ section, legacy }: { section: string; legacy: React.
               <button onClick={() => reload()}>刷新状态</button>
               {
                 <>
-                  <button disabled={busy || loading || syncing} onClick={() => edit()}>
+                  <button
+                    className={!saved || outdated || missing ? 'primary' : ''}
+                    disabled={busy || loading || syncing}
+                    onClick={() => edit()}
+                  >
                     编辑配置
                   </button>
                   <button
-                    className="primary"
+                    className={saved && !outdated && !missing ? 'primary' : ''}
                     disabled={syncing || loading || !saved || busy || !!outdated || missing}
                     onClick={() => confirm(saved || undefined)}
                   >
@@ -165,8 +183,23 @@ export function Discovery({ section, legacy }: { section: string; legacy: React.
           {head ? (
             <>
               <Line label="面板本地">
-                {'生效修订 ' + head.revision} · 有效至 {date(head.expires)}
+                <span className={expired ? 'danger' : ''}>
+                  {(expired ? '已过期 · 修订 ' : '生效修订 ') + head.revision} · 有效至{' '}
+                  {date(head.expires)}
+                </span>
               </Line>
+              {!history && (
+                <>
+                  <Line label="OSS 同步">
+                    {head.targets.length
+                      ? verified + ' / ' + head.targets.length + ' 个目标已验证'
+                      : '仅面板本地，未选择 OSS 目标'}
+                  </Line>
+                  <Line label="客户端">
+                    {expired ? '请重新发布有效配置。' : '下次读取配置源并通过校验后生效。'}
+                  </Line>
+                </>
+              )}
               {!history &&
                 head.apis.map((url, i) => (
                   <Line key={url} label={i ? '备用 ' + i : '主接口'}>
@@ -179,7 +212,7 @@ export function Discovery({ section, legacy }: { section: string; legacy: React.
                   return (
                     <Line key={t.stamp} label={t.name}>
                       <span>
-                        {names[s?.status || 'queued']} · {t.url}
+                        {names[s?.status || 'queued'] || '状态待确认'} · {t.url}
                         {s?.checked ? ' · ' + date(s.checked) : ''}
                       </span>
                     </Line>

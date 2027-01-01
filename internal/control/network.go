@@ -44,7 +44,7 @@ func (s *Server) networkSnapshot(q *request, db networkReader, account, device s
  COALESCE(pt.group_id,''),coalesce(m.groups,'[]'::jsonb),
  COALESCE((SELECT jsonb_agg(jsonb_build_object('address',e.address,'strategy',e.strategy,'weight',e.weight,'active',e.active,'domain',e.domain,'delivery',e.delivery) ORDER BY e.branch) FROM route_entries e WHERE e.line_id=l.id),'[]'::jsonb)
  FROM accounts a
- JOIN plans p ON a.plan_id=p.id JOIN authorized_account_lines pl ON pl.account_id=a.id
+ JOIN account_plans p ON p.account_id=a.id JOIN authorized_account_lines pl ON pl.account_id=a.id
  JOIN available_lines l ON pl.line_id=l.id JOIN agents ag ON l.agent_id=ag.id LEFT JOIN line_paths pt ON pt.line_id=l.id LEFT JOIN by_line m ON m.line_id=l.id
  WHERE a.id=$1 AND NOT a.suspended AND a.expires>$2 AND a.used<(p.quota+a.bonus_bytes) AND ag.enabled AND l.enabled ORDER BY l.display_rank,l.name,l.id`, account, now)
 	if e != nil {
@@ -113,7 +113,7 @@ func (s *Server) networkSnapshot(q *request, db networkReader, account, device s
 		e = db.QueryRow(q, `SELECT CASE WHEN a.plan_id='未开通' THEN 'no_plan' WHEN a.expires<=$2 THEN 'expired'
  WHEN a.used>=(p.quota+a.bonus_bytes) THEN 'quota_exhausted'
  WHEN NOT EXISTS(SELECT FROM authorized_account_lines u JOIN lines l ON l.id=u.line_id WHERE u.account_id=a.id AND l.enabled AND l.retired_at IS NULL) THEN 'no_authorized_line'
- ELSE 'temporarily_unavailable' END FROM accounts a JOIN plans p ON p.id=a.plan_id WHERE a.id=$1`, account, now).Scan(&nw.Unavailable)
+ ELSE 'temporarily_unavailable' END FROM accounts a JOIN account_plans p ON p.account_id=a.id WHERE a.id=$1`, account, now).Scan(&nw.Unavailable)
 		if e != nil {
 			return nil, e
 		}
@@ -190,7 +190,7 @@ func (s *Server) grant(q *request) (any, error) {
  SELECT $1,t.digest,l.id,l.agent_id,least(a.expires,t.expires,$2),a.period,l.rate_bp,
  ARRAY(SELECT entry FROM eligible ORDER BY entry)
  FROM sessions t JOIN devices d ON d.id=t.device_id JOIN accounts a ON a.id=d.account_id
- JOIN plans p ON p.id=a.plan_id JOIN authorized_account_lines pl ON pl.account_id=a.id
+ JOIN account_plans p ON p.account_id=a.id JOIN authorized_account_lines pl ON pl.account_id=a.id
  JOIN available_lines l ON l.id=pl.line_id JOIN agents ag ON ag.id=l.agent_id
  JOIN lines locked ON locked.id=l.id AND locked.revision=l.revision
  WHERE t.digest=$3 AND l.id=$4 AND a.expires>$5 AND t.expires>$5 AND NOT t.revoked AND NOT d.revoked
@@ -227,9 +227,9 @@ func (s *Server) grant(q *request) (any, error) {
 }
 
 func (s *Server) state(q *request) (any, error) {
-	rows, e := s.DB.Query(q, `SELECT g.id FROM grants g
+	rows, e := s.DB.Query(q, `SELECT g.id,p.bandwidth_mbps FROM grants g
  JOIN sessions t ON g.session_digest=t.digest JOIN devices d ON d.id=t.device_id
- JOIN accounts a ON d.account_id=a.id JOIN plans p ON a.plan_id=p.id
+ JOIN accounts a ON d.account_id=a.id JOIN account_plans p ON p.account_id=a.id
  JOIN lines l ON l.id=g.line_id JOIN authorized_account_lines pl ON pl.line_id=l.id AND pl.account_id=a.id
  WHERE g.agent_id=$1 AND l.agent_id=g.agent_id AND g.expires>$2 AND g.period=a.period
  AND t.expires>$2 AND NOT t.revoked AND NOT d.revoked AND l.enabled
@@ -237,8 +237,23 @@ func (s *Server) state(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	ids, e := pgx.CollectRows(rows, pgx.RowTo[string])
-	return api.Snapshot{Active: ids}, e
+	defer rows.Close()
+	state := api.Snapshot{Active: []string{}}
+	for rows.Next() {
+		var id string
+		var mbps int
+		if err := rows.Scan(&id, &mbps); err != nil {
+			return nil, err
+		}
+		state.Active = append(state.Active, id)
+		if mbps > 0 {
+			if state.Bandwidth == nil {
+				state.Bandwidth = make(map[string]int)
+			}
+			state.Bandwidth[id] = mbps
+		}
+	}
+	return state, rows.Err()
 }
 
 func (s *Server) usage(q *request) (any, error) {
@@ -356,7 +371,16 @@ func (s *Server) overview(q *request) (any, error) {
 		{s.wallet, func(v any) { view.Wallet = v.(api.Wallet) }},
 		{func(r *request) (any, error) { return s.catalogFor(r, options) }, func(v any) { view.Store = v.([]api.CatalogItem) }},
 		{s.coupons, func(v any) { view.Coupons = v.([]api.WalletCoupon) }},
-		{s.devices, func(v any) { view.Devices = v.([]api.Device) }},
+		{s.deviceRoster, func(v any) {
+			view.Devices = []api.Device{}
+			for _, d := range v.([]api.Device) {
+				if d.State == "removed" {
+					view.RemovedDevices = append(view.RemovedDevices, d)
+				} else {
+					view.Devices = append(view.Devices, d)
+				}
+			}
+		}},
 	} {
 		data, e := part.call(q)
 		if e != nil {

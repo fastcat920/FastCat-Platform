@@ -14,23 +14,26 @@ import (
 )
 
 type Plan struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Devices int    `json:"devices"`
-	Quota   int64  `json:"quota"`
+	Bandwidth int    `json:"bandwidth_mbps,omitempty"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Devices   int    `json:"devices"`
+	Quota     int64  `json:"quota"`
 }
 type Account struct {
-	PlanName string `json:"plan_name,omitempty"`
-	Avatar   string `json:"avatar,omitempty"`
-	ID       string `json:"id,omitempty"`
-	Email    string `json:"email"`
-	Plan     string `json:"plan"`
-	Expires  int64  `json:"expires"`
-	Used     int64  `json:"used"`
-	Period   int64  `json:"period"`
-	ResetAt  int64  `json:"reset_at"`
-	Quota    int64  `json:"quota"`
-	Devices  int    `json:"devices"`
+	Bandwidth  int    `json:"bandwidth_mbps,omitempty"`
+	PlanName   string `json:"plan_name,omitempty"`
+	PlanNameEN string `json:"plan_name_en,omitempty"`
+	Avatar     string `json:"avatar,omitempty"`
+	ID         string `json:"id,omitempty"`
+	Email      string `json:"email"`
+	Plan       string `json:"plan"`
+	Expires    int64  `json:"expires"`
+	Used       int64  `json:"used"`
+	Period     int64  `json:"period"`
+	ResetAt    int64  `json:"reset_at"`
+	Quota      int64  `json:"quota"`
+	Devices    int    `json:"devices"`
 }
 type NewAccount struct {
 	Email    string `json:"email"`
@@ -45,6 +48,14 @@ type Login struct {
 	Public   []byte `json:"public_key"`
 }
 type Device struct {
+	VPNState     string `json:"vpn_state,omitempty"`
+	Location     string `json:"location,omitempty"`
+	LocationEN   string `json:"location_en,omitempty"`
+	ISP          string `json:"isp,omitempty"`
+	ISPEN        string `json:"isp_en,omitempty"`
+	LocatedAt    int64  `json:"located_at,omitempty"`
+	OSVersion    string `json:"os_version,omitempty"`
+	Recent       bool   `json:"recent,omitempty"`
 	ID           string `json:"id"`
 	Name         string `json:"name"`
 	Current      bool   `json:"current"`
@@ -53,6 +64,10 @@ type Device struct {
 	SessionState string `json:"session_state,omitempty"`
 	Version      string `json:"version,omitempty"`
 	Build        int64  `json:"build,omitempty"`
+	State        string `json:"state,omitempty"`
+	RemovedAt    int64  `json:"removed_at,omitempty"`
+	RemovedBy    string `json:"removed_by,omitempty"`
+	LastOnline   int64  `json:"last_online,omitempty"`
 }
 type Session struct {
 	Token   string `json:"token"`
@@ -111,7 +126,9 @@ type Claims struct {
 	Issued     int64  `json:"issued"`
 }
 type Snapshot struct {
-	Active []string `json:"active"`
+	// Per-grant device rates in decimal Mbps. Missing grants have no plan cap.
+	Bandwidth map[string]int `json:"bandwidth_mbps,omitempty"`
+	Active    []string       `json:"active"`
 }
 type Usage struct {
 	Entrance string `json:"entrance,omitempty"`

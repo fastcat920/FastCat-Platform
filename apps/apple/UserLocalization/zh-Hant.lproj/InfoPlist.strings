@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "快猫";
+"CFBundleName" = "快猫";
+"NSLocalNetworkUsageDescription" = "使用區域網路連接快猫服務。";
+"NSCameraUsageDescription" = "掃描登入 QR 碼並核對目標裝置。";
+"NSSystemExtensionUsageDescription" = "使用快猫網路延伸功能處理 VPN 流量。";

@@ -10,6 +10,7 @@ import (
 	"fastcat.local/platform/internal/checkout"
 	"fastcat.local/platform/internal/control"
 	"fastcat.local/platform/internal/delivery"
+	"fastcat.local/platform/internal/devicegeo"
 	"fastcat.local/platform/internal/operations"
 	"fastcat.local/platform/internal/strictjson"
 	"fastcat.local/platform/network/protocol"
@@ -106,6 +107,14 @@ func main() {
 		defer pool.Close()
 		backend = pool
 		s := &control.Server{BootstrapManagerOnly: true, AgentReleases: releases, DB: pool, Admin: os.Getenv("FCP_ADMIN"), Key: ed25519.NewKeyFromSeed(seed)}
+		if s.DeviceProxies, e = devicegeo.Trusted(os.Getenv("FCP_DEVICE_PROXIES")); e != nil {
+			log.Fatal(e)
+		}
+		if dir := os.Getenv("FCP_GEO_DIR"); dir != "" {
+			geo := new(devicegeo.Store)
+			s.DeviceGeo = geo
+			go geo.Run(ctx, dir, os.Getenv("FCP_GEO_AUTO") == "1")
+		}
 		if raw := os.Getenv("FCP_DIAGNOSTIC_TARGETS"); raw != "" {
 			if strictjson.Decode([]byte(raw), &s.Diagnostics, 8192) != nil {
 				log.Fatal("invalid FCP_DIAGNOSTIC_TARGETS")
@@ -203,7 +212,10 @@ func main() {
 			log.Fatal(err)
 		}
 		s.Register(mux)
+		go s.RunDeviceStats(ctx)
 		go s.RunInventory(ctx)
+		go s.RunVault(ctx)
+		go s.RunJobWatch(ctx)
 		go s.RunCloudMonitoring(ctx)
 		go s.RunPush(ctx)
 		go s.RunNotifications(ctx)
@@ -217,7 +229,7 @@ func main() {
 			timer := time.NewTicker(time.Minute)
 			defer timer.Stop()
 			for {
-				if err := s.Maintain(ctx, time.Now().Unix()); err != nil && ctx.Err() == nil {
+				if err := s.TrackJob(ctx, "账户清理与流量周期重置", 60, func() error { return s.Maintain(ctx, time.Now().Unix()) }); err != nil && ctx.Err() == nil {
 					log.Printf("maintenance failed (%T)", err)
 				}
 				select {

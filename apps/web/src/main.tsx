@@ -1,8 +1,10 @@
+import { webText, brandName, webLocale, otherSite } from './web-language'
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { API, describe, Fault } from './api'
 import type { EntryLinks, Features } from './api'
 import { AppScope, Empty, Feedback, LoginForm } from './ui'
+import { timing } from './interaction-spec'
 import { Portal } from './portal'
 import { Website } from './website'
 import { Visitor } from './chat'
@@ -10,9 +12,20 @@ import './style.css'
 import './ops.css'
 import './admin.css'
 import './workspace.css'
+import './client-metrics.css'
+import './member.css'
+import { applyAppearance } from './member-preferences'
+import { destination } from './member-navigation'
 
 const Console = lazy(() => import('./console').then(({ Console }) => ({ default: Console })))
 const consoleHash = () => /^#\/console(?:\/|$)/.test(location.hash)
+if (!consoleHash()) applyAppearance()
+document.documentElement.lang = webLocale
+document.title = brandName
+const manifest = document.createElement('link')
+manifest.rel = 'manifest'
+manifest.href = webLocale === 'zh-CN' ? '/fastcat.zh.webmanifest' : '/fastcat.webmanifest'
+document.head.append(manifest)
 function App() {
   const [hash, route] = useState(location.hash)
   const [authenticated, enter] = useState(false)
@@ -21,12 +34,13 @@ function App() {
   const [revision, revise] = useState(0)
   const reload = useCallback(() => revise((v) => v + 1), [])
   const [notice, tell] = useState<{ message: string; error: boolean }>()
+  const dismissFeedback = useCallback(() => tell(undefined), [])
   const notify = useCallback((message: string, error = false) => tell({ message, error }), [])
   const [api] = useState(
     () =>
       new API(consoleHash(), () => {
         enter(false)
-        notify('登录已过期，请重新登录', true)
+        notify(webText('登录已过期，请重新登录', 'Your session expired. Sign in again.'), true)
       }),
   )
   useEffect(() => {
@@ -47,9 +61,12 @@ function App() {
   }, [api, authenticated])
   useEffect(() => {
     if (!notice) return
-    const timer = setTimeout(() => tell(undefined), 4600)
+    const timer = setTimeout(
+      () => tell(undefined),
+      api.consoleMode || notice.error ? timing.errorMs : timing.toastMs,
+    )
     return () => clearTimeout(timer)
-  }, [notice])
+  }, [notice, api.consoleMode])
   useEffect(() => {
     let active = true
     let timer: number | undefined
@@ -80,13 +97,13 @@ function App() {
             const v = src.get(k)
             if (v && v.length <= 100) safe.set(k, v)
           }
-          location.replace(entry.member + '/' + path + (safe.size ? '?' + safe.toString() : ''))
+          location.replace(otherSite(entry.member) + path + (safe.size ? '?' + safe.toString() : ''))
           return
         }
         if (path === '#/site' && entry.website && entry.website !== location.origin) {
           const guide = new URLSearchParams(query).get('guide') || ''
           location.replace(
-            entry.website + '/#/site' + (/^[\w-]{1,64}$/.test(guide) ? '?guide=' + guide : ''),
+            otherSite(entry.website) + '#/site' + (/^[\w-]{1,64}$/.test(guide) ? '?guide=' + guide : ''),
           )
           return
         }
@@ -117,7 +134,10 @@ function App() {
     }
     function onHash() {
       if (api.consoleMode !== consoleHash()) location.reload()
-      else if (!api.consoleMode) route(location.hash)
+      else if (!api.consoleMode) {
+        dismissFeedback()
+        route(location.hash)
+      }
     }
     window.addEventListener('hashchange', onHash)
     window.addEventListener('pageshow', onPageShow)
@@ -127,9 +147,20 @@ function App() {
       window.removeEventListener('hashchange', onHash)
       window.removeEventListener('pageshow', onPageShow)
     }
-  }, [api, notify])
+  }, [api, notify, dismissFeedback])
   const signOut = useCallback(() => {
-    void api.logout().catch(() => notify('已清除本地登录，会话撤销未确认', true))
+    tell(undefined)
+    void api
+      .logout()
+      .catch(() =>
+        notify(
+          webText(
+            '已清除本地登录，会话撤销未确认',
+            'Signed out locally. We could not confirm that the session ended on the server.',
+          ),
+          true,
+        ),
+      )
     enter(false)
   }, [api, notify])
   const [path, raw = ''] = hash.split('?')
@@ -149,9 +180,7 @@ function App() {
     if (!api.consoleMode) {
       const to =
         '#/member' +
-        (['orders', 'shop', 'help', 'downloads', 'account'].includes(memberTab)
-          ? '?tab=' + memberTab
-          : '') +
+        (Object.hasOwn(destination, memberTab) ? '?tab=' + memberTab : '') +
         (plan ? '&plan=' + encodeURIComponent(plan) : '') +
         (payment ? '&payment=' + payment : '')
       history.replaceState(history.state, '', to)
@@ -160,22 +189,27 @@ function App() {
     enter(true)
   }
   useEffect(() => {
+    if (features && !api.consoleMode && !authenticated) {
+      void navigator.clearAppBadge?.().catch(() => {})
+    }
+  }, [api, authenticated, features])
+  useEffect(() => {
     document.title = api.consoleMode
-      ? 'FastCat · 运营工作台'
+      ? brandName + ' · 运营工作台'
       : publicPage
-        ? 'FastCat · 快猫'
-        : 'FastCat · 会员中心'
+        ? brandName
+        : brandName + webText(' · 会员中心', ' · Member area')
     if (!api.consoleMode) window.scrollTo(0, 0)
   }, [publicPage, api, authenticated])
   return (
     <>
       {features ? (
-        <AppScope.Provider value={{ api, features, revision, reload, signOut, notify }}>
+        <AppScope.Provider value={{ api, features, revision, reload, signOut, notify, dismissFeedback }}>
           {publicPage ? (
             <Website signedIn={authenticated} guide={params.get('guide') || ''} />
           ) : authenticated ? (
             api.consoleMode ? (
-              <Suspense fallback={<Empty>正在打开工作台…</Empty>}>
+              <Suspense fallback={<Empty>{webText('正在打开工作台…', 'Opening console…')}</Empty>}>
                 <Console />
               </Suspense>
             ) : (
@@ -197,15 +231,15 @@ function App() {
         <Empty>
           {offline ? (
             <>
-              <span>连接暂时中断</span>
-              <button onClick={() => location.reload()}>重试</button>
+              <span>{webText('连接暂时中断', 'Connection interrupted')}</span>
+              <button onClick={() => location.reload()}>{webText('重试', 'Retry')}</button>
             </>
           ) : (
-            '正在连接 FastCat…'
+            webText('正在连接快猫…', 'Connecting to FastCat…')
           )}
         </Empty>
       )}
-      {notice && <Feedback {...notice} />}
+      {notice && <Feedback {...notice} member={!api.consoleMode} />}
     </>
   )
 }

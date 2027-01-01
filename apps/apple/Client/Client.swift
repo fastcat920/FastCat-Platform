@@ -21,18 +21,72 @@ import UserNotifications
   private struct FastCatMac: App {
     @NSApplicationDelegateAdaptor(MacDelegate.self) private var delegate
     var body: some Scene {
-      Window("FastCat", id: "main") {
-        Root().frame(minWidth: 590, minHeight: 540)
-      }.defaultSize(width: 840, height: 730).windowResizability(.contentMinSize)
+      Window(tr("快猫"), id: "main") {
+        DesktopWindow()
+      }.windowResizability(.contentSize)
     }
   }
 
   private struct MontereyApp: App {
     @NSApplicationDelegateAdaptor(MacDelegate.self) private var delegate
     var body: some Scene {
-      WindowGroup("FastCat") {
-        Root().frame(minWidth: 590, idealWidth: 840, minHeight: 540, idealHeight: 730)
+      WindowGroup(tr("快猫")) {
+        DesktopWindow()
       }.commands { CommandGroup(replacing: .newItem) {} }
+    }
+  }
+
+  private struct DesktopWindow: View {
+    // Size the entire window, including the toolbar. Its height can change
+    // between login, the split view and detail pages. Sheets are independent.
+    @State private var chrome: CGFloat = 52
+    @State private var work = NSScreen.main?.visibleFrame.size ?? CGSize(width: 860, height: 680)
+
+    var body: some View {
+      Root()
+        .frame(width: min(860, work.width), height: max(1, min(680, work.height) - chrome))
+        .background(WindowPolicy(chrome: $chrome, work: $work))
+    }
+
+    private struct WindowPolicy: NSViewRepresentable {
+      @Binding var chrome: CGFloat
+      @Binding var work: CGSize
+
+      final class Anchor: NSView {
+        var onChange: ((CGFloat, CGSize?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+          super.viewDidMoveToWindow()
+          let center = NotificationCenter.default
+          center.removeObserver(self)
+          guard let window else { return }
+          window.styleMask.remove(.resizable)
+          window.collectionBehavior.remove([.fullScreenPrimary, .fullScreenAuxiliary])
+          window.collectionBehavior.insert(.fullScreenNone)
+          window.standardWindowButton(.zoomButton)?.isEnabled = false
+          for name in [NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification] {
+            center.addObserver(self, selector: #selector(measure), name: name, object: window)
+          }
+          center.addObserver(self, selector: #selector(measure),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+          DispatchQueue.main.async { [weak self] in self?.measure() }
+        }
+
+        @objc private func measure() {
+          guard let window else { return }
+          let height = window.frame.height - window.contentLayoutRect.height
+          onChange?(height, window.screen?.visibleFrame.size)
+        }
+      }
+      func makeNSView(context: Context) -> Anchor {
+        let anchor = Anchor()
+        anchor.onChange = { height, available in
+          if height > 0, chrome != height { chrome = height }
+          if let available, work != available { work = available }
+        }
+        return anchor
+      }
+      func updateNSView(_ view: Anchor, context: Context) {}
     }
   }
 
@@ -40,7 +94,7 @@ import UserNotifications
     private var status: NSStatusItem?
     func applicationDidFinishLaunching(_ notification: Notification) {
       let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-      item.button?.image = NSImage(systemSymbolName:"shield", accessibilityDescription:"FastCat")
+      item.button?.image = NSImage(systemSymbolName:"shield", accessibilityDescription:tr("快猫"))
       let menu = NSMenu()
       menu.delegate = self
       item.menu = menu
@@ -49,7 +103,7 @@ import UserNotifications
     func menuNeedsUpdate(_ menu: NSMenu) {
       menu.removeAllItems()
       guard let m = Self.member, m.signedIn else {
-        menu.addItem(withTitle:"FastCat", action:nil, keyEquivalent:"")
+        menu.addItem(withTitle:tr("快猫"), action:nil, keyEquivalent:"")
         return
       }
       menu.autoenablesItems = false
@@ -58,7 +112,7 @@ import UserNotifications
       toggle.isEnabled = !m.connecting && !m.changingMode && !m.update["required"].flag
       menu.addItem(.separator())
       for id in ["rule","global"] {
-        let item = menu.addItem(withTitle:id == "rule" ? tr("规则模式") : tr("全局模式"), action:#selector(setMode(_:)), keyEquivalent:"")
+        let item = menu.addItem(withTitle:id == "rule" ? tr("智能分流") : tr("全局代理"), action:#selector(setMode(_:)), keyEquivalent:"")
         item.target = self
         item.representedObject = id
         item.state = m.routingMode == id ? .on : .off

@@ -26,10 +26,11 @@ func loadChangeBasis(q *request, tx pgx.Tx, st pricing.Status, now, at int64, lo
 	var usage int64
 	d := &api.ChangeDetail{Plan: st.Plan, Expires: st.Expires, At: at, Method: policy.Method}
 	e := tx.QueryRow(q, `SELECT p.name,p.quota,a.used,coalesce((SELECT config FROM products WHERE plan_id=p.id`+lock+`),'{}'::jsonb)
- FROM accounts a JOIN plans p ON p.id=a.plan_id WHERE a.id=$1`+lock, q.account).Scan(&d.Name, &d.Quota, &usage, &from)
+ FROM accounts a JOIN account_plans p ON p.account_id=a.id WHERE a.id=$1`+lock, q.account).Scan(&d.Name, &d.Quota, &usage, &from)
 	if e != nil {
 		return nil, e
 	}
+	d.NameEN = from.NameEN
 	rows, e := tx.Query(q, `SELECT coalesce(o.order_no,o.id),t.starts,t.ends,t.sequence,(o.quote->>'months')::int,
  greatest(0,(o.quote->>'final')::bigint+coalesce((o.quote->>'credit')::bigint,0)
  -coalesce((SELECT sum(r.amount) FROM refunds r WHERE r.order_id=o.id),0))::bigint,t.previous_usage
@@ -145,7 +146,7 @@ func consumePeriods(q *request, tx pgx.Tx, o api.Order) error {
 // A monthly reset purchase never creates new redeemable value.
 func noteReset(q *request, tx pgx.Tx, now int64) error {
 	_, err := tx.Exec(q, `UPDATE order_periods t SET previous_usage=least(p.quota::numeric,t.previous_usage::numeric+a.used)::bigint
- FROM orders o JOIN accounts a ON a.id=o.account_id JOIN plans p ON p.id=a.plan_id
+ FROM orders o JOIN accounts a ON a.id=o.account_id JOIN account_plans p ON p.account_id=a.id
  WHERE t.order_id=o.id AND a.id=$1 AND t.starts<=$2 AND t.ends>$2 AND t.consumed_by IS NULL`, q.account, now)
 	return err
 }

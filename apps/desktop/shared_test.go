@@ -53,7 +53,7 @@ func TestSharedDesktop(t *testing.T) {
 		if a.status.Logged {
 			t.Fatal("unexpected existing device")
 		}
-		step("signup", map[string]string{"email": nonce() + "@example.invalid", "password": nonce()})
+		step("signup", map[string]string{"agree": "yes", "email": nonce() + "@example.invalid", "password": nonce()})
 		step("profile", nil)
 		step("avatar", nil)
 		sample, err := base64.StdEncoding.DecodeString(testPhoto)
@@ -69,7 +69,8 @@ func TestSharedDesktop(t *testing.T) {
 		if len(orders) != 1 {
 			t.Fatal("checkout")
 		}
-		step("pay:"+orders[0].ID, nil)
+		step("receipt:"+orders[0].ID, nil)
+		step("receiptPay", nil)
 	} else {
 		name, latency = "candidate", "icon"
 		if !a.status.Logged || a.status.Remote.Source != "cache" || a.cache != string(get("public")) {

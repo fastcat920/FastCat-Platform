@@ -113,6 +113,9 @@
 .adminShell .noticeSummary {
   display: none;
 }
+.adminShell .byRow .noticeSummary {
+  display: block;
+}
 @media (max-width: 700px) {
   .adminShell .noticeSummary {
     display: block;
@@ -137,6 +140,10 @@
   }
 }
 
+.adminShell .noticeChannels .historyType {
+  width: auto;
+  max-width: 100%;
+}
 .adminShell .noticeLogChoice {
   margin: 0;
 }

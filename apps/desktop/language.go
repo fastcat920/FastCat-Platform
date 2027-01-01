@@ -21,6 +21,23 @@ func tr(label string) string {
 	return label
 }
 
+// Both Windows language tags and POSIX locale names can include a
+// territory, script or encoding. Only an actual Chinese language tag selects Chinese.
+func systemEnglish(locale string) bool {
+	lang := strings.TrimSpace(locale)
+	if i := strings.IndexAny(lang, "-_.@"); i >= 0 {
+		lang = lang[:i]
+	}
+	return !strings.EqualFold(lang, "zh")
+}
+
+func localized(original, translation string) string {
+	if useEnglish.Load() && strings.TrimSpace(translation) != "" {
+		return translation
+	}
+	return original
+}
+
 func (a *app) language(mode string) error {
 	file := filepath.Join(a.dir, "language")
 	if mode == "" {
@@ -38,7 +55,7 @@ func (a *app) language(mode string) error {
 	if mode != "zh" && mode != "en" {
 		mode = "system"
 	}
-	useEnglish.Store(mode == "en" || mode == "system" && strings.HasPrefix(strings.ToLower(userLocale()), "en"))
+	useEnglish.Store(mode == "en" || mode == "system" && systemEnglish(userLocale()))
 	a.locale = mode
 	return nil
 }

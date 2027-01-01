@@ -9,4 +9,5 @@ GRANT INSERT ON resource_events TO fcp_worker;
 GRANT USAGE ON SEQUENCE resource_events_seq_seq TO fcp_worker;
 GRANT SELECT, INSERT, UPDATE ON notices, operation_alerts TO fcp_worker;
 GRANT INSERT ON mailbox TO fcp_worker;
+GRANT SELECT(failures),UPDATE(observed,elapsed,failures) ON worker_heartbeat TO fcp_worker;
 COMMIT;

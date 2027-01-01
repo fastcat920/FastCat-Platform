@@ -24,7 +24,10 @@ func (s *Server) deskHeartbeat(q *request) (any, error) {
 	if q.seatDisabled || !slices.Contains(roles, "support") {
 		return s.deskDutyStatus(q, uid, roles)
 	}
-	_, err = s.DB.Exec(q, `WITH recorded AS (
+	// Only accepted, visible heartbeats can extend an existing native session.
+	// Return the committed deadline again after a missed response without rewriting it.
+	var expires int64
+	err = s.DB.QueryRow(q, `WITH recorded AS (
  INSERT INTO notification_desk_presence(session_digest,view_id,sequence_no,visible,until_at)
  SELECT x.digest,$2,$3,$4,$5::bigint+90 FROM staff_sessions x
  WHERE x.digest=$1 AND x.staff_id=$6 AND x.expires>$5
@@ -32,11 +35,24 @@ func (s *Server) deskHeartbeat(q *request) (any, error) {
  sequence_no=excluded.sequence_no,visible=excluded.visible,until_at=excluded.until_at
  WHERE notification_desk_presence.sequence_no<excluded.sequence_no
  RETURNING visible
- )
+ ), seen AS (
  UPDATE staff SET desk_seen=$5 WHERE id=$6 AND enabled AND desk_seen<$5::bigint-20
- AND EXISTS(SELECT FROM recorded WHERE visible)`, q.token, in.View, in.Sequence, *in.Visible, time.Now().Unix(), q.staff.ID)
+ AND EXISTS(SELECT FROM recorded WHERE visible)
+ ), renewed AS (
+ UPDATE staff_sessions SET expires=$5::bigint+$7::bigint
+ WHERE digest=$1 AND staff_id=$6 AND desk_app AND expires>$5
+ AND expires<=$5::bigint+$7::bigint-900 AND EXISTS(SELECT FROM recorded WHERE visible)
+ RETURNING expires
+ )
+ SELECT coalesce((SELECT expires FROM renewed),
+ (SELECT expires FROM staff_sessions WHERE digest=$1 AND staff_id=$6 AND desk_app AND expires>$5),0)`,
+		q.token, in.View, in.Sequence, *in.Visible, time.Now().Unix(), q.staff.ID, int64(deskSessionTTL/time.Second)).Scan(&expires)
 	if err != nil || !*in.Visible {
 		return true, err
 	}
-	return s.deskDutyStatus(q, uid, roles)
+	status, err := s.deskDutyStatus(q, uid, roles)
+	if err == nil && expires > 0 {
+		status["session_expires"] = expires
+	}
+	return status, err
 }

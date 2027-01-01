@@ -29,6 +29,16 @@ if [[ "${FCP_DESK:-0}" == 1 ]];then
   [[ "$sdk" == iphone* ]] || exit 2
   scheme=FastCatDesk
 fi
+# Production-connected iPhones use dedicated APNs topics. Keep simulators
+# and isolated fixtures on their original identifiers without remote push.
+if [[ "$sdk" == iphoneos && -n "${FCP_DEV_TEAM:-}" && -z "${FCP_LAB_DIR:-}" ]]; then
+  FCP_PUSH=${FCP_PUSH:-1}
+  if [[ "$scheme" == FastCatDesk ]]; then
+    ios_bundle=${FCP_DESK_BUNDLE_ID:-com.fastcat.platform.desk}
+  else
+    ios_bundle=${FCP_MOBILE_BUNDLE_ID:-com.fastcat.platform.mobile}
+  fi
+fi
 out=$sdk
 if [[ "${FCP_MAC_TUNNEL:-0}" == 1 ]];then
   [[ "$sdk" == macosx ]] || exit 2
@@ -64,19 +74,41 @@ fi
 xcodegen generate --spec "$spec"
 args=(-project apps/apple/FastCat.xcodeproj -scheme "$scheme" -sdk "$sdk" -destination "generic/platform=$destination" -configuration "$config" -derivedDataPath "$derived" "CURRENT_PROJECT_VERSION=$FCP_BUILD" "MARKETING_VERSION=$FCP_VERSION" ARCHS=arm64)
 if [[ "$sdk" == macosx && "${FCP_MAC_ARCH:-arm64}" == amd64 ]];then args+=(ARCHS=x86_64);fi
+if [[ -n "${ios_bundle:-}" ]]; then
+  if [[ "$scheme" == FastCatDesk ]]; then
+    args+=("PRODUCT_BUNDLE_IDENTIFIER=$ios_bundle")
+  else
+    # The tunnel has its own identifier and never receives the push entitlement.
+    args+=("FCP_MOBILE_BUNDLE_ID=$ios_bundle")
+  fi
+fi
 if [[ "$spec" == *-update.yml ]];then args+=("FCP_SPARKLE_PUBLIC_KEY=$FCP_SPARKLE_PUBLIC_KEY");fi
 # APNs is optional for installations without a push entitlement. Restrict
 # signing changes to the app target, never its PacketTunnel extension.
-if [[ "${FCP_PUSH:-0}" == 1 ]]; then
+if [[ "$sdk" == iphone* ]]; then
+  if [[ "${FCP_PUSH:-0}" != 1 ]]; then
+    args+=("FCP_IOS_PUSH=")
+    # Restore the generated Xcode project for subsequent direct device builds.
+    ios_ent="apps/apple/Generated/$scheme.entitlements"
+    restore_ios_push_entitlement() {
+      plutil -insert aps-environment -string '$(FCP_APNS_ENVIRONMENT)' "$ios_ent"
+    }
+    plutil -remove aps-environment "$ios_ent"
+    trap restore_ios_push_entitlement EXIT
+  fi
+elif [[ "${FCP_PUSH:-0}" == 1 ]]; then
   push_key=aps-environment
   if [[ "$sdk" == macosx ]];then push_key=com.apple.developer.aps-environment;fi
   push_env=development
   if [[ "$config" == Release ]];then push_env=production;fi
   ent="apps/apple/Generated/$scheme.entitlements"
-  if [[ "$scheme" == FastCatMac || "$scheme" == FastCatDesk ]];then
+  if [[ "${FCP_MAC_SYSTEM:-0}" == 1 ]]; then
+    ent=apps/apple/Generated/MacDirect.entitlements
+  elif [[ "$scheme" == FastCatMac ]];then
     plutil -create xml1 "$ent"
     args+=("CODE_SIGN_ENTITLEMENTS=Generated/$scheme.entitlements")
   fi
+  /usr/libexec/PlistBuddy -c "Delete :$push_key" "$ent" 2>/dev/null || true
   /usr/libexec/PlistBuddy -c "Add :$push_key string $push_env" "$ent"
   args+=('OTHER_SWIFT_FLAGS=$(inherited) -DFCP_REMOTE_PUSH')
 fi
@@ -97,4 +129,11 @@ elif [[ -z "${FCP_DEV_TEAM:-}" ]];then
 else
  args+=("DEVELOPMENT_TEAM=$FCP_DEV_TEAM")
 fi
+if [[ "${FCP_MAC_SYSTEM:-0}" == 1 && -n "${FCP_HOST_PROFILE:-}" ]]; then
+ args+=(CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO "OTHER_CODE_SIGN_FLAGS=--timestamp" "FCP_HOST_PROFILE=$FCP_HOST_PROFILE" "FCP_TUNNEL_PROFILE=${FCP_TUNNEL_PROFILE:?}")
+fi
 xcodebuild "${args[@]}" build
+if [[ -n "${ios_bundle:-}" && "${FCP_PUSH:-0}" == 1 ]]; then
+  app="$derived/Build/Products/$config-$sdk/$scheme.app"
+  bash tools/verify-ios-push.sh "$app" "$ios_bundle" "$config"
+fi

@@ -2,7 +2,7 @@ import SwiftUI
 
 @main struct FastCatDeskApp: App {
   @UIApplicationDelegateAdaptor(MobileNoticeDelegate.self) private var delegate
-  var body: some Scene { WindowGroup { DeskRoot() } }
+  var body: some Scene { WindowGroup { DeskRoot().dynamicTypeSize(...DynamicTypeSize.xxLarge) } }
 }
 enum DeskTab: Hashable { case conversations, customers, replies, account }
 
@@ -41,11 +41,11 @@ struct DeskRoot: View {
     }
   }
 
-  @ViewBuilder private var queue: some View {
+  @ViewBuilder private var navigation: some View {
     if !model.ready {
       ProgressView()
     } else if !model.logged {
-      SeatLogin().navigationTitle(tr("FastCat 客服"))
+      NavigationContainer { SeatLogin().navigationTitle(tr("快猫客服")) }
     } else {
       TabView(
         selection: Binding(
@@ -55,32 +55,36 @@ struct DeskRoot: View {
             model.tab = next
           })
       ) {
-        DeskQueue(customers: false)
+        root(.conversations, title: tr("会话")) { DeskQueue(customers: false) }
           .tabItem { Label(tr("会话"), systemImage: "bubble.left.and.bubble.right") }
           .badge(model.chatUnread)
           .tag(DeskTab.conversations)
-        DeskQueue(customers: true)
+        root(.customers, title: tr("我的客户")) { DeskQueue(customers: true) }
           .tabItem { Label(tr("客户"), systemImage: "person.2") }
           .tag(DeskTab.customers)
-        DeskReplyLibrary()
+        root(.replies, title: tr("快捷回复")) { DeskReplyLibrary() }
           .tabItem { Label(tr("快捷回复"), systemImage: "text.bubble") }
           .tag(DeskTab.replies)
-        DeskAccount()
+        root(.account, title: tr("我的")) { DeskAccount() }
           .tabItem { Label(tr("我的"), systemImage: "person.crop.circle") }
           .tag(DeskTab.account)
       }
-      .navigationTitle(
-        model.tab == .conversations
-          ? tr("会话")
-          : model.tab == .customers ? tr("我的客户") : model.tab == .replies ? tr("快捷回复") : tr("我的")
-      )
+    }
+  }
+
+  @ViewBuilder private func root<Content: View>(
+    _ tab: DeskTab, title: String, @ViewBuilder content: () -> Content
+  ) -> some View {
+    let page = content()
+      .navigationTitle(title)
+      .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
           BrandLogo()
-            .frame(width: 36, height: 36).accessibilityLabel("FastCat")
+            .frame(width: 36, height: 36).accessibilityLabel(tr("快猫"))
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-          if model.tab == .conversations {
+          if tab == .conversations {
             Button {
               model.sheet = .notices
             } label: {
@@ -89,7 +93,7 @@ struct DeskRoot: View {
               }
             }.accessibilityLabel(tr("通知"))
           }
-          if model.tab == .conversations || model.tab == .customers {
+          if tab == .conversations || tab == .customers {
             Button {
               Task { await model.load() }
             } label: {
@@ -98,24 +102,27 @@ struct DeskRoot: View {
           }
         }
       }
-    }
-  }
-
-  @ViewBuilder private var navigation: some View {
+    // Retain a navigation host and toolbar per tab, independent of queue refreshes.
+    let routes = Binding(
+      get: { model.paths[tab] ?? [] },
+      set: { next in
+        if model.paths[tab] != next && model.logged { model.paths[tab] = next }
+      })
     if #available(iOS 16, *) {
-      NavigationStack(path: $model.path) {
-        // Keep one destination attached while the queue switches between loading, login and list.
-        VStack(spacing: 0) { queue }
-          .navigationDestination(for: DeskRoute.self) { route in conversation(route) }
+      NavigationStack(path: routes) {
+        VStack(spacing: 0) { page }
+          .navigationDestination(for: DeskRoute.self) { route in
+            conversation(route).toolbar(.hidden, for: .tabBar)
+          }
       }
     } else {
       NavigationContainer {
-        queue.background {
+        page.background {
           NavigationLink(
             isActive: Binding(
-              get: { !model.path.isEmpty }, set: { if !$0 { model.path = [] } })
+              get: { !routes.wrappedValue.isEmpty }, set: { if !$0 { routes.wrappedValue = [] } })
           ) {
-            if let route = model.path.first { conversation(route) }
+            if let route = routes.wrappedValue.first { conversation(route) }
           } label: {
             EmptyView()
           }.hidden()
@@ -132,10 +139,13 @@ struct DeskRoot: View {
         DeskNotifications().environmentObject(model)
       }
       .preferredColorScheme(appearance == "light" ? .light : appearance == "dark" ? .dark : nil)
-      .environment(\.locale, language == "auto" ? Locale.current : Locale(identifier: language))
-      .tint(.indigo).environmentObject(model)
+      .environment(\.locale, InterfaceLanguage.appLocale)
+      .onValueChange(language) { _, _ in
+        Task { await model.syncNotices() }
+      }
+      .tint(Color.fast).environmentObject(model)
       .alert(
-        tr("FastCat 客服"),
+        tr("快猫客服"),
         isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })
       ) {
         Button(tr("好")) { model.error = nil }
@@ -229,8 +239,12 @@ struct SeatLogin: View {
           HStack {
             if model.busy { ProgressView() }
             Text(model.busy ? tr("正在登录…") : tr("登录"))
-          }.frame(maxWidth: .infinity)
-        }.disabled(
+          }.frame(maxWidth: .infinity, minHeight: 52).foregroundStyle(.white).tint(.white)
+        }
+        .fcAction(.primary)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
+        .disabled(
           email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty
             || model.busy)
       } footer: {
@@ -269,7 +283,7 @@ struct SeatLogin: View {
       guard generation == serial, logged, fresh.id == person.id else { return }
       person = fresh
     } catch {
-      if generation == serial && (error as? Failure)?.code == "unauthorized" { clear() }
+      if generation == serial && (error as? Failure)?.code == "unauthorized" { failure(error) }
     }
   }
 
@@ -317,7 +331,7 @@ struct SeatLogin: View {
     } catch {
       guard generation == serial, !Task.isCancelled else { return }
       libraryFailed = true
-      if (error as? Failure)?.code == "unauthorized" { clear() }
+      if (error as? Failure)?.code == "unauthorized" { failure(error) }
     }
   }
   private var cacheScope = ""
@@ -329,7 +343,10 @@ struct SeatLogin: View {
   }
   @Published private var pages = [DeskQuery: Snapshot]()
   @Published private(set) var failedQueries = Set<DeskQuery>()
-  @Published private(set) var chatUnread = 0
+  @Published private(set) var chatUnread = 0 {
+    didSet { if chatUnread != oldValue && signedIn && pushOptIn { NoticeBridge.shared.badge(iconUnread) } }
+  }
+  var iconUnread: Int { noticeUnread + chatUnread }
   private var inFlight = Set<DeskQuery>()
   private var dirty = Set<DeskQuery>()
   private var supportsDelta = false
@@ -406,14 +423,24 @@ struct SeatLogin: View {
     }
   }
   var capabilities: Set<String> { Set(dutyState["capabilities"].items.map(\.string)) }
-  @Published var path: [DeskRoute] = []
+  @Published fileprivate var paths = [DeskTab: [DeskRoute]]()
+  var path: [DeskRoute] {
+    get { paths[tab] ?? [] }
+    set { paths[tab] = newValue }
+  }
   @Published var error: String?
   @Published var sheet: DeskSheet?
   @Published var dutyState = Value.none
   @Published var dutySyncFailed = false
   let deskView = UUID().uuidString
   var deskSequence = 0
-  @Published var noticeUnread = 0
+  @Published var noticeUnread = 0 {
+    didSet {
+      if noticeUnread != oldValue && signedIn && pushOptIn && !syncingNotices {
+        NoticeBridge.shared.badge(iconUnread)
+      }
+    }
+  }
   @Published var noticeLatest = 0
   @Published var pushOptIn = false
   @Published var pushDescription = ""
@@ -427,9 +454,9 @@ struct SeatLogin: View {
     sheet = nil
     dutyState = .none
     dutySyncFailed = false
+    pushOptIn = false
     noticeUnread = 0
     noticeLatest = 0
-    pushOptIn = false
     pushDescription = ""
     path = []
     logged = false
@@ -442,6 +469,7 @@ struct SeatLogin: View {
     error = nil
   }
   private func purge() {
+    paths.removeAll()
     serial += 1
     cacheScope = ""
     cache.clear()
@@ -463,8 +491,12 @@ struct SeatLogin: View {
     failedQueries.removeAll()
   }
   func failure(_ e: Error) {
-    if (e as? Failure)?.code == "unauthorized" { clear() }
-    error = (e as? Failure)?.localizedDescription ?? tr("暂时无法连接服务")
+    showFailure(e, submittingCredentials: false)
+  }
+  private func showFailure(_ e: Error, submittingCredentials: Bool) {
+    let fault = e as? Failure
+    if fault?.code == "unauthorized" { clear() }
+    error = fault?.deskMessage(submittingCredentials: submittingCredentials) ?? tr("暂时无法连接服务")
   }
   func restore() async {
     defer { ready = true }
@@ -487,6 +519,11 @@ struct SeatLogin: View {
           "email": .string(email.trimmingCharacters(in: .whitespacesAndNewlines)),
           "password": .string(password),
         ])
+    } catch {
+      showFailure(error, submittingCredentials: true)
+      return
+    }
+    do {
       person = try await api.call("staff")
       logged = true
     } catch { failure(error) }

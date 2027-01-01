@@ -57,6 +57,7 @@ func (m *Engine) selectRoute(ctx context.Context, line, group string, validateOn
 	if validateOnly {
 		return publicNetwork(n), nil
 	}
+	m.assistResetLine, m.assistResetGroup = "", ""
 	m.sess.PreferredLine, m.sess.PreferredGroup, m.sess.PreferredName = line, group, ""
 	m.rememberNetwork(n, false)
 	m.sess.reconcile(n)

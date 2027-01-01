@@ -146,25 +146,33 @@ export function Reception() {
             </select>
           </label>
           <p className="caption">{descriptions[policy.mode]}</p>
-          <div className="receptionColumns">
-            {(Object.keys(channels) as Channel[]).map((key) => (
-              <label key={key}>
-                {channels[key]}
-                <select
-                  value={policy.channels[key] || ''}
-                  onChange={(e) => {
-                    const next = { ...policy.channels }
-                    if (e.target.value) next[key] = e.target.value as Mode
-                    else delete next[key]
-                    update({ channels: next })
-                  }}
-                >
-                  <option value="">跟随默认</option>
-                  <ModeOptions />
-                </select>
-              </label>
-            ))}
-          </div>
+          <details open={Object.keys(data.channels).length > 0}>
+            <summary>
+              按入口单独设置 ·{' '}
+              {Object.keys(policy.channels).length
+                ? Object.keys(policy.channels).length + ' 个入口已单独设置'
+                : '全部跟随默认'}
+            </summary>
+            <div className="receptionColumns">
+              {(Object.keys(channels) as Channel[]).map((key) => (
+                <label key={key}>
+                  {channels[key]}
+                  <select
+                    value={policy.channels[key] || ''}
+                    onChange={(e) => {
+                      const next = { ...policy.channels }
+                      if (e.target.value) next[key] = e.target.value as Mode
+                      else delete next[key]
+                      update({ channels: next })
+                    }}
+                  >
+                    <option value="">跟随默认</option>
+                    <ModeOptions />
+                  </select>
+                </label>
+              ))}
+            </div>
+          </details>
           {scheduled && (
             <>
               <div className="receptionColumns">

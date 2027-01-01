@@ -346,7 +346,7 @@ func (s *Server) RunDownloads(ctx context.Context) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			if e := s.VerifyDownloads(check, nil); e != nil && check.Err() == nil {
+			if e := s.TrackJob(check, "下载地址验证", 60, func() error { return s.VerifyDownloads(check, nil) }); e != nil && check.Err() == nil {
 				log.Printf("download verification unavailable (%T)", e)
 			}
 		}()

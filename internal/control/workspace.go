@@ -33,12 +33,14 @@ func workspacePages(employee api.Staff) []string {
 	add("ops", "servers", "lines", "egress", "cloud", "cloudHosts", "storage", "dns", "gtm", "cf", "certificates", "cloudConfig", "tgbot")
 	add("support", "desk", "replies", "knowledge")
 	add("publisher", "library", "documents", "versions", "config")
-	add("manager", "payments", "seats", "reception", "serviceStats", "assistant", "models", "audit", "settings", "push", "mail", "noticeRules", "noticeTemplates", "noticeBroadcast", "noticeHistory")
+	add("manager", "migration", "deviceStats", "payments", "seats", "reception", "serviceStats", "assistance", "assistant", "models", "audit", "settings", "backups", "systemJobs", "push", "mail", "noticeRules", "noticeTemplates", "noticeBroadcast", "noticeHistory")
 	return pages
 }
 
 func (s *Server) workspaceRoutes(m *http.ServeMux) {
 	s.historyRoutes(m)
+	m.HandleFunc("POST /v1/admin/device-stats", s.wrap(s.deviceStats, "admin"))
+	m.HandleFunc("POST /v1/admin/device-trends", s.wrap(s.deviceTrends, "admin"))
 	m.HandleFunc("GET /v1/admin/navigation", s.wrap(func(q *request) (any, error) {
 		pages := workspacePages(q.staff)
 		if q.seatOnly {
@@ -77,7 +79,10 @@ func projection(q *request, db rowsReader, stmt string, args ...any) (json.RawMe
 }
 
 func (s *Server) workbench(q *request) (any, error) {
-	var filter struct{ From, Until int64 }
+	var filter struct {
+		From, Until int64
+		TaskPreview bool `json:"task_preview"`
+	}
 	if q.decode(&filter) != nil || filter.From < 0 || filter.Until <= filter.From || filter.Until-filter.From > 366*86400 {
 		return nil, bad
 	}
@@ -104,9 +109,9 @@ func (s *Server) workbench(q *request) (any, error) {
 			}
 		}
 		if q.staff.HasRole("support") {
-			if err := query("support", `SELECT count(*) FILTER(WHERE assigned IS NULL AND NOT ai_active) waiting, count(*) FILTER(WHERE assigned=$1) active,
-      count(*) FILTER(WHERE EXISTS(SELECT FROM support_messages m WHERE m.thread_id=t.id AND NOT m.from_staff AND m.seq>t.staff_seen)) unread
-      FROM support_threads t WHERE latest>0 AND NOT closed AND (account_id IS NOT NULL OR guest_until>$2) AND (assigned IS NULL OR assigned=$1)`, q.staff.ID, time.Now().Unix()); err != nil {
+			if err := query("support", `SELECT count(*) FILTER(WHERE t.assigned IS NULL AND NOT t.ai_active) waiting, count(*) FILTER(WHERE t.assigned=$2) active,
+      count(*) FILTER(WHERE t.assigned=$2 AND EXISTS(SELECT FROM support_messages m WHERE m.thread_id=t.id AND m.round_no=t.round_no AND NOT m.from_staff AND m.seq>t.staff_seen)) unread
+      FROM support_threads t WHERE t.latest>0 AND (t.assigned IS NULL OR t.assigned=$2) AND `+reachableDeskThread, time.Now().Unix(), q.staff.ID); err != nil {
 				return err
 			}
 		}
@@ -115,7 +120,13 @@ func (s *Server) workbench(q *request) (any, error) {
 			if err := query("issues", `SELECT kind,object,level,opened,id,label,count(*) OVER() total FROM (`+issueSource+`) a WHERE active AND ($1 OR ($2 AND kind='configuration')) ORDER BY opened DESC LIMIT 50`, ops, publisher); err != nil {
 				return err
 			}
-			if err := query("tasks", `SELECT t.*,count(*) OVER() total FROM (`+taskSource(q)+`) t WHERE sort_key>=to_timestamp($1) AND sort_key<to_timestamp($2) ORDER BY sort_key DESC,id DESC LIMIT 200`, filter.From, filter.Until); err != nil {
+			// Keep the chronological feed for existing callers. Only the dashboard
+			// requests a short, priority-ordered preview. Both count the full range.
+			taskOrder := " ORDER BY sort_key DESC,id DESC LIMIT 200"
+			if filter.TaskPreview {
+				taskOrder = " ORDER BY CASE WHEN result IN ('failed','partial','verify') THEN 0 WHEN result='running' THEN 1 ELSE 2 END,sort_key DESC,id DESC LIMIT 5"
+			}
+			if err := query("tasks", `SELECT t.*,count(*) OVER() total FROM (`+taskSource(q)+`) t WHERE sort_key>=to_timestamp($1) AND sort_key<to_timestamp($2)`+taskOrder, filter.From, filter.Until); err != nil {
 				return err
 			}
 		}

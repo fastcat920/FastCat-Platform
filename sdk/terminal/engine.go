@@ -53,6 +53,8 @@ func (d device) Sign(msg []byte) ([]byte, error) {
 }
 
 type config struct {
+	OSVersion    string            `json:"os_version,omitempty"`
+	ChatDir      string            `json:"chat_dir,omitempty"`
 	RuleDir      string            `json:"rule_dir,omitempty"`
 	Preferences  string            `json:"preferences,omitempty"`
 	UpdateDir    string            `json:"update_dir,omitempty"`
@@ -92,14 +94,21 @@ type panelFeatures struct {
 	Latency  string           `json:"latency"`
 }
 type publicSignup struct {
-	Features *panelFeatures  `json:"client_features,omitempty"`
-	Catalog  *remote.Catalog `json:"client_releases,omitempty"`
-	Enabled  *bool           `json:"signup"`
-	Invite   bool            `json:"invite_required"`
-	Verify   bool            `json:"verify_email"`
+	LegacyLoginUntil int64           `json:"legacy_login_until,omitempty"`
+	Features         *panelFeatures  `json:"client_features,omitempty"`
+	Catalog          *remote.Catalog `json:"client_releases,omitempty"`
+	Enabled          *bool           `json:"signup"`
+	Invite           bool            `json:"invite_required"`
+	Verify           bool            `json:"verify_email"`
 }
 
 type Engine struct {
+	assistResetLine, assistResetGroup                 string
+	assistWorkers                                     sync.Map // task ID -> scoped cancellation
+	reports                                           map[string]recentCheck
+	mediaNames                                        []string
+	menuReads                                         sync.Map // page ID -> context.CancelFunc
+	history                                           atomic.Pointer[memberHistory]
 	profiles                                          map[string]toolSettings
 	progress                                          atomic.Pointer[toolProgress]
 	lastMedia                                         mediaHistory
@@ -108,6 +117,7 @@ type Engine struct {
 	logDropped                                        int
 	toolEvents                                        []toolEvent
 	draftStream                                       *draftRun
+	guestChat                                         api.Session
 	chatFeed                                          *chatFeed
 	restoring                                         *restoreAttempt
 	macFeed                                           *localInstaller
@@ -186,7 +196,7 @@ func New(settings string, key DeviceKey, stored string) (*Engine, error) {
 	if e != nil {
 		return nil, e
 	}
-	c := client.Client{Version: opts.Target.Version, Build: opts.Target.Build, Platform: opts.Target.Platform, Key: d, Base: opts.Base, HTTP: &http.Client{Transport: transport, Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	c := client.Client{OSVersion: opts.OSVersion, Version: opts.Target.Version, Build: opts.Target.Build, Platform: opts.Target.Platform, Key: d, Base: opts.Base, HTTP: &http.Client{Transport: transport, Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	var s saved
 	if json.Unmarshal([]byte(stored), &s) != nil || s.Desk != opts.Desk || s.Device != api.Hash(pub) || s.Base != realm {
 		s = saved{Desk: opts.Desk, Device: api.Hash(pub), Base: realm}
@@ -213,10 +223,12 @@ func New(settings string, key DeviceKey, stored string) (*Engine, error) {
 		c.Rules = client.NewRuleCache(opts.RuleDir, realm+"|"+s.Session.Device)
 	}
 	c.Token = s.Session.Token
+	c.EntryDNS = s.Tools.entryLookup()
 	if feed != nil {
 		c.Origins = &client.Origins{}
 	}
 	m := &Engine{profiles: profiles, options: opts, c: c, sess: s, feed: feed}
+	m.startHistory(s.Session, false)
 	m.restoreLogs(storedProfiles)
 	m.restoreNotice()
 	// Restore a stale, owned proxy before the first network operation, including
@@ -311,8 +323,12 @@ func (m *Engine) stop() {
 	m.line = api.Line{}
 }
 func (m *Engine) Close() {
+	m.cancelAssistance("")
+	m.cancelMenus()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.cancelAssistance("") // cover an action that was holding mu during Close
+	m.history.Swap(nil).stop(false)
 	m.stopChatFeed()
 	m.stopDraft()
 	m.stop()
@@ -322,15 +338,32 @@ func (m *Engine) Close() {
 	m.c.Rules.Close()
 	m.c.HTTP.CloseIdleConnections()
 }
+
+// Never retain local credentials just because the server could not confirm
+// revocation. The user can release an unconfirmed slot from another login.
+func (m *Engine) finishLogout(confirmed bool) map[string]any {
+	m.clear()
+	state := m.status()
+	if !confirmed && !m.options.Desk {
+		state["logout_unconfirmed"] = true
+	}
+	return state
+}
+
 func (m *Engine) clear() {
+	m.cancelAssistance("")
+	m.cancelMenus()
+	m.history.Swap(nil).stop(true)
 	m.stopChatFeed()
 	m.stopDraft()
 	m.stop()
 	m.cancelRestart()
 	m.c.Rules.Close()
 	m.c.Rules = nil
+	m.guestChat = api.Session{}
 	m.c.Token = ""
 	m.networkCache = networkCache{}
+	m.assistResetLine, m.assistResetGroup = "", ""
 	m.marketingChecked = time.Time{}
 	m.sess.Session = api.Session{}
 	m.sess.Events = nil
@@ -342,10 +375,13 @@ func (m *Engine) clear() {
 	m.sess.PreferredName = ""
 	m.previousTools = nil
 	m.sess.Tools = toolSettings{}
+	m.c.EntryDNS = nil
 	m.logPaused = false
 	m.logDropped = 0
 	m.toolEvents = nil
 	m.lastMedia = mediaHistory{}
+	m.reports = nil
+	m.mediaNames = nil
 }
 
 func encode(data any, e error) string {
@@ -377,8 +413,11 @@ func (m *Engine) Invoke(op, body string) string {
 		}
 		return "true"
 	}
+	if op == "chatWaitActive" {
+		return m.chatWait(6 * time.Second)
+	}
 	if op == "chatWait" {
-		return m.chatWait()
+		return m.chatWait(25 * time.Second)
 	}
 	if op == "chatStop" {
 		m.mu.Lock()
@@ -395,6 +434,25 @@ func (m *Engine) Invoke(op, body string) string {
 	}
 	if !json.Valid(raw) {
 		return encode(nil, invalid)
+	}
+	if op == "devicePresence" {
+		return encode(m.devicePresence(raw))
+	}
+	if op == "menuCancel" {
+		var key string
+		if json.Unmarshal(raw, &key) != nil {
+			return encode(nil, invalid)
+		}
+		if stop, ok := m.menuReads.Load(key); ok {
+			stop.(context.CancelFunc)()
+		}
+		return "true"
+	}
+	if op == "menuRead" {
+		return encode(m.readMenu(raw))
+	}
+	if (op == "supportCached" || op == "supportDraft") && !m.options.Desk {
+		return encode(m.history.Load().local(op, raw))
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -450,13 +508,32 @@ var endpoints = map[string]string{
 	"noticeRegister": "POST account/notifications/push/register", "noticeUnregister": "POST account/notifications/push/unregister", "noticeStatus": "GET account/notifications/push/status",
 	"noticeBot": "GET account/telegram", "noticeLink": "POST account/telegram/link", "noticeUnlink": "POST account/telegram/unlink",
 	"recoverCode": "POST auth/recover/code", "recover": "POST auth/recover", "emailCode": "POST account/email/code", "emailChange": "POST account/email", "avatar": "POST account/avatar", "closeAccount": "POST account/close",
-	"overview": "GET client/overview", "register": "POST auth/register", "registerCode": "POST auth/register/code", "account": "GET account", "devices": "GET devices",
+	"overview": "GET client/overview", "register": "POST auth/register", "registerCode": "POST auth/register/code", "account": "GET account", "devices": "GET devices/roster",
+	"traffic":     "GET account/traffic",
 	"giftPreview": "POST wallet/gifts/preview", "giftHistory": "GET wallet/gifts", "rewards": "GET wallet/rewards", "marketingRead": "POST marketing/read",
 	"store": "GET store", "coupons": "GET coupons", "quote": "POST store/quote",
 	"orders": "GET orders", "checkout": "POST orders", "wallet": "GET wallet", "history": "GET wallet/history",
 	"invites": "POST wallet/invites", "withdrawals": "GET wallet/withdrawals", "withdraw": "POST wallet/withdraw", "transfer": "POST wallet/transfer",
 	"redeem": "POST wallet/redeem", "advance": "POST account/advance", "approve": "POST auth/qr/approve",
 	"password": "POST auth/password", "logout": "POST auth/logout",
+}
+
+func (m *Engine) checkMemberAccess(ctx context.Context, op string) error {
+	if m.panelBase != m.c.Base {
+		_ = m.refreshPanel(ctx, false)
+	}
+	d := m.feed.Last
+	if (op == "register" || op == "registerCode") && !m.canRegister() {
+		return api.Error{Code: "disabled"}
+	}
+	if !m.effectiveFeatures().Support && strings.HasPrefix(op, "support") && op != "supportConsent" {
+		m.history.Swap(nil).stop(true)
+		return api.Error{Code: "disabled"}
+	}
+	if update := m.targetUpdate(d); update != nil && update.Required && op != "health" && op != "content" {
+		return api.Error{Code: "update_required"}
+	}
+	return nil
 }
 
 func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, error) {
@@ -475,7 +552,7 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 		}
 		return map[string]any{"events": m.toolEvents, "paused": m.logPaused, "dropped": m.logDropped}, nil
 	}
-	if op == "tools" || op == "toolChange" || op == "toolUndo" || op == "syncTools" || op == "checkResolvers" || op == "checkRule" {
+	if op == "diagnosticHistory" || op == "mediaChoice" || op == "tools" || op == "toolChange" || op == "toolUndo" || op == "syncTools" || op == "dnsPreferences" || op == "checkResolvers" || op == "checkRule" {
 		if m.c.Token == "" || m.options.Desk {
 			return nil, invalid
 		}
@@ -483,8 +560,18 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 			return m.sess.Tools, nil
 		}
 		switch op {
+		case "diagnosticHistory":
+			return m.readCheck(b)
+		case "mediaChoice":
+			return m.changeMediaMode(b)
 		case "checkRule":
 			return m.checkRule(b)
+		case "dnsPreferences":
+			var req struct{ Defaults bool }
+			if json.Unmarshal(b, &req) != nil {
+				return nil, invalid
+			}
+			return m.sess.Tools.dnsPreferences(req.Defaults), nil
 		case "checkResolvers":
 			return checkResolvers(b)
 		case "syncTools":
@@ -504,6 +591,8 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 		return m.restart(ctx, op, b)
 	case "select", "selectRoute", "connect", "disconnect", "logout", "login", "claim":
 		m.lastMedia = mediaHistory{}
+		m.reports = nil
+		m.mediaNames = nil
 		m.cancelRestart()
 	}
 	if op == "updateFeed" || op == "updateFeedClose" {
@@ -542,39 +631,27 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 		// Rendering local state never blocks. Serialize the first business
 		// request with refresh so a retired API cannot invalidate the session.
 		if op == "logout" && !m.feed.Last.Fresh(time.Now()) {
-			m.clear()
-			return m.status(), nil
+			return m.finishLogout(false), nil
 		}
 		if e := m.configure(ctx, op); e != nil {
 			switch op {
 			case "health":
 				m.stop()
 			case "logout":
-				m.clear()
-				return m.status(), nil
+				return m.finishLogout(false), nil
 			}
 			return nil, e
 		}
 		if !m.options.Desk && op != "logout" {
-			if m.panelBase != m.c.Base {
-				_ = m.refreshPanel(ctx, false)
-			}
-			d := m.feed.Last
-			if (op == "register" || op == "registerCode") && !m.canRegister() {
-				return nil, api.Error{Code: "disabled"}
-			}
-			if !m.effectiveFeatures().Support && strings.HasPrefix(op, "support") && op != "supportConsent" {
-				return nil, api.Error{Code: "disabled"}
-			}
-			if update := m.targetUpdate(d); update != nil && update.Required && op != "health" && op != "content" {
-				return nil, api.Error{Code: "update_required"}
+			if err := m.checkMemberAccess(ctx, op); err != nil {
+				return nil, err
 			}
 		}
 	}
 	c := m.c
 	var a struct {
-		Email, Password, Line, Group, ID, Mode string
-		System                                 bool
+		Email, Password, Line, Group, ID, Mode, Credential string
+		System                                             bool
 	}
 	if json.Unmarshal(b, &a) != nil {
 		return nil, invalid
@@ -595,7 +672,7 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 	case "disconnect":
 		m.stop()
 		return m.status(), nil
-	case "login", "qr", "claim":
+	case "login", "legacyLogin", "qr", "claim":
 		if c.Token != "" {
 			return nil, invalid
 		}
@@ -610,7 +687,12 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 			e = c.Do(ctx, "POST", "/v1/auth/qr/start", api.QRStart{Name: m.options.Name, Public: pub}, &qr)
 			return qr, e
 		}
-		if op == "login" {
+		if op == "legacyLogin" {
+			if !m.canExchangeLegacy() {
+				return nil, api.Error{Code: "unauthorized"}
+			}
+			s, e = c.ExchangeFCBoard(ctx, a.Credential, m.options.Name)
+		} else if op == "login" {
 			s, e = c.Login(ctx, a.Email, a.Password, m.options.Name)
 		} else {
 			if !id.MatchString(a.ID) {
@@ -621,10 +703,13 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 		if e != nil {
 			return nil, e
 		}
+		m.guestChat = api.Session{}
 		m.c.Token = s.Token
 		m.sess.Session = s
+		m.startHistory(s, false)
 		m.c.Rules = client.NewRuleCache(m.options.RuleDir, m.sess.Base+"|"+s.Device)
 		m.sess.Tools = m.profiles[m.sess.toolKey()]
+		m.c.EntryDNS = m.sess.Tools.entryLookup()
 		m.reportRelease(ctx, true)
 		return m.status(), nil
 	}
@@ -641,7 +726,11 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 		if !articleID.MatchString(a.ID) {
 			return nil, invalid
 		}
-		return m.callJSON(ctx, "GET", "account/announcements/"+a.ID, nil)
+		var articles []map[string]json.RawMessage
+		if err := m.c.Do(ctx, "GET", "/v1/account/announcements/"+a.ID, nil, &articles); err != nil {
+			return nil, err
+		}
+		return nativeArticle(a.ID, articles)
 	case "marketingSync":
 		var input struct {
 			Version string `json:"version"`
@@ -688,7 +777,7 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 		if json.Unmarshal(b, &input) != nil {
 			return nil, invalid
 		}
-		return m.syncNetwork(ctx, input.Version, input.Force)
+		return m.syncNetwork(ctx, input.Version, input.Force, a.Line, a.Group)
 	case "select", "checkSelection":
 		if op == "select" {
 			m.cancelLatency()
@@ -791,6 +880,7 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 				return nil, err
 			}
 			m.policy.stack = p
+			p.SetResolver(m.sess.Tools.realLookup(m.active))
 			if a.Mode != "vpn" {
 				m.adapter, err = desktopvpn.StartMode(p, a.Mode == "tun")
 				if err != nil {
@@ -846,21 +936,41 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 		return m.status(), nil
 	}
 	endpoint := endpoints[op]
-	if op == "revoke" || op == "inspect" || op == "cancel" || op == "pay" {
+	if op == "olderOrders" || op == "order" || op == "revoke" || op == "inspect" || op == "cancel" || op == "pay" || op == "paymentMethods" {
 		if !id.MatchString(a.ID) {
 			return nil, invalid
 		}
 		switch op {
+		case "olderOrders":
+			endpoint = "GET orders/" + a.ID + "/older"
+		case "order":
+			endpoint = "GET orders/" + a.ID
 		case "revoke":
 			endpoint = "DELETE devices/" + a.ID
 		case "inspect":
 			endpoint = "GET auth/qr/" + a.ID
+		case "paymentMethods":
+			endpoint = "GET orders/" + a.ID + "/methods"
 		case "pay":
 			endpoint = "POST orders/" + a.ID + "/pay"
 		case "cancel":
 			endpoint = "POST orders/" + a.ID + "/cancel"
 		}
-		b = nil
+		if op == "pay" {
+			var choice struct {
+				Channel  string `json:"channel"`
+				Revision int64  `json:"revision"`
+			}
+			if json.Unmarshal(b, &choice) != nil || (choice.Channel == "") != (choice.Revision == 0) || choice.Revision < 0 {
+				return nil, invalid
+			}
+			b = nil
+			if choice.Channel != "" {
+				b, _ = json.Marshal(choice)
+			}
+		} else {
+			b = nil
+		}
 	}
 	method, path, ok := strings.Cut(endpoint, " ")
 	if !ok {
@@ -872,13 +982,20 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 		request = b
 	}
 	e := c.Do(ctx, method, "/v1/"+path, request, &data)
+	if op == "devices" && e != nil && (errors.Is(e, api.Error{Code: "not_found"}) || e.Error() == "HTTP 404") {
+		// An older panel only exposes the original list.
+		e = c.Do(ctx, "GET", "/v1/devices", nil, &data)
+	}
 	if op == "overview" && e == nil {
 		m.marketingChecked = time.Now()
 		var snapshot struct {
-			Network   *api.Network                         `json:"network"`
-			Store     []struct{ Plan, Description string } `json:"store"`
-			InviteURL string                               `json:"invite_url"`
-			Wallet    api.Wallet                           `json:"wallet"`
+			Network *api.Network `json:"network"`
+			Store   []struct {
+				Plan, Description string
+				DescriptionEN     string `json:"description_en"`
+			} `json:"store"`
+			InviteURL string     `json:"invite_url"`
+			Wallet    api.Wallet `json:"wallet"`
 		}
 		if json.Unmarshal(data, &snapshot) == nil {
 			// Normalize the directory even with an older panel. Retain unknown
@@ -904,9 +1021,19 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 			}
 			// Generate runs locally so existing panels and saved plans work unchanged.
 			descriptions := make(map[string][]plantext.Run)
+			descriptionsEN := make(map[string][]plantext.Run)
 			for _, p := range snapshot.Store {
+				if p.DescriptionEN != "" {
+					descriptionsEN[p.Plan] = plantext.Parse(p.DescriptionEN)
+				}
 				if p.Description != "" {
 					descriptions[p.Plan] = plantext.Parse(p.Description)
+				}
+			}
+			if len(descriptionsEN) > 0 {
+				overview["planTextEN"], e = json.Marshal(descriptionsEN)
+				if e != nil {
+					return nil, e
 				}
 			}
 			overview["planText"], e = json.Marshal(descriptions)
@@ -916,11 +1043,11 @@ func (m *Engine) run(ctx context.Context, op string, b json.RawMessage) (any, er
 			data, e = json.Marshal(overview)
 		}
 	}
-	if op == "logout" || e == nil && (op == "password" || op == "closeAccount" || op == "emailChange" || op == "revoke" && m.sess.Session.Device == a.ID) {
-		m.clear()
-	}
 	if op == "logout" {
-		return m.status(), nil
+		return m.finishLogout(e == nil || errors.Is(e, api.Error{Code: "unauthorized"})), nil
+	}
+	if e == nil && (op == "password" || op == "closeAccount" || op == "emailChange" || op == "revoke" && m.sess.Session.Device == a.ID) {
+		m.clear()
 	}
 	return data, e
 }
@@ -938,6 +1065,10 @@ func (m *Engine) roots(n api.Network) (*x509.CertPool, error) {
 }
 func (m *Engine) status() map[string]any {
 	state := map[string]any{"library": m.c.Rules.Status(), "rulesHint": m.rulesHint(), "transport": m.sess.Tools.Transport, "route_mode": m.policy.effectiveMode(m.sess.Tools.Mode), "preferred_name": m.sess.PreferredName, "preferred_line": m.sess.PreferredLine, "preferred_group": m.sess.PreferredGroup, "logged": m.c.Token != "", "connected": m.active != nil, "line": m.line.ID, "name": m.line.Name, "lab": m.options.TestTarget != ""}
+	if !m.options.Desk && m.c.Token != "" {
+		// Local cache namespace only. Never expose the session credential to the UI.
+		state["unreadScope"] = memberScope(m.c.Token)
+	}
 	if m.active != nil {
 		state["capacity"] = m.active.Stats()
 		state["recovering"] = m.active.Recovering()

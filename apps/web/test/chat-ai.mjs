@@ -120,7 +120,7 @@ try {
   await button('预览会话').waitFor()
   assert.ok(await button('接待下一位').isDisabled())
   await button('待接待').click()
-  await page.getByText('当前没有待处理的会话').waitFor()
+  await page.getByText('当前无人等待接待').waitFor()
   assert.equal(await button('预览会话').count(), 0)
   await button('AI 接待').click()
   await button('预览会话').click()
@@ -195,9 +195,11 @@ try {
   assert.equal(await feed.locator('article[data-grouped=true] small').count(), 0)
   assert.ok(await feed.evaluate((el) => el.scrollWidth <= el.clientWidth))
   if (process.env.FCP_CHAT_SHOT) await feed.screenshot({ path: process.env.FCP_CHAT_SHOT })
-  await button('套餐信息').click()
-  assert.equal(await draft.inputValue(), '套餐信息')
+  // The guest composer stays empty. No proactive FAQ chips or device controls.
+  assert.equal(await draft.inputValue(), '')
   assert.equal(await button('套餐信息').count(), 0)
+  assert.equal(await button('远程协助').count(), 0)
+  assert.equal(await button('请求授权').count(), 0)
   assert.equal(sent.length, 0)
   await draft.fill('尚未发送的用户消息')
   await button('转人工').click()
@@ -207,7 +209,28 @@ try {
   assert.equal(sent[0].text, '转人工')
   assert.equal(sent[0].thread, thread.id)
   assert.equal(sent[0].round, thread.round)
-  await feed.locator('img[alt="客服头像"]').first().waitFor()
+  assert.equal(await feed.locator('img[alt="客服头像"]').count(), 0)
+  assert.equal(await feed.locator('.bubble small').count(), 0)
+  assert.equal(await feed.locator('[data-message="5"] article[data-tail="false"]').count(), 1)
+  assert.equal(await feed.locator('[data-message="6"] article[data-tail="true"]').count(), 1)
+  Object.assign(thread, {
+    state: 'human',
+    assigned: true,
+    owner: '演练坐席',
+    owner_avatar: portraits[4],
+  })
+  await page.locator('.memberChatHeading img[alt="客服头像"]').waitFor()
+  assert.equal(await page.locator('.memberChatHeading').innerText(), '演练坐席')
+  assert.equal(
+    await page.getByLabel('添加图片', { exact: true }).getAttribute('accept'),
+    'image/jpeg,image/png',
+  )
+  assert.equal(
+    await page.getByLabel('添加文件', { exact: true }).getAttribute('accept'),
+    'text/plain,.txt',
+  )
+  assert.ok(await page.locator('.messageEditor').evaluate((el) => el.scrollWidth <= el.clientWidth))
+  if (process.env.FCP_CHAT_VIEW) await page.screenshot({ path: process.env.FCP_CHAT_VIEW })
   await draft.fill('你好')
   await draft.evaluate((el) => el.setSelectionRange(1, 1))
   await button('表情').click()

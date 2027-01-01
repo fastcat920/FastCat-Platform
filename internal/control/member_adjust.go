@@ -10,11 +10,18 @@ import (
 )
 
 func (s *Server) memberTraffic(q *request) (any, error) {
+	return s.trafficFor(q, q.r.PathValue("id"))
+}
+
+func (s *Server) trafficFor(q *request, account string) (any, error) {
 	return s.inspectRow(q, `SELECT a.used,p.quota+a.bonus_bytes quota,coalesce((SELECT jsonb_agg(t ORDER BY t.day DESC) FROM (
- SELECT (b.received_at AT TIME ZONE 'UTC')::date AS day,sum(b.up) AS up,sum(b.down) AS down,sum(coalesce(b.billed,b.up+b.down)) billed
+ SELECT day,sum(up) AS up,sum(down) AS down,sum(billed) AS billed FROM (
+ SELECT (b.received_at AT TIME ZONE 'UTC')::date AS day,b.up,b.down,coalesce(b.billed,b.up+b.down) billed
  FROM devices d JOIN sessions x ON x.device_id=d.id JOIN grants g ON g.session_digest=x.digest JOIN usage_batches b ON b.grant_id=g.id
  WHERE d.account_id=a.id AND b.received_at>=(((now() AT TIME ZONE 'UTC')::date-29)::timestamp AT TIME ZONE 'UTC')
- GROUP BY 1) t),'[]'::jsonb) AS days FROM accounts a JOIN plans p ON p.id=a.plan_id WHERE a.id=$1 AND a.closed_at=0`, q.r.PathValue("id"))
+ UNION ALL SELECT day,up,down,billed FROM imported_daily_usage
+ WHERE account_id=a.id AND day>=(now() AT TIME ZONE 'UTC')::date-29
+ ) days GROUP BY 1) t),'[]'::jsonb) AS days FROM accounts a JOIN account_plans p ON p.account_id=a.id WHERE a.id=$1 AND a.closed_at=0`, account)
 }
 
 func (s *Server) adjustAccount(q *request) (any, error) {

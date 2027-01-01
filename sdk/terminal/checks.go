@@ -66,7 +66,7 @@ func (m *Engine) checkServices(ctx context.Context, n api.Network, actual string
 				out[i] = r
 				count.Lock()
 				completed = append(completed, r)
-				m.partial("services", total, completed)
+				m.partialReport("mediaCheck", "services", len(n.Checks), completed)
 				count.Unlock()
 			}()
 			select {
@@ -161,7 +161,7 @@ func (m *Engine) checkServices(ctx context.Context, n api.Network, actual string
 	wg.Wait()
 	region := ""
 	if m.options.TestTarget == "" && ctx.Err() == nil {
-		m.partial("region", total, out)
+		m.partialReport("mediaCheck", "region", len(n.Checks), out)
 		trace := webProbe(ctx, link, webTarget{"出口地区", "region", "https://www.cloudflare.com/cdn-cgi/trace", 200})
 		if trace.Line == line.ID && slices.IndexFunc(out, func(r client.Result) bool { return r.Line != line.ID }) < 0 {
 			region = trace.Region

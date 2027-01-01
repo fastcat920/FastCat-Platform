@@ -1,6 +1,6 @@
 # FastCat Platform
 
-[五阶段重设计与本地验收](docs/redesign.md) · [统一安装、分域部署与回退](deploy/control/README.md) · [旧账号权限核对](docs/phase-6.md#离线数据格式)
+[五阶段重设计与本地验收](docs/redesign.md) · [预编译一键安装、分域部署与回退](deploy/control/README.md) · [旧账号权限核对](docs/phase-6.md#离线数据格式)
 
 单一仓库包含原生应用、官网、管理后台、客服、线路和计费服务。当前交付范围是本地隔离环境。生产发布前仍需完成[实机和真实环境清单](docs/phase-6.md#正式上线前必验)。
 

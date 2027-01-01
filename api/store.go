@@ -19,16 +19,18 @@ type Price struct {
 	Campaign *Campaign `json:"campaign,omitempty"`
 }
 type Product struct {
-	Level       int     `json:"level,omitempty"`
-	BlockIn     bool    `json:"block_in,omitempty"`
-	BlockOut    bool    `json:"block_out,omitempty"`
-	NoCredit    bool    `json:"no_credit,omitempty"`
-	Plan        string  `json:"plan"`
-	Visible     bool    `json:"visible"`
-	Renewable   bool    `json:"renewable"`
-	Advance     bool    `json:"advance"`
-	Description string  `json:"description"`
-	Prices      []Price `json:"prices"`
+	Level         int     `json:"level,omitempty"`
+	BlockIn       bool    `json:"block_in,omitempty"`
+	BlockOut      bool    `json:"block_out,omitempty"`
+	NoCredit      bool    `json:"no_credit,omitempty"`
+	Plan          string  `json:"plan"`
+	Visible       bool    `json:"visible"`
+	Renewable     bool    `json:"renewable"`
+	Advance       bool    `json:"advance"`
+	Description   string  `json:"description"`
+	NameEN        string  `json:"name_en,omitempty"`
+	DescriptionEN string  `json:"description_en,omitempty"`
+	Prices        []Price `json:"prices"`
 }
 
 // An estimate excludes old-plan credit and wallet payments. Identifiers,
@@ -54,14 +56,18 @@ type StoreOffer struct {
 	Blocked string           `json:"blocked,omitempty"`
 }
 type PublicPlan struct {
-	Plan        string     `json:"plan"`
-	Name        string     `json:"name"`
-	Quota       int64      `json:"quota"`
-	Devices     int        `json:"devices"`
-	Description string     `json:"description"`
-	Offer       StoreOffer `json:"offer"`
+	Bandwidth     int        `json:"bandwidth_mbps,omitempty"`
+	Plan          string     `json:"plan"`
+	Name          string     `json:"name"`
+	Quota         int64      `json:"quota"`
+	Devices       int        `json:"devices"`
+	Description   string     `json:"description"`
+	NameEN        string     `json:"name_en,omitempty"`
+	DescriptionEN string     `json:"description_en,omitempty"`
+	Offer         StoreOffer `json:"offer"`
 }
 type CatalogItem struct {
+	Bandwidth int `json:"bandwidth_mbps,omitempty"`
 	Product
 	Offer   *StoreOffer `json:"offer,omitempty"`
 	Name    string      `json:"name"`
@@ -114,6 +120,7 @@ type Cart struct {
 type ChangeDetail struct {
 	Plan         string   `json:"plan"`
 	Name         string   `json:"name"`
+	NameEN       string   `json:"name_en,omitempty"`
 	Expires      int64    `json:"expires"`
 	Remaining    int64    `json:"remaining"`
 	Quota        int64    `json:"quota"`
@@ -145,6 +152,8 @@ type Quote struct {
 	PreviousUntil     int64         `json:"previous_until,omitempty"`  // Active period end before a renewal or reset
 	EstimatedUntil    int64         `json:"estimated_until,omitempty"` // Final date is recorded at settlement
 	PlanName          string        `json:"plan_name,omitempty"`
+	PlanNameEN        string        `json:"plan_name_en,omitempty"`
+	PlanQuota         int64         `json:"plan_quota,omitempty"`
 	Change            *ChangeDetail `json:"change,omitempty"`
 	Credit            int64         `json:"credit,omitempty"`   // applied before the ordinary wallet payment
 	Returned          int64         `json:"returned,omitempty"` // excess credited to the balance on settlement

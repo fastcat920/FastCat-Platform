@@ -49,9 +49,10 @@ func TestAdminReviewAndRollback(t *testing.T) {
  ('mix-test','old-person','operator,finance','POST /v1/admin/site','intro','ok'),
  ('reject-job','old-person','finance','POST /v1/admin/site','intro','denied')`)
 	type row struct {
-		ID, Outcome string
-		Task        string `json:"task_title"`
-		Changes     []struct{ Field, Before, After string }
+		ID, Outcome, Actor string
+		ActorName          string `json:"actor_name"`
+		Task               string `json:"task_title"`
+		Changes            []struct{ Field, Before, After string }
 	}
 	search := func(conds ...M) []row {
 		var result struct{ Items []row }
@@ -64,6 +65,7 @@ func TestAdminReviewAndRollback(t *testing.T) {
 	rows := search(match("action", "=", "POST /v1/admin/settings"))
 	expect(t, len(rows) == 5 && len(rows[0].Changes) == 2 && rows[0].Changes[0].Before == "https://user.example.invalid" && rows[0].Changes[1].After == site && rows[0].Task == "", "bad settings history %+v", rows)
 	for _, row := range rows {
+		expect(t, row.Actor != "" && row.ActorName == "review", "missing audit name or ID %+v", row)
 		if row.Outcome != "ok" {
 			expect(t, len(row.Changes) == 0, "failed writes have changes")
 		}
@@ -71,6 +73,7 @@ func TestAdminReviewAndRollback(t *testing.T) {
 	rows = search(match("role", "=", "finance"), match("actor", "=", "old-person"))
 	expect(t, len(rows) == 2, "multi-role audit missing")
 	for _, r := range rows {
+		expect(t, r.ActorName == "old-person", "lost historical actor")
 		expect(t, (r.Task != "") == (r.ID == "mix-test"), "denied actions should stay in audit")
 	}
 	rows = search(match("role", "!=", "operator"), match("actor", "=", "old-person"))

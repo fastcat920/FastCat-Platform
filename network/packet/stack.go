@@ -222,6 +222,7 @@ func (p *Stack) bridge(network string, id stack.TransportEndpointID, conn net.Co
 		return
 	}
 	ctx, cancel := context.WithTimeout(p.ctx, 12*time.Second)
+	ctx = p.dns.real.Load().annotate(ctx, ip)
 	remote, e := p.dial(ctx, network, net.JoinHostPort(host, strconv.Itoa(int(id.LocalPort))))
 	cancel()
 	if e != nil {
@@ -266,7 +267,7 @@ func (p *Stack) resolve(c net.Conn, network string) {
 		if e != nil {
 			return
 		}
-		out, e := p.dns.answer(b[:n])
+		out, e := p.dns.answerContext(p.ctx, b[:n])
 		if e != nil {
 			return
 		}

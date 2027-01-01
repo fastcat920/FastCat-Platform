@@ -5,6 +5,7 @@ assert.match(base, /^https:\/\/127\.0\.0\.1:\d+$/)
 const browser = await chromium.launch({ channel: process.env.FCP_BROWSER || 'chrome', headless: true })
 const p = await browser.newPage({
   locale: 'zh-CN',
+  timezoneId: 'America/Los_Angeles',
   ignoreHTTPSErrors: true,
   viewport: { width: 1330, height: 840 },
   serviceWorkers: 'block',
@@ -36,6 +37,26 @@ try {
   await p.locator('input[name=password]').fill('Dedicated-test-only-journeys')
   await button(p, '登录').click()
   await p.locator('.adminContent[aria-label="工作概览"]').waitFor()
+  await visit('系统设置', '数据库备份')
+  await content.getByText('2025-01-01 08:00:00（北京时间）', { exact: true }).waitFor()
+  await content.getByText(/03:00:00（北京时间）/).waitFor()
+  await button(content, '备份设置').click()
+  await d.getByRole('checkbox', { name: '自动备份', exact: true }).uncheck()
+  assert.ok(await d.getByLabel('offline').isChecked())
+  await d.getByLabel('本地保留份数').fill('5')
+  await button(d, '保存设置').click()
+  await d.waitFor({ state: 'hidden' })
+  await content.getByText(/本地保留 5 份.*offline/).waitFor()
+  await content.getByText('未启用', { exact: true }).waitFor()
+  await visit('系统设置', '系统任务')
+  await button(content, '账户维护').click()
+  await d.getByText('运行历史').waitFor()
+  const stamp = /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}（北京时间）/
+  assert.ok((await d.getByText(stamp).count()) >= 2)
+  assert.match(await content.innerText(), stamp)
+  await p.keyboard.press('Escape')
+  await d.waitFor({ state: 'hidden' })
+  console.log('PASS backup configuration and system task drawer')
   await visit('内容与发布', '客户端配置')
   await button(content, 'API 地址').click()
   const publish = button(content, '发布配置')
@@ -58,6 +79,8 @@ try {
   const file = await (await p.request.get(base + '/oss/fastcat-v2.json')).json()
   assert.deepEqual(file.document.apis, [base, 'https://backup.example.invalid'])
   assert.equal(file.document.revision, 1)
+  await content.getByText('仅面板本地，未选择 OSS 目标').waitFor()
+  await content.getByText('下次读取配置源并通过校验后生效。').waitFor()
   await button(content, '管理发布目标').click()
   await p.getByText('多云发布目标', { exact: true }).first().waitFor()
   await button(content, '编辑配置').waitFor()
@@ -84,7 +107,7 @@ try {
   await button(content, '设置客户端功能').click()
   await d.getByRole('switch', { name: '在线客服' }).uncheck()
   await d.getByLabel('官网地址').fill('https://site.example.invalid')
-  const site = await browser.newPage({ ignoreHTTPSErrors: true })
+  const site = await browser.newPage({ ignoreHTTPSErrors: true, locale: 'zh-CN' })
   await site.goto(base + '/#/site')
   const footer = site.locator('.site-footer')
   await footer.waitFor()
@@ -104,7 +127,17 @@ try {
   await footer.waitFor()
   for (const [name, path] of [
     ['隐私政策', 'privacy'],
-    ['用户协议', 'terms'],
+    ['服务条款', 'terms'],
+  ]) {
+    assert.equal(
+      await footer.getByRole('link', { name }).getAttribute('href'),
+      'https://site.example.invalid/' + path,
+    )
+  }
+  await site.getByLabel('界面语言').first().selectOption('en')
+  for (const [name, path] of [
+    ['Privacy policy', 'privacy'],
+    ['Terms of service', 'terms'],
   ]) {
     assert.equal(
       await footer.getByRole('link', { name }).getAttribute('href'),
@@ -125,7 +158,21 @@ try {
   await button(content, '退款复核').click()
   await button(content, '账单核对').click()
   await single.waitFor()
-  await content.locator('textarea[name=rows]').fill('payment,trade001,order001,1900')
+  assert.ok(await content.locator('textarea[name=rows]').isHidden())
+  await content.getByLabel('对比渠道明细').check()
+  await content.locator('textarea[name=rows]').fill('payment,trade001,order001,19.00')
+  await button(content, '核对账单').click()
+  await content.getByText(/第 1 条明细格式有误/).waitFor()
+  const detail = content.locator('textarea[name=rows]')
+  await detail.fill('payment,trade001,order001,1900\npayment,trade001,order001,1900')
+  await button(content, '核对账单').click()
+  await content.getByText(/第 2 条明细的流水号/).waitFor()
+  await content.getByLabel('对比渠道明细').uncheck()
+  await button(content, '查看平台账单').click()
+  await single.waitFor()
+  await content.getByLabel('对比渠道明细').check()
+  assert.equal((await detail.inputValue()).split('\n').length, 2)
+  await detail.fill('payment,trade001,order001,1900')
   await single.waitFor({ state: 'detached' })
   await button(content, '核对账单').waitFor()
   await visit('会员业务', '权限组管理')
@@ -144,6 +191,8 @@ try {
     const emails = content.locator('td[data-title="邮箱"]')
     await emails.first().waitFor()
     assert.deepEqual(await emails.allTextContents(), ['pair@example.invalid'])
+    assert.equal(await content.getByRole('columnheader', { name: '操作', exact: true }).count(), 0)
+    assert.equal(await content.locator('td[data-title="操作"]').count(), 0)
     assert.ok(!p.url().includes('pair'))
     assert.ok(!JSON.stringify(await p.evaluate(() => history.state)).includes('pair@example'))
   }
@@ -168,7 +217,7 @@ try {
   console.log('PASS account, authorization, exact orders, ledger, refresh, back and refund')
 
   await visit('财务管理', '提现审核')
-  await button(content, '操作').first().click()
+  assert.equal(await button(content, '操作').count(), 0)
   await button(p, '详情').first().click()
   await d.getByText(/历史申请缺少/).waitFor()
   await button(d, '录入已付款凭证').click()
@@ -181,9 +230,18 @@ try {
   await visit('会员业务', '用户管理')
   await content.locator('.listFilter > button').first().click()
   await p.getByLabel('欲检索内容').fill('samplebatch-')
+  await button(p, '添加条件').click()
+  await p.getByLabel('欲检索内容').last().fill('never-match@example.invalid')
+  await p.getByLabel('匹配方式').selectOption('any')
   await button(p, '检索').click()
   await content.locator('tbody tr').filter({ hasText: 'samplebatch-' }).first().waitFor()
   await button(p, '批量操作').click()
+  await d.getByText('筛选匹配 101 人').waitFor()
+  await d.getByText('本批 30 人，提交将处理 0 人').waitFor()
+  await d.getByLabel('批量操作类型').selectOption('limits')
+  await d.locator('[name=mode_devices]').selectOption('custom')
+  await d.locator('[name=limit_devices]').fill('7')
+  await d.getByLabel('批量操作类型').selectOption('suspend')
   await button(d, '载入全部筛选结果').click()
   await d.getByText(/已固定范围 101 人.*可操作 101 人.*已选 0 人/).waitFor()
   assert.equal(await d.getByRole('checkbox').count(), 100)
@@ -194,6 +252,7 @@ try {
   assert.equal(await d.getByRole('checkbox', { checked: true }).count(), 0)
   await button(d, '全选本批').click()
   await d.locator('input[name=reason]').fill('隔离验收')
+  await d.getByText('本批 1 人，提交将处理 1 人').waitFor()
   await capture('batch')
   const submitted = p.waitForRequest(
     (req) => req.method() === 'POST' && new URL(req.url()).pathname === '/v1/admin/members/batch',
@@ -208,6 +267,29 @@ try {
     .waitFor()
   await button(d, '关闭').click({ timeout: 25000 })
   await d.waitFor({ state: 'hidden', timeout: 25000 })
+  const victim = content.locator('tbody tr').filter({ hasText: 'samplebatch-101@' })
+  await victim.waitFor()
+  const number = await victim.locator('td[data-title="ID"]').innerText()
+  await button(victim, '操作').click()
+  await button(victim, '删除用户').waitFor()
+  assert.equal(await button(victim, '注销用户').count(), 0)
+  await button(victim, '删除用户').click()
+  await d.getByText(/订单、资金流水和审计记录保留/).waitFor()
+  const confirmation = d.locator('[name=confirm_id]')
+  await confirmation.fill('0')
+  await d.locator('[name=reason]').fill('清理测试用户')
+  assert.equal(await confirmation.evaluate((input) => input.checkValidity()), false)
+  await capture('delete-member')
+  await confirmation.fill(number)
+  await button(d, '确认删除用户').click()
+  await d.waitFor({ state: 'hidden' })
+  await victim.waitFor({ state: 'detached' })
+  await button(p, '批量操作').click()
+  await d.getByText('筛选匹配 100 人').waitFor()
+  assert.equal(await d.locator('option[value=close]').count(), 0)
+  await button(d, '关闭').click()
+  await d.waitFor({ state: 'hidden' })
+  console.log('PASS delete member, confirm ID and refresh filtered scope')
   await visit('网络管理', '服务器管理')
   await button(content, '过滤器').first().click()
   await d.getByLabel('搜索服务器').fill('cancel-check')
@@ -245,11 +327,11 @@ try {
     r.request().url().endsWith('/claim') ? r.fallback() : r.fulfill({ json: [] }),
   )
   await visit('在线客服', '在线会话')
-  await button(content,'待接待').click()
-  await button(content,'过滤器').first().click()
+  await button(content, '待接待').click()
+  await button(content, '过滤器').first().click()
   await d.getByLabel('客户身份').selectOption('member')
-  await button(d,'应用筛选').click()
-  await content.getByText('模拟访客',{exact:true}).waitFor({state:'hidden'})
+  await button(d, '应用筛选').click()
+  await content.getByText('模拟访客', { exact: true }).waitFor({ state: 'hidden' })
   await content.getByText('模拟会员', { exact: true }).waitFor()
   const claim = p.waitForRequest('**/support/*/claim')
   await button(content, '接待下一位').click()

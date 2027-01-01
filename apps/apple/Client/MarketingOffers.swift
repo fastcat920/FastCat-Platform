@@ -9,8 +9,12 @@ extension Value {
     return parts.joined(separator: " · ")
   }
 
+  var isAvailableCoupon: Bool {
+    self["state"].string == "available" && self["blocked"].string.isEmpty
+  }
+
   func fits(plan: String, months: Int) -> Bool {
-    guard self["state"].string == "available", self["blocked"].string.isEmpty else { return false }
+    guard isAvailableCoupon else { return false }
     if fields["options"] == nil { return planID.isEmpty || planID == plan }
     return self["options"].items.contains {
       $0.planID == plan && $0["months"].int == months
@@ -23,7 +27,7 @@ struct CampaignInfo: View {
 
   var body: some View {
     if !offer["campaign"].string.isEmpty {
-      Text(offer["campaign"].string).font(.headline).foregroundStyle(Color.fast)
+      Text(offer["campaign"].string).font(.headline).modifier(FCSelectionInk(active: true))
       if !offer["banner"].string.isEmpty {
         Text(offer["banner"].string).font(.subheadline)
       }
@@ -55,7 +59,7 @@ struct FeaturedOffer: View {
     if let (p, term) = featured {
       Block {
         CampaignInfo(offer: term)
-        Action(title: p.name + " · " + term["months"].cycle, icon: "tag", value: term["total"].price) {
+        Action(title: p.localized("name") + " · " + term["months"].cycle, icon: "tag", value: term["total"].price) {
           model.shop(p, months: term["months"].int)
         }
       }
@@ -71,7 +75,7 @@ struct CouponDestinations: View {
     let plan: Value
     let months: Int
     var id: String { plan.planID + ":" + String(months) }
-    var title: String { months < 0 ? plan.name : plan.name + " · " + Value.number(months).cycle }
+    var title: String { months < 0 ? plan.localized("name") : plan.localized("name") + " · " + Value.number(months).cycle }
   }
 
   private var choices: [Choice] {
@@ -100,9 +104,20 @@ struct CouponDestinations: View {
     } else if list.count == 1, let choice = list.first {
       Button(tr("去使用") + " · " + choice.title) { use(choice) }.clientRowAction()
     } else {
-      Menu(tr("去使用")) {
+      Menu {
         ForEach(list) { option in Button(option.title) { use(option) } }
-      }.clientRowAction()
+      } label: {
+        #if os(iOS)
+          FCMenuLabel(title: tr("去使用"))
+        #else
+          Text(tr("去使用"))
+        #endif
+      }
+      #if os(iOS)
+        .buttonStyle(.plain)
+      #else
+        .clientRowAction()
+      #endif
     }
   }
 }

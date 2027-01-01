@@ -126,7 +126,7 @@ private fun MainActivity.confirmUpgrade(target: JSONObject, update: JSONObject) 
     if (isFinishing || isDestroyed) return
     AlertDialog.Builder(this)
         .setTitle(tr("已验证安装包"))
-        .setMessage("FastCat " + update.getString("version"))
+        .setMessage(tr("快猫") + " " + update.getString("version"))
         .setPositiveButton(tr("安装更新")) { _, _ -> installConfirmed(target, update) }
         .setNegativeButton(if (update.optBoolean("required")) tr("取消") else tr("稍后更新"), null)
         .show()
@@ -148,7 +148,7 @@ fun MainActivity.resumeInstall() {
 private fun MainActivity.installConfirmed(target: JSONObject, update: JSONObject) {
     if (!packageManager.canRequestPackageInstalls()) {
         AlertDialog.Builder(this)
-            .setMessage(tr("需要在系统设置中允许 FastCat 安装本次更新。"))
+            .setMessage(tr("需要在系统设置中允许快猫安装本次更新。"))
             .setPositiveButton(tr("前往设置")) { _, _ ->
                 val action = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + packageName))
                 pendingInstall = target

@@ -6,6 +6,9 @@ options:
     macOS: "12.0"
 settings:
   base:
+    FCP_RULES_GROUP: group.com.fastcat.platform.rules
+    FCP_MOBILE_BUNDLE_ID: com.fastcat.app
+    FCP_IOS_PUSH: FCP_REMOTE_PUSH
     SWIFT_VERSION: "6.0"
     CODE_SIGN_STYLE: Automatic
     CURRENT_PROJECT_VERSION: 1
@@ -15,12 +18,20 @@ settings:
     SWIFT_OBJC_BRIDGING_HEADER: "Shared/Terminal.h"
     OTHER_LDFLAGS: "$(inherited) -lFastCat -lresolv"
     ARCHS: arm64
+  configs:
+    Debug:
+      FCP_APNS_ENVIRONMENT: development
+    Release:
+      FCP_APNS_ENVIRONMENT: production
 targetTemplates:
   Application:
     type: application
     sources:
       - Shared
       - Client
+      - path: ../../design/icons/service
+        buildPhase: resources
+      - UserLocalization
       - UI
       - Conversation
       - path: ../../design/brand/drawable-nodpi/fastcat_logo.png
@@ -45,7 +56,7 @@ targetTemplates:
       path: Generated/${target_name}.entitlements
       properties:
         com.apple.developer.networking.networkextension: [packet-tunnel-provider]
-        com.apple.security.application-groups: ["group.com.fastcat.platform.rules"]
+        com.apple.security.application-groups: ["$(FCP_RULES_GROUP)"]
         keychain-access-groups: ["$(AppIdentifierPrefix)com.fastcat.platform.shared"]
   Extension:
     type: app-extension
@@ -73,7 +84,7 @@ targetTemplates:
       path: Generated/${target_name}.entitlements
       properties:
         com.apple.developer.networking.networkextension: [packet-tunnel-provider]
-        com.apple.security.application-groups: ["group.com.fastcat.platform.rules"]
+        com.apple.security.application-groups: ["$(FCP_RULES_GROUP)"]
         keychain-access-groups: ["$(AppIdentifierPrefix)com.fastcat.platform.shared"]
     dependencies:
       - sdk: NetworkExtension.framework
@@ -82,8 +93,13 @@ targets:
     platform: macOS
     type: application
     sources:
+      - path: Icons/Mac.xcassets
+        buildPhase: resources
       - Shared
       - Client
+      - path: ../../design/icons/service
+        buildPhase: resources
+      - UserLocalization
       - UI
       - Conversation
       - path: ../../design/brand/drawable-nodpi/fastcat_logo.png
@@ -94,7 +110,8 @@ targets:
         buildPhase: resources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.mac
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.app
         ENABLE_HARDENED_RUNTIME: YES
     info:
       path: Generated/FastCatMac-Info.plist
@@ -112,8 +129,13 @@ targets:
     platform: macOS
     type: application
     sources:
+      - path: Icons/Mac.xcassets
+        buildPhase: resources
       - Shared
       - Client
+      - path: ../../design/icons/service
+        buildPhase: resources
+      - UserLocalization
       - UI
       - Conversation
       - path: ../../design/brand/drawable-nodpi/fastcat_logo.png
@@ -124,7 +146,8 @@ targets:
         buildPhase: resources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.macstore
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.app
         ENABLE_HARDENED_RUNTIME: YES
         LIBRARY_SEARCH_PATHS: "$(SRCROOT)/../../build/apple/macvpn"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) FCP_MAC_TUNNEL"
@@ -166,7 +189,7 @@ targets:
     settings:
       base:
         APPLICATION_EXTENSION_API_ONLY: YES
-        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.macstore.PacketTunnel
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.app.PacketTunnel
         LIBRARY_SEARCH_PATHS: "$(SRCROOT)/../../build/apple/macvpn"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) FCP_MAC_TUNNEL"
         ENABLE_HARDENED_RUNTIME: YES
@@ -194,10 +217,18 @@ targets:
   FastCat:
     platform: iOS
     templates: [Application]
+    sources:
+      - path: Icons/Mobile.xcassets
+        buildPhase: resources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.mobile
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_BUNDLE_IDENTIFIER: $(FCP_MOBILE_BUNDLE_ID)
         TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(FCP_IOS_PUSH)"
+    entitlements:
+      properties:
+        aps-environment: "$(FCP_APNS_ENVIRONMENT)"
     dependencies:
       - target: MobileTunnel
         embed: true
@@ -207,14 +238,19 @@ targets:
     templates: [Extension]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.mobile.PacketTunnel
+        PRODUCT_BUNDLE_IDENTIFIER: $(FCP_MOBILE_BUNDLE_ID).PacketTunnel
         TARGETED_DEVICE_FAMILY: "1,2"
   FastCatTV:
     platform: tvOS
     templates: [Application]
+    sources:
+      - path: Icons/TV.xcassets
+        buildPhase: resources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.tv
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.app
+        FCP_RULES_GROUP: group.com.fastcat.app
         TARGETED_DEVICE_FAMILY: "3"
     dependencies:
       - target: TVTunnel
@@ -225,18 +261,22 @@ targets:
     templates: [Extension]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.tv.PacketTunnel
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.app.PacketTunnel
+        FCP_RULES_GROUP: group.com.fastcat.app
         TARGETED_DEVICE_FAMILY: "3"
   FastCatDesk:
     platform: iOS
     type: application
     sources:
+      - path: Icons/Mobile.xcassets
+        buildPhase: resources
       - Shared
       - UI
       - Conversation
       - path: ../../design/brand/drawable-nodpi/fastcat_logo.png
         buildPhase: resources
       - Desk
+      - DeskLocalization
       - Client/NoticeBridge.swift
       - Client/AccountNotices.swift
       - Client/NotificationPreferences.swift
@@ -246,15 +286,20 @@ targets:
         buildPhase: resources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.desk
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.support
         TARGETED_DEVICE_FAMILY: "1,2"
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) FCP_DESK"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) FCP_DESK $(FCP_IOS_PUSH)"
+    entitlements:
+      path: Generated/FastCatDesk.entitlements
+      properties:
+        aps-environment: "$(FCP_APNS_ENVIRONMENT)"
     info:
       path: Generated/FastCatDesk-Info.plist
       properties:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleDisplayName: FastCat 客服
+        CFBundleDisplayName: FastCat Support
         UILaunchScreen: {}
         NSLocalNetworkUsageDescription: 连接局域网内的演练客服服务。
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]

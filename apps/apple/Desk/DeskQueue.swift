@@ -130,6 +130,41 @@ struct DeskQueue: View {
     let n = data["counts"][key].int
     return tr(title) + (n > 0 ? " " + (n > 99 ? "99+" : String(n)) : "")
   }
+  private var emptyTitle: String {
+    if !query.search.isEmpty || !query.filters.isEmpty || query.since > 0
+      || query.until > 0 || !query.owner.isEmpty || query.offset > 0 {
+      return tr("没有匹配的会话")
+    }
+    if customers { return tr("暂无客户") }
+    if query.view == "waiting" { return tr("暂无等待接待的会话") }
+    if query.view == "ai" { return tr("暂无 AI 接待的会话") }
+    if query.status == "closed" { return tr("暂无已结束会话") }
+    if query.view == "mine" { return tr("暂无我负责的会话") }
+    return query.status == "open" ? tr("暂无进行中的会话") : tr("暂无会话")
+  }
+
+  @ViewBuilder private var emptyQueue: some View {
+    let waiting = data["counts"]["waiting"].int
+    Label(emptyTitle, systemImage: "bubble.left.and.bubble.right")
+      .foregroundStyle(.secondary)
+    if !customers, query.view == "mine", query.status == "open", waiting > 0,
+       query.search.isEmpty, query.filters.isEmpty, query.owner.isEmpty,
+       query.since == 0, query.until == 0, query.offset == 0,
+       !model.failedQueries.contains(query.key) {
+      Button {
+        var next = query
+        next.view = "waiting"
+        next.offset = 0
+        query = next
+      } label: {
+        VStack(alignment: .leading, spacing: 6) {
+          Text(tr("有 {0} 人等待接待", waiting)).foregroundStyle(.primary)
+          Text(tr("查看待接待"))
+        }
+      }.disabled(model.busy)
+    }
+  }
+
   private var filter: some View {
     VStack(spacing: 10) {
       Picker(tr("会话范围"), selection: $model.conversations.view) {
@@ -245,11 +280,7 @@ struct DeskQueue: View {
         if data.fields.isEmpty {
           if !model.failedQueries.contains(query.key) { ProgressView().frame(maxWidth: .infinity) }
         } else if rows.isEmpty {
-          Label(
-            query.search.isEmpty ? tr("暂无会话") : tr("没有匹配的会话"),
-            systemImage: "bubble.left.and.bubble.right"
-          )
-          .foregroundStyle(.secondary)
+          if !model.failedQueries.contains(query.key) { emptyQueue }
         } else {
           ForEach(rows, id: \.id) { thread in
             Button {
@@ -273,7 +304,7 @@ struct DeskQueue: View {
                     Text(tr("结束"))
                   }
                   if model.capabilities.contains("transfer") {
-                    Button(tr("转交")) { transferring = thread }.tint(.indigo)
+                    Button(tr("转交")) { transferring = thread }.tint(Color.fast)
                   }
                   Button(tr("进度")) { editing = thread }.tint(.orange)
                 }
@@ -421,7 +452,7 @@ private struct DeskRow: View {
               Image(systemName: icon)
             }
           }.font(.caption2.bold()).foregroundStyle(.white).frame(minWidth: 22, minHeight: 22)
-            .background(tint, in: Capsule()).accessibilityHidden(badge == 0)
+            .background(badge > 0 ? Color.fast : tint, in: Capsule()).accessibilityHidden(badge == 0)
         }
         HStack(spacing: 6) {
           Text(hint).fontWeight(.medium).foregroundStyle(flat && pending ? tint : Color.secondary)
@@ -478,7 +509,15 @@ struct DeskAccount: View {
         Button {
           model.sheet = .notices
         } label: {
-          Label(tr("后台收件箱"), systemImage: "bell").badge(model.noticeUnread)
+          HStack {
+            Label(tr("后台收件箱"), systemImage: "bell")
+            Spacer()
+            if model.noticeUnread > 0 {
+              Text(verbatim: model.noticeUnread > 99 ? "99+" : String(model.noticeUnread))
+                .font(.caption.bold()).monospacedDigit().foregroundStyle(.white)
+                .padding(.horizontal, 6).padding(.vertical, 2).background(Color.fast, in: Capsule())
+            }
+          }
         }
         Button {
           model.sheet = .noticeSettings
@@ -500,7 +539,7 @@ struct DeskAccount: View {
           Text("English").tag("en")
         }
         HStack {
-          Text("FastCat Desk")
+          Text(tr("快猫客服"))
           Spacer()
           Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
             .foregroundStyle(.secondary)

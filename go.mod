@@ -5,14 +5,16 @@ go 1.26.0
 require (
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/quic-go/quic-go v0.66.0
-	github.com/yuin/goldmark v1.7.13
 	github.com/shadowsocks/go-shadowsocks2 v0.1.5
+	github.com/yuin/goldmark v1.7.13
 	golang.org/x/crypto v0.57.0
 	golang.org/x/net v0.59.0
 	golang.org/x/sys v0.48.0
 	google.golang.org/protobuf v1.36.10
 	gvisor.dev/gvisor v0.0.0-20260122175437-89a5d21be8f0
 )
+
+require filippo.io/age v1.2.1
 
 require (
 	github.com/Microsoft/go-winio v0.6.2
@@ -26,6 +28,7 @@ require (
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/puddle/v2 v2.2.2 // indirect
+	github.com/oschwald/maxminddb-golang v1.12.0
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/vishvananda/netlink v1.3.1
 	golang.org/x/exp v0.0.0-20231110203233-9a3e6036ecaa // indirect

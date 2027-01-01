@@ -140,7 +140,7 @@
   border-radius: 6px;
 }
 .adminShell .optionList button.danger {
-  color: var(--danger);
+  color: var(--error);
 }
 .adminShell .optionList button:enabled:is(:hover, :focus-visible) {
   background: var(--bg2);
@@ -172,6 +172,41 @@
 }
 .adminShell .recordGrid .pinned .rowOptions {
   margin: auto;
+}
+.adminShell .rowButtons {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.adminShell .rowButtons :is(.actions, .operatorActions, .poolTokens) {
+  display: contents;
+}
+.adminShell .rowButtons button {
+  background: transparent;
+  color: var(--primary);
+  font-size: 13px;
+  padding: 5px 6px;
+  border: 0;
+  min-height: 32px;
+  line-height: 1.5;
+  white-space: normal;
+}
+.adminShell .rowButtons button.danger {
+  color: var(--error);
+}
+.adminShell .rowButtons button:enabled:is(:hover, :focus-visible) {
+  background: var(--bg2);
+}
+.adminShell .recordGrid[data-action-pair]:not(.byRow) .pinned {
+  width: 152px;
+  min-width: 152px;
+  padding-inline: 6px;
+}
+.adminShell .recordGrid.byRow .rowButtons {
+  justify-content: flex-start;
 }
 .adminShell .conditionsForm {
   display: flex;

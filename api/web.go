@@ -8,15 +8,16 @@ type PlanSummary struct {
 	Reset  bool  `json:"reset"`
 }
 type WebOverview struct {
-	Marketing  MarketingInbox `json:"marketing"`
-	Summary    PlanSummary    `json:"summary"`
-	InviteURL  string         `json:"invite_url,omitempty"`
-	Account    Account        `json:"account"`
-	Wallet     Wallet         `json:"wallet"`
-	Store      []CatalogItem  `json:"store"`
-	Coupons    []WalletCoupon `json:"coupons"`
-	Devices    []Device       `json:"devices"`
-	CanAdvance bool           `json:"can_advance"`
+	Marketing      MarketingInbox `json:"marketing"`
+	Summary        PlanSummary    `json:"summary"`
+	InviteURL      string         `json:"invite_url,omitempty"`
+	Account        Account        `json:"account"`
+	Wallet         Wallet         `json:"wallet"`
+	Store          []CatalogItem  `json:"store"`
+	Coupons        []WalletCoupon `json:"coupons"`
+	RemovedDevices []Device       `json:"removed_devices,omitempty"`
+	Devices        []Device       `json:"devices"`
+	CanAdvance     bool           `json:"can_advance"`
 }
 type AccountLookup struct {
 	UseDefault bool `json:"use_default,omitempty"`

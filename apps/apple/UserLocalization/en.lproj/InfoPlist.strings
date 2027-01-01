@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "FastCat";
+"CFBundleName" = "FastCat";
+"NSLocalNetworkUsageDescription" = "Connect to the configured FastCat service on your local network.";
+"NSCameraUsageDescription" = "Scan a sign-in QR code to verify the target device.";
+"NSSystemExtensionUsageDescription" = "Use the FastCat network extension to route VPN traffic.";

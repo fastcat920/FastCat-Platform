@@ -49,7 +49,7 @@ func deskSystemText(q context.Context, tx pgx.Tx, t api.Thread, key, text string
 
 func recordReception(q *request, tx pgx.Tx, t api.Thread, now int64) error {
 	if q.staff.ID != "" {
-		_, err := tx.Exec(q, `UPDATE support_rounds SET first_human=$3 WHERE thread_id=$1 AND round_no=$2 AND first_human=0`, t.ID, t.Round, now)
+		_, err := tx.Exec(q, `UPDATE support_rounds SET first_human=greatest(started,$3) WHERE thread_id=$1 AND round_no=$2 AND first_human=0`, t.ID, t.Round, now)
 		return err
 	}
 	if !t.Closed && t.Latest > 0 {

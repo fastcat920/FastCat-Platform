@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const catalogFields = `SELECT p.config,l.name,l.device_limit,l.quota FROM products p JOIN plans l ON p.plan_id=l.id
+const catalogFields = `SELECT p.config,l.name,l.device_limit,l.quota,l.bandwidth_mbps FROM products p JOIN plans l ON p.plan_id=l.id
  WHERE (p.config->>'visible')::boolean`
 
 // One read snapshot covers the entire catalog. No per-product or per-period
@@ -45,7 +45,7 @@ func fillPersonalCatalog(q *request, tx pgx.Tx, destinations map[string][]api.Co
 		return err
 	}
 	var count int
-	if err = tx.QueryRow(q, "SELECT count(*) FROM devices WHERE account_id=$1 AND NOT revoked", q.account).Scan(&count); err != nil {
+	if err = tx.QueryRow(q, "SELECT count(*) FROM active_devices WHERE account_id=$1", q.account).Scan(&count); err != nil {
 		return err
 	}
 	coupons, err := customerCoupons(q, tx, now)
@@ -105,7 +105,7 @@ func (s *Server) publicCatalog(q *request) (any, error) {
 		if len(offer.Periods) == 0 {
 			continue
 		}
-		summary = append(summary, api.PublicPlan{Plan: p.Plan, Name: p.Name, Devices: p.Devices, Quota: p.Quota, Description: p.Description, Offer: *offer})
+		summary = append(summary, api.PublicPlan{Plan: p.Plan, Name: p.Name, Devices: p.Devices, Bandwidth: p.Bandwidth, Quota: p.Quota, NameEN: p.NameEN, Description: p.Description, DescriptionEN: p.DescriptionEN, Offer: *offer})
 	}
 	return summary, nil
 }

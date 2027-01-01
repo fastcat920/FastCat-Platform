@@ -58,17 +58,20 @@ export function matches(rows: Condition[], values: Record<string, string | boole
 export function FieldFilter({
   fields,
   initial = [],
+  matchAny,
   apply,
   result,
   disabled = false,
 }: {
   fields: Fields
   initial?: Condition[]
-  apply: (rows: Condition[]) => Promise<void> | void
+  matchAny?: boolean
+  apply: (rows: Condition[], anyMatch: boolean) => Promise<void> | void
   result?: string
   disabled?: boolean
 }) {
   const slot = useContext(FilterSlot)
+  const [either, choose] = useState(false)
   const [saved, save] = useState(initial)
   const [draft, set] = useState<Row[]>()
   const { busy, run } = useTask()
@@ -84,7 +87,7 @@ export function FieldFilter({
   const commit = (rows: Row[]) =>
     run(async () => {
       const conditions = rows.map(({ field, op, value }) => ({ field, op, value: value.trim() }))
-      await apply(conditions)
+      await apply(conditions, conditions.length > 1 && either)
       save(conditions)
       set(undefined)
     })
@@ -98,7 +101,7 @@ export function FieldFilter({
       (typeof kind === 'object' ? (kind[value] ?? value) : value)
     )
   })
-  const summary = details.join(' · ')
+  const summary = details.join(matchAny ? ' 或 ' : ' · ')
   const trigger = (
     <div className="listFilter">
       <button
@@ -107,7 +110,10 @@ export function FieldFilter({
         title={summary || '过滤器'}
         aria-haspopup="dialog"
         disabled={disabled || busy}
-        onClick={() => set(saved.length ? saved.map((r) => ({ ...r, id: ++serial })) : [fresh()])}
+        onClick={() => {
+          choose(!!matchAny)
+          set(saved.length ? saved.map((r) => ({ ...r, id: ++serial })) : [fresh()])
+        }}
       >
         <Filter size={15} />
         过滤器{saved.length > 0 && <span>{saved.length}</span>}
@@ -146,7 +152,20 @@ export function FieldFilter({
               commit(draft)
             }}
           >
-            <small>仅显示同时满足所有条件的记录</small>
+            {matchAny === undefined ? (
+              <small>仅显示同时满足所有条件的记录</small>
+            ) : (
+              <label>
+                匹配方式
+                <select
+                  value={either ? 'any' : 'all'}
+                  onChange={(e) => choose(e.target.value === 'any')}
+                >
+                  <option value="all">满足全部条件</option>
+                  <option value="any">满足任一条件</option>
+                </select>
+              </label>
+            )}
             {draft.map(({ id, field, op, value }, i) => {
               const kind = fields[field][1]
               return (

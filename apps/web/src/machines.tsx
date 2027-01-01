@@ -29,7 +29,7 @@ import {
   Columns3,
   ChartNoAxesCombined,
 } from 'lucide-react'
-import { Card, Empty, Modal, Line, at, field, useApp, useTask } from './ui'
+import { Card, Empty, Modal, Line, field, useApp, useTask } from './ui'
 import type {
   Machine,
   MaintenancePlan,
@@ -209,7 +209,6 @@ export function MachineConsole() {
 }
 type DialogState =
   | { kind: 'columns' }
-  | { kind: 'install' }
   | { kind: 'ssh'; item: Machine }
   | { kind: 'updates'; items: Machine[] }
   | { kind: 'preview'; plan: MaintenancePlan }
@@ -279,8 +278,12 @@ function MachineList({
 
   const [dialog, open] = useState<DialogState>()
   const [login, setLogin] = useState(defaults)
+  const editedHost = useRef(false)
   useEffect(() => {
-    if (dialog?.kind !== 'create') setLogin(defaults)
+    if (dialog?.kind !== 'create') {
+      setLogin(defaults)
+      editedHost.current = false
+    }
   }, [dialog])
   const { api } = useApp()
   const { busy, run, submit } = useTask()
@@ -423,7 +426,6 @@ function MachineList({
       >
         检查更新
       </button>
-      <button onClick={() => open({ kind: 'install' })}>一键安装</button>
     </>
   )
   return (
@@ -651,7 +653,7 @@ function MachineList({
               }
               actions={(m) => (
                 <>
-                  {m.pending_until && <button onClick={() => view(m)}>一键安装</button>}
+                  {m.pending_until && <button onClick={() => view(m)}>继续安装</button>}
                   {m.prepared && <button onClick={() => open({ kind: 'create', item: m })}>编辑</button>}
                   {m.prepared && (
                     <button className="danger" onClick={() => open({ kind: 'discard', item: m })}>
@@ -792,11 +794,34 @@ function MachineList({
             </div>
           }
         >
+          {!dialog.item && !dialog.cloud && !dialog.pool && waiting.length > 0 && (
+            <details className="pendingHosts">
+              <summary>继续安装已添加的服务器（{waiting.length}）</summary>
+              <div className="stack">
+                {waiting.map((m) => (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    key={m.id}
+                    onClick={() => {
+                      if (!editedHost.current || window.confirm('有未保存的修改，确定放弃并继续安装？'))
+                        view(m)
+                    }}
+                  >
+                    {m.name} · {m.address}
+                  </button>
+                ))}
+              </div>
+            </details>
+          )}
           {dialog.item && dialog.item.pending_until > Date.now() / 1000 && (
             <p>保存后，之前的安装命令将失效。</p>
           )}
           <form
             id="prepareHost"
+            onChangeCapture={() => {
+              editedHost.current = true
+            }}
             className="stack"
             onSubmit={submit(async (f) => {
               const saved = await api.request<MachineInput>('/v1/admin/machines/prepare', {
@@ -871,27 +896,13 @@ function MachineList({
                 ，请核对公网地址。
               </small>
             )}
-            {!dialog.item && <InstallSettings value={login} onChange={setLogin} />}
-          </form>
-        </Modal>
-      )}
-      {dialog?.kind === 'install' && (
-        <Modal drawer title="一键安装" close={close}>
-          <div className="stack">
-            {!waiting.length && (
+            {!dialog.item && (
               <>
-                <Empty>暂无待安装服务器</Empty>
-                <button className="primary" onClick={() => open({ kind: 'create' })}>
-                  添加服务器
-                </button>
+                <InstallSettings value={login} onChange={setLogin} />
+                <small>添加后生成安装命令，也可稍后从服务器列表继续安装。</small>
               </>
             )}
-            {waiting.map((m) => (
-              <button key={m.id} onClick={() => open({ kind: 'reissue', item: m })}>
-                {m.name} · {m.address}
-              </button>
-            ))}
-          </div>
+          </form>
         </Modal>
       )}
       {dialog?.kind === 'discard' && (
@@ -998,6 +1009,7 @@ function AddMachine({
     let stopped = false
     let timer: number | undefined
     const poll = async () => {
+      // The panel determines expiration even if the browser clock differs.
       if (!document.hidden) {
         try {
           const status = await api.request<MachineOnboarding>('/v1/admin/machines/' + id + '/onboarding')
@@ -1060,7 +1072,7 @@ function AddMachine({
       )
     : ''
   return (
-    <Modal drawer title={issued ? '安装 Agent' : '一键安装'} close={close} locked={busy}>
+    <Modal drawer title={issued ? '安装 Agent' : '生成安装命令'} close={close} locked={busy}>
       {issued ? (
         <div className="stack">
           {settings}
@@ -1101,8 +1113,8 @@ function AddMachine({
           )}
           <small>
             {failed ? '暂时无法同步接入进度，正在重试。' : '正在等待接入，注册成功后自动同步。'}
-            凭证有效至 {at(issued.ticket.expires)}。目标服务器需使用 systemd 的 Linux amd64 或
-            arm64，并能通过 HTTPS 访问面板。
+            凭证有效至 {stamp(issued.ticket.expires)}（本地时间）。目标服务器需使用 systemd 的 Linux
+            amd64 或 arm64，并能通过 HTTPS 访问面板。
           </small>
           <button
             className="primary"
@@ -1171,9 +1183,26 @@ function AddMachine({
           })}
         >
           <strong>{existing.name}</strong>
-          {settings}
           <span>{existing.address}</span>
           <small>FastCat Agent · Linux amd64 / arm64</small>
+          {initial ? (
+            <details
+              className="pendingHosts"
+              onInvalidCapture={(e) => {
+                e.currentTarget.open = true
+              }}
+            >
+              <summary>
+                {ssh
+                  ? '本机 SSH · ' + user + '@' + (login.address || existing.address) + ' · 端口 ' + port
+                  : '命令安装 · 服务器终端'}{' '}
+                · 修改
+              </summary>
+              <div className="stack">{settings}</div>
+            </details>
+          ) : (
+            settings
+          )}
           {existing.initially_disabled && <p>注册后保持停用，可在服务器管理中启用。</p>}
           {existing.pending_until > Date.now() / 1000 && <p>生成新命令后，之前的安装命令将失效。</p>}
           <p className="caption">

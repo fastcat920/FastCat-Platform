@@ -14,7 +14,7 @@ func TestLanguageSwitch(t *testing.T) {
 		if err != nil || !p.relabel || a.selected != "fast" || a.page != "login" {
 			t.Fatal("form reset", err)
 		}
-		if code == "en" && p.title != "Sign in to FastCat" || code == "zh" && p.title != "登录 FastCat" {
+		if code == "en" && p.title != "Sign in to FastCat" || code == "zh" && p.title != "登录快猫" {
 			t.Fatal("language", p.title)
 		}
 		bytes, err := os.ReadFile(filepath.Join(a.dir, "language"))

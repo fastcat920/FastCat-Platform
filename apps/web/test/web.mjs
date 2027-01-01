@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { confirmDiscard } from './confirm-discard.mjs'
 import { randomBytes } from 'node:crypto'
 import { readFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -37,11 +38,23 @@ async function stepThrough(p, scope) {
   await items.nth(1).waitFor()
   const second = await items.nth(1).getAttribute('data-record')
   const modal = p.getByRole('dialog')
+  // Drawer navigation is synchronous, but each selected member loads its own
+  // entitlements. Verify both records before switching or capturing the panel.
+  const ready = async () => {
+    if (scope === 'members') {
+      await modal
+        .locator('.detailMetrics')
+        .getByText('剩余流量', { exact: true })
+        .waitFor({ timeout: 30000 })
+    }
+  }
   for (const width of [1230, 390]) {
     await p.setViewportSize({ width, height: 850 })
     await items.first().click()
+    await ready()
     await button(modal, '下一条').click()
     await modal.locator('.recordStep').getByText('2 /').waitFor()
+    await ready()
     await screenshot(p, scope + '-detail-' + width)
     await p.keyboard.press('Escape')
     await modal.waitFor({ state: 'hidden' })
@@ -87,9 +100,18 @@ async function create(mode = false, width = 1230, theme = 'light') {
     locale: 'zh-CN',
   })
   tab.setDefaultTimeout(8000)
-  tab.on('pageerror', (e) => errors.push(e.name))
+  // Report the phase when a resource failed. Never include query strings or record IDs.
+  tab.on('response', (response) => {
+    if (response.status() < 400) return
+    const path = new URL(response.url()).pathname
+    const area = path.match(/^\/v1\/(?:admin|user|public|account|client)(?:\/[a-z-]+)?(?=\/|$)/)?.[0]
+    console.warn('HTTP', phase, response.status(), area || response.request().resourceType())
+  })
+  tab.on('pageerror', (e) => errors.push(phase + ' ' + e.name))
   tab.on('console', (line) => {
-    if (line.type() === 'error') errors.push(line.text().slice(0, 50))
+    if (line.type() !== 'error') return
+    const status = line.text().match(/server responded with a status of (\d{3})/)
+    errors.push(phase + ' ' + (status ? 'HTTP ' + status[1] : line.text().slice(0, 50)))
   })
   await tab.route('**/*', (route) => {
     if (new URL(route.request().url()).origin !== web) {
@@ -161,20 +183,32 @@ try {
   await text(staff, '已发放 1 张优惠券')
   phase = 'coupons'
   await button(user, '刷新').click()
-  await text(user, '1 张可用')
-  await button(user, '我的').click()
+  await button(user, '商店').click()
+  await user
+    .locator('[aria-label="优惠券"][aria-description="1 张可用"] .memberUnread')
+    .filter({ hasText: /^1$/ })
+    .waitFor()
   await button(user, '优惠券').click()
   await button(user, '去使用').click()
   await text(user, '¥17.10')
   phase = 'cycle'
   await user.getByRole('button', { name: /^年付/ }).click()
   await text(user, '¥143.64')
-  await text(user, '−¥15.96')
+  const price = user.locator('.memberConfirmation details.priceBreakdown')
+  await price.locator('summary').filter({ hasText: '已优惠 ¥15.96' }).click()
+  await text(price, '−¥15.96')
   await screenshot(user, 'mobile-checkout')
   phase = 'submit'
   await button(user, '提交订单').click()
   await button(user, '模拟支付').click()
-  await text(user, '已支付')
+  await user.getByText('已完成',{exact:true}).filter({visible:true}).first().waitFor()
+  await user.locator('button.viewOrder').first().click()
+  await text(user, '订单详情')
+  assert.equal(await user.locator('.memberShell aside').isVisible(),false)
+  await user.goBack()
+  await user.locator('button.viewOrder').first().waitFor()
+  await user.goBack()
+  await button(user, '返回商店').click()
   await button(user, '首页').click()
   await text(user, '飞跃计划')
   await text(user, '已支付 · ¥143.64')
@@ -183,16 +217,16 @@ try {
   await user.setViewportSize({ width: 1280, height: 880 })
   await user.emulateMedia({ colorScheme: 'dark' })
   await screenshot(user, 'dark-home')
-  await button(user, '我的').click()
+  await button(user, '商店').click()
   await button(user, '优惠券').click()
   await text(user, '已使用')
   assert.equal(await button(user, '去使用').count(), 0)
   await button(user, '我的').click()
-  await button(user, '设备与账户').click()
-  await text(user, '暂无设备，登录客户端后即可管理')
+  await user.getByRole('button', { name: /^设备管理/ }).click()
+  await text(user, '暂无设备记录')
   phase = 'wallet'
   await button(user, '我的').click()
-  await button(user, '钱包').click()
+  await user.getByRole('button', { name: /^钱包余额/ }).click()
   await button(user, '充值').click()
   await user.locator('[name=amount]').fill('12.34')
   await button(user.getByRole('dialog'), '充值').click()
@@ -202,9 +236,10 @@ try {
   await user.getByRole('dialog').waitFor({ state: 'hidden' })
   await text(user, '订单已更新')
   await button(user, '我的').click()
-  await button(user, '钱包').click()
+  await user.getByRole('button', { name: /^钱包余额/ }).click()
   phase = 'balance'
   await text(user, '¥12.34')
+  await button(user, '收支明细').click()
   await user.locator('.line', { hasText: '充值' }).filter({ hasText: '¥12.34' }).waitFor()
   await navigate(staff, '工作概览')
   phase = 'receipts'
@@ -228,7 +263,7 @@ try {
   await text(staff, '未提供渠道明细，未核对')
   await screenshot(staff, 'reconcile')
   await navigate(staff, '优惠券')
-  await button(staff, '快速发放').click()
+  await button(staff, '直接发放').click()
   await staff.getByLabel('收件邮箱').fill(email + '\n' + email)
   await staff.getByLabel('券名').fill('定向试用')
   phase = 'recipient count'
@@ -258,8 +293,10 @@ try {
   await staff.getByRole('button', { name: '新建分类', exact: true }).click()
   await staff.locator('dialog input[name=name]').fill('客户端')
   await staff.getByRole('button', { name: '保存分类', exact: true }).click()
-  await staff.locator('.guideCategory').first().waitFor()
+  await staff.getByRole('dialog', { name: '新建分类' }).waitFor({ state: 'hidden' })
+  await staff.locator('.guideCategory').filter({ hasText: '客户端' }).first().waitFor()
   await staff.keyboard.press('Escape')
+  await staff.getByRole('dialog').waitFor({ state: 'hidden' })
   await button(staff, '新建文档').click()
   await staff.locator('dialog select').first().selectOption({ label: '客户端' })
   await staff.getByLabel('标题', { exact: true }).fill('流量重置时间')
@@ -283,8 +320,8 @@ try {
   await staff.locator('tr:has(.docTitle)').filter({ hasText: '流量重置时间' }).waitFor()
   assert.equal(await staff.locator('summary').filter({ hasText: '公告分类测试' }).count(), 0)
   await button(user, '我的').click()
-  await button(user, '文档').click()
-  await user.locator('summary').filter({ hasText: '流量重置时间' }).click()
+  await button(user, '使用文档').click()
+  await user.locator('.guideLink').filter({ hasText: '流量重置时间' }).click()
   await text(user, '请在首页查看下一次流量重置的日期。')
   phase = 'support'
   const seat = await create(true)
@@ -317,14 +354,21 @@ try {
   assert.equal(await seat.locator('textarea').inputValue(), '请在首页查看下一次流量重置的日期。')
   await button(seat, '发送').click()
   await user.setViewportSize({ width: 390, height: 850 })
-  await button(user, '我的').click()
+  await button(user,'返回使用文档').click()
+  await button(user,'返回我的').click()
+  await button(user, '首页').click()
   await user.getByRole('button', { name: /^在线客服/ }).click()
   await text(user, '请在首页查看下一次流量重置的日期。')
   await user.locator('.chatLine .quoteStrip').filter({ hasText: '手机流量什么时候重置' }).click()
   assert.equal(await seat.getByText(/工单/).count(), 0)
   assert.equal(await user.getByText(/工单/).count(), 0)
   phase = 'consent'
-  await button(user, '授权客服诊断').click()
+  assert.equal(await button(user, '授权客服诊断').count(), 0)
+  const requestText = '为排查问题，请在会话中授权客服诊断。授权 5 分钟，可随时撤销。'
+  await seat.locator('.deskChat textarea').fill(requestText)
+  await button(seat, '发送').click()
+  await text(user, requestText)
+  assert.equal(await button(user, '允许查看 5 分钟').count(), 0)
   await button(user, '允许查看 5 分钟').click()
   await button(seat, '查看诊断').click()
   await seat.locator('.summaryInfo').filter({ hasText: '飞跃计划' }).waitFor()
@@ -347,19 +391,21 @@ try {
   assert.equal(await button(seat, '查看诊断').isDisabled(), true)
   await button(seat, '结束会话').click()
   await text(user, '会话已结束，发送新消息可重新咨询')
-  await button(user, '5 分').click()
-  await button(user, '提交评价').click()
-  await text(user, '已评价 5 分，感谢反馈。')
+  assert.equal(await button(user, '提交评价').count(), 0)
+  assert.equal(await button(user, '5 分').count(), 0)
   await navigate(staff, '操作审计')
   await staff.locator('.listFilter > button').first().click()
   await staff.getByLabel('字段名').selectOption('action')
   await staff.getByLabel('欲检索内容').fill('diagnose')
   await button(staff, '检索').click()
-  await staff
-    .locator('.recordGrid')
-    .getByText(/revoke diagnose/)
-    .first()
-    .waitFor()
+  const auditRow = staff.locator('.recordGrid tbody tr').filter({ hasText: '撤回客服诊断授权' }).first()
+  await auditRow.waitFor()
+  assert.equal(await button(auditRow, '操作').count(), 0)
+  await button(auditRow, '详情').click()
+  const auditDrawer = staff.getByRole('dialog', { name: '审计详情' })
+  await auditDrawer.getByText('revoke diagnose', { exact: true }).waitFor()
+  await button(auditDrawer, '关闭').click()
+  await auditDrawer.waitFor({ state: 'hidden' })
   phase = 'cloud navigation and retired bookmarks'
   const form = staff.getByRole('dialog')
   const activeCloud = staff.locator(
@@ -444,7 +490,9 @@ try {
   await staff.getByLabel('服务器名称').fill('新加坡 02')
   await button(staff.getByRole('dialog'), '保存').click()
   await pendingHost.getByText('新加坡 02').waitFor()
-  await button(staff, '一键安装').click()
+  assert.equal(await button(staff, '一键安装').count(), 0)
+  await button(staff, '添加服务器').click()
+  await staff.getByText(/继续安装已添加的服务器/).click()
   await staff
     .getByRole('dialog')
     .getByText(/新加坡 02/)
@@ -522,6 +570,14 @@ try {
       await button(staff, '添加支付方式').waitFor()
       if (await button(staff, '添加支付方式').isDisabled()) {
         await text(staff, '当前服务已配置其他收银台。切换前请先停用该服务的收款配置。')
+        let order = ['0', '1']
+        await staff.route('**/v1/admin/epay/sort', async (route) => {
+          const { before, after } = route.request().postDataJSON()
+          assert.deepEqual(before, order)
+          assert.deepEqual(after, [...order].reverse())
+          order = after
+          await route.fulfill({ json: { ok: true } })
+        })
         await staff.route('**/v1/admin/epay', async (route) => {
           const response = await route.fetch()
           const methods = ['支付宝', '微信支付'].map((name, i) => ({
@@ -534,10 +590,22 @@ try {
             url: 'https://pay.example.invalid',
             origin: 'https://board.example.invalid',
           }))
-          await route.fulfill({ response, json: { external: false, methods } })
+          await route.fulfill({
+            response,
+            json: { external: false, methods: order.map((i) => methods[Number(i)]) },
+          })
         })
         await button(staff.locator('.card'), '刷新').click()
+        const grips = table.locator('.guideGrip')
+        await grips.first().waitFor()
+        assert.equal(await button(staff, '支付方式排序').count(), 0)
+        await grips.first().dragTo(grips.last())
+        await table.locator('tbody tr').first().getByText('微信支付', { exact: true }).first().waitFor()
+        await grips.first().press('ArrowDown')
+        await table.locator('tbody tr').first().getByText('支付宝', { exact: true }).first().waitFor()
+        assert.deepEqual(order, ['0', '1'])
       }
+      assert.equal(await staff.getByText('默认渠道').count(), 0)
       await button(staff, '添加支付方式').click()
       await dialog.getByLabel('显示名称').waitFor()
       await button(dialog, '关闭').click()
@@ -545,6 +613,10 @@ try {
     await table.locator('tbody tr').first().waitFor()
     if (id === 'plans') {
       await table.getByText('用户数', { exact: true }).waitFor()
+      assert.ok(
+        await table.evaluate((grid) => grid.scrollWidth <= grid.clientWidth + 1),
+        'plan columns fit at desktop width',
+      )
       await button(staff, '订单设置').click()
       await dialog.getByLabel('允许有效期内更换套餐').waitFor()
       await screenshot(staff, 'policy')
@@ -569,10 +641,12 @@ try {
       await button(dialog, '关闭').click()
       assert.equal(await button(table, '详情').count(), 0)
     } else if (id !== 'users') {
-      if (id === 'payments') await button(table, '操作').first().click()
-      else await table.locator('[data-record]').first().click()
       if (id === 'payments') await button(table, '编辑').first().click()
-      if (id === 'plans') await dialog.getByText('周期定价').waitFor()
+      else await table.locator('[data-record]').first().click()
+      if (id === 'plans') {
+        await staff.getByRole('dialog', { name: '编辑套餐' }).waitFor()
+        await dialog.getByText('周期定价').waitFor()
+      }
       await button(dialog, '关闭').click()
     }
   }
@@ -607,6 +681,17 @@ try {
   await dialog.waitFor({ state: 'hidden' })
   await navigate(staff, '套餐管理')
   await button(staff, '新建套餐').click()
+  await dialog.getByLabel('套餐编号').fill('remove-me')
+  await dialog.getByLabel('套餐名称').fill('临时套餐')
+  await dialog.locator('[name=quota]').fill('20')
+  await dialog.locator('[name=count]').fill('2')
+  await button(dialog, '保存').click()
+  const disposable = staff.locator('.recordGrid tbody tr').filter({ hasText: '临时套餐' })
+  await button(disposable, '删除').click()
+  await staff.getByRole('dialog', { name: '删除套餐' }).waitFor()
+  await button(dialog, '确认删除').click()
+  await disposable.waitFor({ state: 'detached' })
+  await button(staff, '新建套餐').click()
   await dialog.getByLabel('套餐编号').fill('saver')
   await dialog.getByLabel(/套餐测试组/).check()
   await dialog.locator('[name=period1]').fill('30')
@@ -622,15 +707,33 @@ try {
   await button(staff, '确认保存').click()
   await text(staff, '线路授权已保存')
   await button(dialog, '关闭').click()
-  await button(saver, '操作').click()
-  await button(saver, '编辑套餐').click()
+  assert.equal(await saver.locator('td').first().innerText(), 'saver')
+  assert.equal(await saver.locator('td').first().getAttribute('data-title'), 'ID')
+  assert.deepEqual(await saver.locator('td[data-title="操作"] button').allTextContents(), [
+    '编辑',
+    '删除',
+  ])
+  assert.equal(await button(saver, '价格试算').count(), 0)
+  assert.equal(await button(saver, '详情').count(), 0)
+  assert.ok(await button(saver, '删除').isEnabled())
+  await button(saver, '编辑').click()
   assert.equal(await dialog.locator('[name=period1]').inputValue(), '30')
   assert.ok(await dialog.getByLabel(/套餐测试组/).isChecked())
   assert.equal(await dialog.getByLabel('套餐名称').inputValue(), '轻量计划')
   assert.equal(await dialog.getByLabel('套餐等级').inputValue(), '2')
+  const sync = dialog.locator('[name=syncExisting]')
+  await dialog.getByLabel(/强制更新到用户/).waitFor()
+  assert.equal(await dialog.getByText(/同一设备在同一落地/).count(), 0)
+  assert.equal(await sync.isChecked(), false)
+  await dialog.locator('[name=bandwidth]').fill('75')
+  await dialog.getByText(/带宽 不限速 → 75 Mbps/).waitFor()
+  await sync.check()
+  await dialog.getByText(/之前保留的旧值也会更新/).waitFor()
+  await sync.uncheck()
   phase = 'plan change and wallet credit'
   assert.equal(await dialog.locator('[name=visible],[name=renewable]').count(), 0)
-  await button(dialog, '关闭').click()
+  await confirmDiscard(staff, () => button(dialog, '关闭').click())
+  await dialog.waitFor({ state: 'hidden' })
   const sale = saver.getByRole('switch', { name: '轻量计划 销售状态' })
   const renew = saver.getByRole('switch', { name: '轻量计划 允许续费' })
   assert.equal(await sale.isChecked(), false)
@@ -640,18 +743,33 @@ try {
   assert.equal(await renew.isChecked(), false)
   await renew.click()
   await saver.locator('[role=switch]:checked').nth(1).waitFor()
-  await button(saver, '操作').click()
-  await button(saver, '编辑套餐').click()
+  assert.ok(await button(saver, '删除').isDisabled())
+  await button(saver, '轻量计划').click()
+  assert.equal(await dialog.locator('[name=bandwidth]').inputValue(), '0')
+  await dialog.getByLabel(/强制更新到用户/).waitFor()
+  assert.equal(await dialog.getByText(/同一设备在同一落地/).count(), 0)
+  assert.equal(await sync.isChecked(), false)
   await button(dialog, '保存').click()
   await dialog.waitFor({ state: 'hidden' })
   await saver.locator('[role=switch]:checked').nth(1).waitFor()
-  phase = 'plan details'
-  await stepThrough(staff, 'plans')
+  phase = 'compact plan editor'
+  await staff.setViewportSize({ width: 375, height: 812 })
+  await staff.locator('.recordGrid.byRow').waitFor()
+  assert.deepEqual(await saver.locator('td[data-title="操作"] button').allTextContents(), [
+    '编辑',
+    '删除',
+  ])
+  await button(saver, '轻量计划').click()
+  assert.equal(await dialog.getByLabel('套餐名称').inputValue(), '轻量计划')
+  await button(dialog, '关闭').click()
+  await dialog.waitFor({ state: 'hidden' })
+  await staff.setViewportSize({ width: 1230, height: 850 })
   phase = 'change checkout'
+  await button(user,'返回首页').click()
   await button(user, '刷新').click()
   await button(user, '商店').click()
   await button(user.locator('.card').filter({ hasText: '轻量计划' }), '立即购买').click()
-  const checkout = user.getByRole('dialog')
+  const checkout = user.locator('.memberConfirmation')
   await checkout.locator('select').selectOption('-')
   await text(checkout, '变更')
   await text(checkout, '−¥30.00')
@@ -661,8 +779,9 @@ try {
   await button(checkout, '提交订单').click()
   await checkout.waitFor({ state: 'hidden' })
   await text(user, '订单已更新')
+  await button(user,'返回商店').click()
   await button(user, '我的').click()
-  await button(user, '钱包').click()
+  await user.getByRole('button', { name: /^钱包余额/ }).click()
   phase = 'wallet credit'
   await text(user, '¥125.98')
   phase = 'change order record'
@@ -685,10 +804,10 @@ try {
     .locator('strong')
     .filter({ hasText: /^¥0\.00$/ })
     .waitFor()
-  assert.deepEqual(await row.locator('td[data-title="应付"], td[data-title="实付"]').allTextContents(), [
-    '¥0.00',
-    '¥0.00',
-  ])
+  assert.deepEqual(
+    await row.locator('td[data-title="订单金额"], td[data-title="实际收款"]').allTextContents(),
+    ['¥0.00', '¥0.00'],
+  )
   const receipt = await row.locator('.orderNumber').getAttribute('title')
   assert.match(receipt, /^\d{25}$/)
   await staff.locator('.listFilter > button').first().click()
@@ -707,6 +826,7 @@ try {
   assert.equal(await staff.getByLabel('欲检索内容').first().inputValue(), 'change')
   await staff.mouse.click(55, 185)
   await dialog.waitFor({ state: 'hidden' })
+  await button(user,'返回我的').click()
   await button(user, '首页').click()
   await user.locator('.memberPlan').waitFor()
   assert.equal(
@@ -719,12 +839,14 @@ try {
   await button(user, '商店').click()
   await button(user, '续费套餐').click()
   await text(checkout, '续费')
-  await button(checkout, '关闭').click()
+  await button(user, '返回商店').click()
   phase = 'reload and server-side logout'
   for (const p of [user, staff, seat]) {
     const member = p === user
     const name = member ? 'fcp.member.v1' : 'fcp.staff.v1'
-    const pageName = await p.locator('nav [aria-current=page]').innerText()
+    // Unread counts arrive separately from the active navigation label.
+    const active = p.locator('nav [aria-current=page]')
+    const pageName = (await active.getAttribute('aria-label')) || (await active.innerText())
     assert.ok(
       await p.evaluate(async (name) => {
         if (localStorage.length || document.cookie || sessionStorage.length !== 1) return false
@@ -761,15 +883,21 @@ try {
     const identity = p.waitForResponse(web + (member ? '/v1/account' : '/v1/admin/me'))
     await p.reload()
     assert.equal((await identity).status(), 200)
-    await button(p, '退出登录').waitFor()
-    assert.equal(await p.locator('nav [aria-current=page]').innerText(), pageName)
+    if (!member) await button(p, '退出登录').waitFor()
+    await active.and(button(p, pageName)).waitFor()
+    assert.equal((await active.getAttribute('aria-label')) || (await active.innerText()), pageName)
     if (p === seat) assert.equal(await p.locator('nav button').count(), 4)
     let logoutRenewals = 0
     p.on('request', (request) => {
       if (request.url() === web + '/v1/admin/session/renew') logoutRenewals++
     })
     const done = p.waitForResponse(web + (member ? '/v1/auth/logout' : '/v1/admin/logout'))
-    await button(p, '退出登录').click()
+    if (member) {
+      await button(p, '我的').click()
+      await button(p, '账号信息').click()
+      await button(p.locator('.accountExit'), '退出登录').click()
+      await button(p.getByRole('dialog'), '退出登录').click()
+    } else await button(p, '退出登录').click()
     assert.equal((await done).status(), 200)
     await button(p, '登录').waitFor()
     assert.equal(logoutRenewals, 0, 'logout triggered a concurrent session renewal')
@@ -802,7 +930,7 @@ try {
   await user.locator('[name=password]').fill(changed)
   await button(user, '登录').click()
   await button(user, '我的').click()
-  await button(user, '设备与账户').click()
+  await button(user, '账号信息').click()
   phase = 'avatar'
   await user.getByRole('button', { name: /更换头像/ }).click()
   const buffer = await user.locator('dialog header').screenshot({ type: 'png' })

@@ -1,0 +1,211 @@
+{
+  "scope": "local-only",
+  "packages": {
+    "version": "0.1.0",
+    "build": 71,
+    "bootstrap_sha256": "dc7ae7e84e71bc99a97bfc053cb9901d1865e8edf0a6c2bbe1619b623191cdf1",
+    "catalog_sha256": "4e2b6772578d832984beeea44de81f3d96bb78a4b5a567c7b3859ed279de61d5",
+    "targets": [
+      "android",
+      "desk",
+      "ios",
+      "linux-amd64",
+      "linux-arm64",
+      "macos-amd64",
+      "macos-arm64",
+      "macvpn-amd64",
+      "macvpn-arm64",
+      "tvos",
+      "windows-amd64",
+      "windows-arm64"
+    ],
+    "android_abi": [
+      "arm64-v8a",
+      "armeabi-v7a",
+      "x86_64"
+    ],
+    "android_archives": [
+      "arm64",
+      "armv7",
+      "universal",
+      "x64"
+    ],
+    "minimum_os": {
+      "ios": "15.0",
+      "tvos": "17.0",
+      "desk": "15.0",
+      "macos": "12.0",
+      "macvpn": "12.0"
+    },
+    "extensions": [
+      "ios",
+      "macvpn-amd64",
+      "macvpn-arm64",
+      "tvos"
+    ]
+  },
+  "clients": {
+    "build": 72,
+    "document_digests": {
+      "fresh": "7aea705c5e71f603e321e662040bc4b0740abfe886a5c0bb83f8c3464b460f07",
+      "resume": "079fdcf174ef7969d0a756eee6c4980899a33a80ef697efc40d9b6b68ce1746e"
+    },
+    "latency": [
+      "number",
+      "icon"
+    ],
+    "coverage": [
+      "android-app",
+      "ios-simulator",
+      "tvos-simulator",
+      "macos-app",
+      "linux-gtk-container",
+      "windows-controller"
+    ]
+  },
+  "android_vpn": {
+    "build": 70,
+    "environment": "emulator-test-routes",
+    "probes": [
+      "DNS",
+      "A",
+      "AAAA",
+      "TCP4",
+      "UDP4",
+      "TCP6",
+      "UDP6"
+    ],
+    "background_change_seconds": 298,
+    "disconnected": true
+  },
+  "desk": {
+    "build": 73,
+    "environment": "ios-simulator",
+    "steps": [
+      "ask",
+      "claim",
+      "allow",
+      "inspect",
+      "apply",
+      "finish"
+    ]
+  },
+  "regression": {
+    "integration_tests": [
+      "WebAndQR",
+      "ResourceBroker",
+      "ResourceLifecycle",
+      "StoreLifecycle",
+      "Website",
+      "Enrollment",
+      "ScopedCouponBatch",
+      "RefundAndReconcile",
+      "RecoverAndChange",
+      "MemberLifecycle",
+      "RegistrationRace",
+      "Authz",
+      "TwoDevices",
+      "DisconnectedExpiry",
+      "AbandonedLease",
+      "NoticeRecovery",
+      "LineBilling",
+      "DeploymentReview",
+      "PathBindingRevision",
+      "MemberRegistration",
+      "SpoolAndPeriod",
+      "QuotaAndRevocation",
+      "ProofBindsBodyAndPath",
+      "ManagedPaths",
+      "Publication",
+      "StaffRoles",
+      "NamedManagerRecovery",
+      "ChatDesk",
+      "TerminalSupport",
+      "TicketHandoff"
+    ],
+    "runs_per_test": 2,
+    "web": "chrome",
+    "cutovers": [
+      {
+        "scenario": "rollback",
+        "accounts": 5000,
+        "waves": [
+          500,
+          2500,
+          5000
+        ],
+        "restored_tables": 58,
+        "rebound_devices": 3,
+        "balance_change_cents": -5040,
+        "commission_change_cents": -360,
+        "wire_bytes": 9216,
+        "rates_bp": [
+          10000,
+          12501,
+          8000
+        ],
+        "billed_bytes": 9369,
+        "recipients": 3,
+        "refunds": 3,
+        "resolved": 3,
+        "suspended": 1,
+        "returned_accounts": 5000
+      },
+      {
+        "scenario": "release",
+        "accounts": 5000,
+        "waves": [
+          500,
+          2500,
+          5000
+        ],
+        "restored_tables": 58,
+        "rebound_devices": 3,
+        "balance_change_cents": -5040,
+        "commission_change_cents": -360,
+        "wire_bytes": 9216,
+        "rates_bp": [
+          10000,
+          12501,
+          8000
+        ],
+        "billed_bytes": 9369,
+        "recipients": 3,
+        "refunds": 3,
+        "resolved": 3,
+        "suspended": 1,
+        "archived_accounts": 5000
+      }
+    ],
+    "pool": {
+      "repeats": 3,
+      "peak": 256,
+      "acquired": 258,
+      "released": 258
+    },
+    "linux_tun_runs": 2,
+    "campaign": {
+      "email": 1,
+      "explicit_all": 40831,
+      "duplicates": 0
+    },
+    "backup_check": true
+  },
+  "upgrade": {
+    "environment": "android-emulator",
+    "previous": 65,
+    "installed": 66,
+    "served_revisions": [
+      1,
+      2,
+      3
+    ],
+    "package_requests": 1
+  },
+  "inventory": {
+    "commit": "c3b21436d63803e69d4bb20b7114ab5d47af4df4",
+    "signed_release": false,
+    "services": 14,
+    "client_artifacts": 15
+  }
+}

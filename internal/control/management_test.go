@@ -57,6 +57,25 @@ func TestLineBilling(t *testing.T) {
 	var raw, billed, used int64
 	must(t, f.db.QueryRow(ctx, "SELECT sum(up+down),sum(billed),(SELECT used FROM accounts WHERE email=$1) FROM usage_batches", mail).Scan(&raw, &billed, &used))
 	expect(t, raw == 104 && billed == 105 && billed == used, "raw=%d charged=%d balance=%d", raw, billed, used)
+	var traffic struct {
+		Used int64
+		Days []struct{ Up, Down, Billed int64 }
+	}
+	must(t, c.Do(ctx, "GET", "/v1/account/traffic", nil, &traffic))
+	var up, down, charged int64
+	for _, d := range traffic.Days {
+		up += d.Up
+		down += d.Down
+		charged += d.Billed
+	}
+	expect(t, traffic.Used == used && up == raw && down == 0 && charged == billed, "member traffic mismatch")
+	other := f.device(t)
+	expect(t, other.Do(ctx, "GET", "/v1/account/traffic", nil, &traffic) != nil, "anonymous traffic access")
+	must(t, f.admin.Do(ctx, "POST", "/v1/admin/accounts", api.NewAccount{Email: "traffic@example.invalid", Password: pass, Plan: "test", Expires: time.Now().Unix() + 3600}, nil))
+	_, err = other.Login(ctx, "traffic@example.invalid", pass, "other")
+	must(t, err)
+	must(t, other.Do(ctx, "GET", "/v1/account/traffic", nil, &traffic))
+	expect(t, traffic.Used == 0 && len(traffic.Days) == 0, "another account leaked traffic")
 	v.Enabled = false
 	expect(t, set(v) != nil, "removing only line")
 	f.backupLine(t, "test")

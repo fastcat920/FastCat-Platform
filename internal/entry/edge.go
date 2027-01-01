@@ -3,6 +3,7 @@ package entry
 import (
 	"crypto/tls"
 	"errors"
+	"fastcat.local/platform/internal/devicegeo"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -111,6 +112,9 @@ func Handler(origins map[string]string, static, backend http.Handler) (http.Hand
 }
 
 func Proxy(address string, transport http.RoundTripper) (http.Handler, error) {
+	return ProxyWithPeers(address, transport, nil)
+}
+func ProxyWithPeers(address string, transport http.RoundTripper, trusted devicegeo.Proxies) (http.Handler, error) {
 	origin, ok := Origin(address, true)
 	if !ok {
 		return nil, errors.New("upstream requires HTTPS or loopback HTTP")
@@ -128,7 +132,15 @@ func Proxy(address string, transport http.RoundTripper) (http.Handler, error) {
 			// Preserve the bytes of signed callback queries. Never forward cookies
 			// or an untrusted claim about a browser's network address.
 			p.Out.URL.RawQuery = p.In.URL.RawQuery
-			for _, key := range []string{"Cookie", "X-Real-IP", "X-Original-URL", "X-Rewrite-URL", "Proxy-Authorization"} {
+			p.Out.Header.Del("X-Forwarded-For")
+			// Send a single canonical source to the local panel for device-authenticated APIs only.
+			if len(trusted) > 0 && p.In.Header.Get("X-FCP-Platform") != "" && p.In.Header.Get("X-FCP-Proof") != "" && p.In.Header.Get("Authorization") != "" &&
+				!strings.HasPrefix(p.In.URL.Path, "/v1/admin/") && !strings.HasPrefix(p.In.URL.Path, "/v1/agent/") && !strings.HasPrefix(p.In.URL.Path, "/v1/web/") {
+				if peer := trusted.Source(p.In); peer.IsValid() {
+					p.Out.Header.Set("X-Forwarded-For", peer.String())
+				}
+			}
+			for _, key := range []string{"Cookie", "CF-Connecting-IP", "X-Real-IP", "X-Original-URL", "X-Rewrite-URL", "Proxy-Authorization"} {
 				p.Out.Header.Del(key)
 			}
 		},

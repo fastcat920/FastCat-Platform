@@ -42,6 +42,9 @@ func (m *Engine) applyTools(t toolSettings) {
 	l.mu.Unlock()
 	if p := m.policy.stack; p != nil {
 		p.SetNoAAAA(t.NoAAAA || t.NoIPv6)
+		if !m.sess.Tools.sameDNS(t) {
+			p.SetResolver(t.realLookup(m.active))
+		}
 	}
 }
 
@@ -56,7 +59,7 @@ func (m *Engine) syncTools(b json.RawMessage) (any, error) {
 		return nil, invalid
 	}
 	t := *x.Tools
-	if (t.Mode != "" && t.Mode != "rule" && t.Mode != "global") || len(t.Rules) > 64 || (t.DNS == "" && (t.Fallback != "" || t.Bootstrap != "")) {
+	if (t.Mode != "" && t.Mode != "rule" && t.Mode != "global") || len(t.Rules) > 64 || t.normalizeDNS() != nil {
 		return nil, invalid
 	}
 	for _, r := range t.Rules {
@@ -64,26 +67,25 @@ func (m *Engine) syncTools(b json.RawMessage) (any, error) {
 			return nil, invalid
 		}
 	}
-	for i, raw := range []string{t.DNS, t.Fallback, t.Bootstrap} {
-		if _, err := resolverList(raw, t.NoIPv6, i == 2); err != nil {
-			return nil, err
-		}
-	}
 	m.installTools(t)
 	return map[string]bool{"ok": true}, nil
 }
 func checkResolvers(b json.RawMessage) (any, error) {
 	var x struct {
-		DNS, Fallback, Bootstrap string
-		NoIPv6                   bool
+		DNS, Fallback, Bootstrap, ProxyDNS, DNSMode string
+		DNSDisabled                                 bool
+		NoIPv6                                      bool
 	}
 	if json.Unmarshal(b, &x) != nil {
 		return nil, invalid
 	}
-	if strings.TrimSpace(x.DNS) == "" && strings.TrimSpace(x.Fallback+x.Bootstrap) != "" {
+	if x.DNSMode != "" && x.DNSMode != "fake-ip" && x.DNSMode != "redir-host" {
+		return nil, invalid
+	}
+	if strings.TrimSpace(x.DNS) == "" && (strings.TrimSpace(x.Fallback+x.Bootstrap+x.ProxyDNS) != "" || x.DNSMode != "" && !x.DNSDisabled) {
 		return map[string]any{"field": "dns", "index": 1, "reason": "请填写主 DNS"}, nil
 	}
-	for i, raw := range []string{x.DNS, x.Fallback, x.Bootstrap} {
+	for i, raw := range []string{x.DNS, x.Fallback, x.Bootstrap, x.ProxyDNS} {
 		if _, err := resolverList(raw, x.NoIPv6, i == 2); err == nil {
 			continue
 		}
@@ -107,7 +109,7 @@ func checkResolvers(b json.RawMessage) (any, error) {
 				break
 			}
 		}
-		return map[string]any{"field": []string{"dns", "fallback", "bootstrap"}[i], "index": max(1, n), "reason": reason}, nil
+		return map[string]any{"field": []string{"dns", "fallback", "bootstrap", "proxyDNS"}[i], "index": max(1, n), "reason": reason}, nil
 	}
 	return map[string]bool{"ok": true}, nil
 }

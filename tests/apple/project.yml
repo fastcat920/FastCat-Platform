@@ -1,0 +1,100 @@
+name: FastCatPreview
+options:
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    GENERATE_INFOPLIST_FILE: YES
+    CURRENT_PROJECT_VERSION: 1
+    MARKETING_VERSION: "1.0"
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: 1
+    SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+targets:
+  FastCatPreview:
+    type: application
+    platform: iOS
+    sources:
+      - path: ../../apps/apple/Shared
+        excludes: [Core.swift, Terminal.h]
+      - path: ../../apps/apple/Client
+        excludes: [Client.swift, VPN.swift]
+      - path: ../../design/icons/service
+        buildPhase: resources
+      - ../../apps/apple/UI
+      - ../../apps/apple/Conversation
+      - Preview
+      - path: ../../design/brand/drawable-nodpi/fastcat_logo.png
+        buildPhase: resources
+      - path: ../../design/i18n/client.en.json
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.iosreview
+        INFOPLIST_KEY_CFBundleDisplayName: 快猫演示
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+  InterfaceTests:
+    type: bundle.ui-testing
+    deploymentTarget: "17.0"
+    platform: iOS
+    sources: [InterfaceTests]
+    dependencies:
+      - target: FastCatPreview
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.iosreview.tests
+        TEST_TARGET_NAME: FastCatPreview
+  FastCatStaffPreview:
+    type: application
+    platform: iOS
+    sources:
+      - path: ../../apps/apple/Shared
+        excludes: [Core.swift, Terminal.h]
+      - ../../apps/apple/UI
+      - path: ../../apps/apple/Conversation
+        excludes: [SupportExercise.swift]
+      - ../../apps/apple/Desk/DeskCache.swift
+      - Preview/Fixture.swift
+      - Staff
+      - path: ../../design/brand/drawable-nodpi/fastcat_logo.png
+        buildPhase: resources
+      - path: ../../design/i18n/client.en.json
+        buildPhase: resources
+    settings:
+      base:
+        SUPPORTED_PLATFORMS: iphonesimulator
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.iosreview.staff
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) FCP_DESK"
+        INFOPLIST_KEY_CFBundleDisplayName: 客服会话演示
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+  StaffInterfaceTests:
+    type: bundle.ui-testing
+    deploymentTarget: "17.0"
+    platform: iOS
+    sources: [InterfaceTests]
+    dependencies:
+      - target: FastCatStaffPreview
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.iosreview.staff.tests
+        TEST_TARGET_NAME: FastCatStaffPreview
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) FCP_DESK"
+schemes:
+  FastCatStaffPreview:
+    build:
+      targets:
+        FastCatStaffPreview: all
+        StaffInterfaceTests: [test]
+    test:
+      targets: [StaffInterfaceTests]
+  FastCatPreview:
+    build:
+      targets:
+        FastCatPreview: all
+        InterfaceTests: [test]
+    test:
+      targets: [InterfaceTests]

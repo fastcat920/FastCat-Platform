@@ -1,6 +1,11 @@
 package com.fastcat.platform.fastcat
 
 import android.app.ActivityManager
+import android.util.Base64
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -12,19 +17,22 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.View
 import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
 
-private fun LinearLayout.toolToggle(name: String, on: Boolean) =
-    slot(
-        Switch(context).apply {
-            text = name
-            minHeight = context.dp(48)
-            setTextColor(context.ink)
-            isChecked = on
-        }
-    )
+private fun LinearLayout.toolToggle(name: String, on: Boolean, icon: Int = 0): Switch {
+    val toggle = Switch(context).apply {
+        text = name
+        minHeight = context.dp(FCLayout.menu)
+        setTextColor(context.ink)
+        isChecked = on
+    }
+    if (icon == 0) slot(toggle)
+    else settingsRow(icon) { slot(toggle, 0, AUTO, 1f) }
+    return toggle
+}
 
 private fun MainActivity.change(args: JSONObject, next: (JSONObject) -> Unit) {
     work(
@@ -34,7 +42,7 @@ private fun MainActivity.change(args: JSONObject, next: (JSONObject) -> Unit) {
     )
 }
 
-enum class ProfilePage { TOOLS, DOCUMENTS, PREFERENCES }
+enum class ProfilePage { TOOLS, DOCUMENTS, TRAFFIC, ABOUT, PREFERENCES }
 
 // These pages replace the account content. A background status refresh must
 // never remove the editor or discard a partially typed address.
@@ -42,62 +50,98 @@ fun MainActivity.toolPage(
     title: String,
     parent: () -> Unit = { tools() },
     page: ProfilePage = ProfilePage.TOOLS,
+    serviceStyle: Boolean = false,
+    action: View? = null,
+    refresh: (() -> Unit)? = null,
+    footer: View? = null,
     body: LinearLayout.() -> Unit,
 ) {
     if (!logged || tab != 3 || mandatory) return
+    (modal as? DetailDialog)?.finishPendingClose()
     toolResume = null
-    toolBack = parent
-    profilePage = page
-    host.removeAllViews()
-    host.row {
-        pad(16, 8)
-        slot(action("‹ " + tr("返回")) { if (!busy) parent() }, AUTO)
-        slot(label(title, 21, ink, true).apply { gravity = Gravity.CENTER }, 0, AUTO, 1f)
-        slot(Space(context), dp(76), 1)
+    val changed = title != toolTitle
+    toolTitle = title
+    val back = {
+        returningToParent = true
+        try { parent() } finally { returningToParent = false }
     }
-    showPage(body)
+    toolBack = back
+    profilePage = page
+    (host.getChildAt(0) as? RootBars)?.let { profileRoot = it }
+    host = newPageHost()
+    if (serviceStyle) host.setBackgroundColor(serviceBackground)
+    host.memberHeader(title, action) { pages.back() }
+    if (serviceStyle) host.serviceScroll(refresh, body) else showPage(build = body)
+    if (footer != null) host.slot(footer)
+    pages.display(host, back = returningToParent, motion = changed,
+        under = if (returningToParent) rootHost else null)
+}
+
+internal fun MainActivity.backToProfile() {
+    toolBack = null
+    toolResume = null
+    render()
 }
 
 private fun MainActivity.servicePage(title: String, page: ProfilePage, body: LinearLayout.() -> Unit) =
-    toolPage(title, {
-        toolBack = null
-        toolResume = null
-        render()
-    }, page, body)
+    toolPage(title, { backToProfile() }, page, body=body)
 
-fun MainActivity.documents() {
-    call("content") { data ->
-        val guides = data.list().filter { it.optString("kind") == "guide" }
-        servicePage(tr("文档"), ProfilePage.DOCUMENTS) {
-            if (guides.isEmpty()) txt(tr("暂无记录"), 15, hint, 16)
-            guides.groupBy { it.optString("category") }.forEach { (name, items) ->
-                txt(name.ifBlank { tr("文档") }, 17, top = 16, bold = true)
-                items.forEach { item ->
-                    panel {
-                        txt(item.optString("title"), 17, bold = true)
-                        txt(item.optString("body"), 15, top = 8)
-                        if (item.optLong("updated") > 0) txt(day(item.optLong("updated")), 14, hint, 8)
-                    }
-                }
+@Suppress("SetJavaScriptEnabled")
+internal fun MainActivity.readGuide(page: String) {
+    val dialog = DetailDialog(this, if (dark) android.R.style.Theme_DeviceDefault_NoActionBar
+        else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
+    val reader = WebView(this)
+    reader.settings.apply {
+        allowFileAccess = false
+        allowContentAccess = false
+        domStorageEnabled = false
+        javaScriptCanOpenWindowsAutomatically = false
+        // The SDK emits a local shell with opaque, sandboxed srcdoc. No app bridge.
+        javaScriptEnabled = true
+    }
+    CookieManager.getInstance().setAcceptThirdPartyCookies(reader, false)
+    reader.webViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            val url = request.url
+            if (url.scheme == "about") return false
+            if (request.hasGesture() && url.scheme in listOf("https", "http") &&
+                url.host != null && url.userInfo == null) {
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE))
+                }.onFailure { notice(tr("没有可用的浏览器")) }
+                return true
             }
+            return request.isForMainFrame || url.scheme != "https"
         }
     }
+    val column = stack()
+    column.setBackgroundColor(serviceBackground)
+    dialog.window?.let { column.insetForSystemBars(it) }
+    column.memberHeader(tr("使用文档")) { dialog.cancel() }
+    column.slot(reader, FILL, 0, 1f)
+    dialog.setOnDismissListener {
+        column.removeView(reader)
+        reader.stopLoading()
+        reader.destroy()
+    }
+    dialog.present(column)
+    reader.loadData(Base64.encodeToString(page.toByteArray(), Base64.NO_WRAP), "text/html", "base64")
 }
 
 fun MainActivity.tools(): Unit =
-    call("tools") { data ->
-        val themes = listOf(tr("跟随系统"), tr("浅色"), tr("深色"))
-        val prefs = getSharedPreferences("interface", Context.MODE_PRIVATE)
-        val index = prefs.getInt("theme", 0).coerceIn(0, 2)
-        val languages = linkedMapOf("system" to tr("跟随系统"), "zh" to "简体中文", "en" to "English")
-        servicePage(tr("工具设置"), ProfilePage.TOOLS) {
+    servicePage(tr("工具设置"), ProfilePage.TOOLS) {
+        menuContent(this, "tools") { data ->
+            val themes = listOf(tr("跟随系统"), tr("浅色"), tr("深色"))
+            val prefs = getSharedPreferences("interface", Context.MODE_PRIVATE)
+            val index = prefs.getInt("theme", 0).coerceIn(0, 2)
+            val languages = linkedMapOf("system" to tr("跟随系统"), "zh" to "简体中文", "en" to "English")
             txt(tr("应用"), 17, bold = true)
-            panel {
-                menu(tr("语言"), languages.getValue(InterfaceLanguage.choice)) {
+            menuCard {
+                menu(tr("语言"), languages.getValue(InterfaceLanguage.choice), R.drawable.ic_language) {
                     toolPage(tr("语言")) {
-                        panel {
+                        menuCard {
                             languages.forEach { (code, name) ->
-                                menu(name, if (code == InterfaceLanguage.choice) "✓" else "") {
+                                menu(name, selected = code == InterfaceLanguage.choice) {
                                     InterfaceLanguage.select(this@tools, code)
                                     tools()
                                 }
@@ -105,11 +149,11 @@ fun MainActivity.tools(): Unit =
                         }
                     }
                 }
-                menu(tr("主题"), themes[index]) {
+                menu(tr("主题"), themes[index], R.drawable.ic_appearance) {
                     toolPage(tr("主题")) {
-                        panel {
+                        menuCard {
                             themes.forEachIndexed { i, name ->
-                                menu(name, if (i == index) "✓" else "") {
+                                menu(name, selected = i == index) {
                                     if (i == index) tools()
                                     else {
                                         prefs.edit().putInt("theme", i).apply()
@@ -120,8 +164,8 @@ fun MainActivity.tools(): Unit =
                         }
                     }
                 }
-                menu(tr("连接保护")) { protection() }
-                val auto = toolToggle(tr("启动时自动连接"), data.optBoolean("auto"))
+                menu(tr("连接保护"), icon = R.drawable.ic_protection) { protection() }
+                val auto = toolToggle(tr("启动时自动连接"), data.optBoolean("auto"), R.drawable.power)
                 auto.setOnClickListener {
                     val value = auto.isChecked
                     auto.isChecked = !value
@@ -131,28 +175,29 @@ fun MainActivity.tools(): Unit =
                 }
             }
             txt(tr("网络"), 17, top = 16, bold = true)
-            panel {
+            menuCard {
                 menu(
-                    tr("DNS 设置"),
+                    tr("DNS"),
                     if (data.optString("dns").isBlank() || data.optBoolean("dnsDisabled")) tr("自动")
-                    else tr("自定义"),
+                    else tr("自定义"), R.drawable.ic_globe,
                 ) {
-                    dnsTools(data)
+                    dnsTools()
                 }
-                menu(tr("应用分流"), appScope().label()) { excludedApps() }
-                menu(tr("自定义分流"), data.list("rules").size.toString()) { routing(data) }
-                menu(tr("服务状态")) { statusReport() }
-                menu(tr("网络连通性")) { networkOptions() }
-                menu(tr("流媒体检测")) { mediaOptions() }
+                menu(tr("应用分流"), appScope().label(), R.drawable.ic_apps) { excludedApps() }
+                menu(tr("自定义分流"), data.list("rules").size.toString(), R.drawable.ic_routes) { routing(data) }
+                menu(tr("服务状态"), icon = R.drawable.ic_status) { serviceChecks(Diagnostic.STATUS) }
+                menu(tr("网络诊断"), icon = R.drawable.ic_pulse) { serviceChecks(Diagnostic.NETWORK) }
+                menu(tr("流媒体与 AI 检测"), icon = R.drawable.ic_media) { serviceChecks(Diagnostic.MEDIA) }
             }
             txt(tr("其他"), 17, top = 16, bold = true)
-            panel {
-                menu(tr("通知偏好"), MobileAlerts.description(context)) { preferences() }
+            menuCard {
+                menu(tr("通知偏好"), MobileAlerts.description(context), R.drawable.ic_bell) { preferences() }
                 menu(
                     tr("关于"),
                     if (remote.has("update"))
                         tr("新版 {0}", remote.part("update").optString("version"))
                     else BuildConfig.VERSION_NAME,
+                    R.drawable.ic_about,
                 ) {
                     aboutTools()
                 }
@@ -160,26 +205,27 @@ fun MainActivity.tools(): Unit =
         }
     }
 
-private fun MainActivity.aboutTools() {
-    toolPage(tr("关于")) {
-        txt(
-            "FastCat " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")",
-            22,
-            bold = true,
-        )
+fun MainActivity.aboutTools(fromProfile: Boolean = false) {
+    toolPage(tr("关于"), { if (fromProfile) backToProfile() else tools() },
+        if (fromProfile) ProfilePage.ABOUT else ProfilePage.TOOLS) {
+        row(top = 12) {
+            gravity = android.view.Gravity.CENTER
+            slot(android.widget.ImageView(context).apply { setImageResource(R.drawable.fastcat_logo) }, dp(68), dp(68))
+        }
+        txt(tr("快猫"), 22, top = 8, bold = true, center = true)
+        txt("V" + BuildConfig.VERSION_NAME, 15, hint, 6, center = true)
         panel {
-            menu(tr("检查更新")) { checkUpdates(true) }
-            val pre = toolToggle(tr("仅在非计费网络预下载更新"), ApkPrefetch.enabled(context))
+            menu(tr("检查更新"), icon = R.drawable.ic_update) { checkUpdates(true) }
+            val pre = toolToggle(tr("预下载更新"), ApkPrefetch.enabled(context), R.drawable.ic_cloud)
             pre.setOnCheckedChangeListener { _, on ->
                 ApkPrefetch.enable(context, on)
                 if (on) checkUpdates(false)
             }
-            txt(tr("安装前仍需你确认。"), 14, hint)
-            menu(tr("运行日志")) { toolLog() }
+            txt(tr("仅在非计费网络下下载，安装前会请你确认。"), 14, hint)
+            menu(tr("运行日志"), icon = R.drawable.ic_article) { toolLog(fromProfile = fromProfile) }
         }
         panel {
             listOf(
-                    tr("官网") to remote.optJSONArray("sites")?.optString(0),
                     tr("隐私政策") to remote.optString("privacy"),
                     tr("服务条款") to remote.optString("terms"),
                 )
@@ -188,56 +234,7 @@ private fun MainActivity.aboutTools() {
     }
 }
 
-private fun MainActivity.statusReport() = checkServices(null, true)
-
-private fun MainActivity.mediaOptions(): Unit =
-    call("mediaList") { v ->
-        toolPage(tr("流媒体检测")) {
-            txt(tr("仅检测服务可达性，不代表可播放。"))
-            val names = v.optJSONArray("services") ?: JSONArray()
-            if (names.length() == 0) {
-                txt(tr("面板暂未配置检测目标"), 15, hint, 12)
-                btn(tr("刷新")) { mediaOptions() }
-            } else {
-                if(v.list("recent").isNotEmpty()) {
-                    panel {
-                        txt(tr("上次检测（10 分钟内）"),16,bold=true)
-                        v.list("recent").forEach { row ->
-                            val status = if(row.optString("detail").isNotEmpty()) tr(row.optString("detail")) else if(row.optString("status")=="ok") tr("正常") else if(row.optInt("http")>0) "HTTP "+row.optString("http") else tr("检测失败")
-                            pair(row.optString("service"),status+" "+row.optString("region"))
-                        }
-                    }
-                }
-                txt(tr("流媒体与 AI 服务"), 17, top = 16, bold = true)
-                val saved = v.optJSONArray("selected") ?: JSONArray()
-                val picked = (0 until saved.length()).map { saved.getString(it) }
-                val options = (0 until names.length()).map {
-                    if (it == 0) txt(tr("流媒体"),16,bold=true)
-                    if (it == 10) txt(tr("AI 服务"),16,bold=true)
-                    if (it == 16) txt(tr("面板检测项"),16,bold=true)
-                    val name = names.getString(it)
-                    toolToggle(name, picked.isEmpty() || name in picked)
-                }
-                btn(tr("全选")) { options.forEach { it.isChecked = true } }
-                btn(tr("清空选择")) { options.forEach { it.isChecked = false } }
-                btn(tr("开始检测"), true) {
-                    val selected = options.filter { it.isChecked }.map { it.text.toString() }
-                    if (selected.isNotEmpty()) checkServices(selected) else notice(tr("请选择检测项目"))
-                }
-            }
-        }
-    }
-
-private fun MainActivity.networkOptions(domain: String = "www.google.com") {
-    toolPage(tr("网络连通性")) {
-        val name = field(tr("检测域名"), value=domain)
-        txt(tr("本机请求使用系统路由，可能经过 VPN。测速最多使用 4 MiB 流量。"))
-        btn(tr("开始检测"),true) {checkServices(null,domain=name.value)}
-        btn(tr("下载测速")) {checkServices(null,domain=name.value,speed=true)}
-    }
-}
-
-private fun MainActivity.linkType(): String {
+internal fun MainActivity.linkType(): String {
     val cm=getSystemService(android.net.ConnectivityManager::class.java)
     val cap=cm.getNetworkCapabilities(cm.activeNetwork) ?: return ""
     return when {
@@ -248,128 +245,7 @@ private fun MainActivity.linkType(): String {
     }
 }
 
-private fun LinearLayout.diagnosticRow(r: JSONObject, media: Boolean) {
-    val code = r.optInt("http")
-    val status =
-        when (r.optString("status")) {
-            "ok" -> tr("正常")
-            "warning" -> tr("需留意")
-            "skipped" -> tr("已跳过")
-            "timeout" -> tr("超时")
-            "certificate" -> tr("证书错误")
-            else -> if (code > 0) "HTTP $code" else tr("无法连接")
-        }
-    pair(
-        if (media) r.optString("service") else tr(r.optString("service")),
-        listOfNotNull(
-                r.optString("detail").takeIf {it.isNotEmpty()}?.let{tr(it)} ?: status,
-                r.optString("value").takeIf {it.isNotEmpty()},
-                r.optString("region").takeIf { it.isNotBlank() },
-                r.optLong("ms").takeIf { it > 0 }?.let { "$it ms" },
-            )
-            .joinToString(" · "),
-    )
-}
-
-private fun MainActivity.checkServices(names: List<String>?, service: Boolean = false, domain:String="", speed:Boolean=false) {
-    val media = names != null
-    val parent: () -> Unit = { if (media) mediaOptions() else if(service) tools() else networkOptions(domain) }
-    if (busy) return
-    val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
-    toolPage(if (service) tr("服务状态") else if (media) tr("流媒体检测") else tr("网络连通性"), parent) {
-        val progress = txt(tr("检测中"))
-        val rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        var last = -1
-        fun poll() {
-            if (stopped.get() || !progress.isAttachedToWindow) return
-            val raw = Core.engine?.invoke("toolProgress", "{}")
-            if (raw != null && raw.startsWith("{")) {
-                val state = JSONObject(raw)
-                progress.text = (if (speed) "KiB" else tr("检测中")) + "  " + state.optInt("Done") + "/" + state.optInt("Total")
-                if (last != state.optInt("Done")) {
-                    last = state.optInt("Done")
-                    rows.removeAllViews()
-                    state.list("Items").forEach { rows.diagnosticRow(it, media) }
-                }
-            }
-            progress.postDelayed({ poll() }, 250)
-        }
-        progress.post { poll() }
-        btn(tr("停止")) {
-            stopped.set(true)
-            Core.engine?.invoke("stopTool", "{}")
-        }
-        addView(rows)
-    }
-    work(
-        {
-            if (stopped.get()) obj()
-            else
-                Core.call(
-                    if (service) "toolStatus" else if (media) "mediaCheck" else "lineCheck",
-                    if (media) obj("services" to JSONArray(names),"remember" to true) else obj("connected" to connected, "full" to true,"domain" to domain,"speed" to speed,"interface" to linkType()),
-                )
-        },
-        error = {
-            parent()
-            if (!stopped.get()) fail(it)
-        },
-    ) { report ->
-        if (stopped.get()) {
-            parent()
-            return@work
-        }
-        toolPage(if (service) tr("服务状态") else if (media) tr("流媒体检测") else tr("网络连通性"), parent) {
-            if (media) pair(tr("出口地区"), report.optString("exitRegion").ifEmpty { "—" })
-            if (media) txt(tr("仅检测服务可达性，不代表可播放。"))
-            if (report.list("items").isEmpty()) txt(if (media) tr("面板暂未配置检测目标") else tr("尚无可检测的线路"))
-            var section = ""
-            report.list("items").forEach { r ->
-                if (r.optString("section") != section) {
-                    section = r.optString("section")
-                    if (section.isNotEmpty()) txt(tr(section),16,top=16,bold=true)
-                }
-                diagnosticRow(r, media)
-            }
-            txt(report.counts())
-            if (features.optBoolean("support") && report.optString("report").isNotBlank()) {
-                btn(tr("将报告填入客服对话")) { chatWithReport(report.optString("report")) }
-                txt(tr("报告可在输入框中编辑，点击发送后客服才能收到。"), 14, hint)
-            }
-            btn(tr("复制报告")) { copy("FastCat", report.optString("report")) }
-            if (service) {
-                when {
-                    report.optBoolean("planBlocked") && !remote.optBoolean("hide_store") -> btn(tr("查看套餐")) { tab = 1; render() }
-                    report.optBoolean("devicesBlocked") -> btn(tr("设备管理")) { devices() }
-                    report.optBoolean("choose") -> btn(tr("选择线路")) { tab = 0; render() }
-                    report.optBoolean("repair") -> {
-                        val reconnect = report.optString("repairAction") == "connect"
-                        txt(if (reconnect) tr("刷新配置并重新连接 VPN，网络会短暂中断。") else tr("仅刷新配置并复检，保留当前连接。"))
-                        btn(tr("一键修复并复检")) {
-                            refresh {
-                                val epoch = alertSession
-                                if (!reconnect) {
-                                    statusReport()
-                                    return@refresh
-                                }
-                                if (connected) reconnectTools() else toggle()
-                                fun recheck(attempt: Int) {
-                                    if (epoch != alertSession || !isAttachedToWindow || isDestroyed || !logged) return
-                                    if (attempt < 40 && (busy || !connected)) postDelayed({ recheck(attempt+1) }, 500)
-                                    else if (!busy) statusReport()
-                                }
-                                postDelayed({recheck(0)}, 1000)
-                            }
-                        }
-                    }
-                }
-            }
-            btn(tr("重新检测")) { checkServices(names, service,domain,speed) }
-        }
-    }
-}
-
-private fun MainActivity.reconnectTools(
+internal fun MainActivity.reconnectTools(
     pending: AppScope? = null,
     onApplied: (() -> Unit)? = null,
 ) {
@@ -411,85 +287,6 @@ private fun MainActivity.reconnectTools(
             else notice(if (pending == null) tr("已保存，对新连接生效") else tr("重连失败，保留原排除设置"))
         }
         restart(0)
-    }
-}
-
-private fun MainActivity.dnsTools(data: JSONObject) {
-    toolPage(tr("DNS 设置")) {
-        val v6 = toolToggle(tr("允许 IPv6 流量"), !data.optBoolean("noIPv6"))
-        val aaaa = toolToggle(tr("返回 IPv6 地址"), !data.optBoolean("noAAAA"))
-        aaaa.isEnabled = v6.isChecked
-        v6.setOnCheckedChangeListener { _, on -> aaaa.isEnabled = on }
-        val enabled =
-            toolToggle(
-                tr("覆盖 DNS"),
-                !data.optBoolean("dnsDisabled") && data.optString("dns").isNotBlank(),
-            )
-        txt(tr("关闭后由落地解析，保留已保存的地址。"), 14, hint)
-        val fields = slot(stack())
-        fields.txt(
-            tr("每组最多 4 个地址，换行或逗号分隔。支持公网 IP、udp://、tcp://、tls://、https:// 和 quic://。"),
-            14,
-            hint,
-            12,
-        )
-        fun address(title: String, key: String): EditText {
-            fields.txt(title, 16, top = 12, bold = true)
-            return fields.field(title, value = data.optString(key).replace(",", "\n")).apply {
-                setSingleLine(false)
-                minLines = 2
-                maxLines = 6
-            }
-        }
-        val main = address(tr("主 DNS"), "dns")
-        val fallback = address(tr("备用 DNS"), "fallback")
-        val seed = address(tr("引导 DNS（仅 IP）"), "bootstrap")
-        fields.txt(tr("引导服务器用于解析加密 DNS 的域名。所有自定义查询均经过隧道。"), 14, hint, 8)
-        fun setDNS(on: Boolean) {
-            listOf(main, fallback, seed).forEach { it.isEnabled = on }
-            fields.alpha = if (on) 1f else 0.65f
-        }
-        setDNS(enabled.isChecked)
-        enabled.setOnCheckedChangeListener { _, on -> setDNS(on) }
-        fun save(reconnect: Boolean) {
-            if (enabled.isChecked && main.value.isBlank()) {
-                notice(tr("请填写主 DNS"))
-                return
-            }
-            val args = obj(
-                    "action" to "dns",
-                    "dns" to main.value,
-                    "fallback" to fallback.value,
-                    "bootstrap" to seed.value,
-                    "dnsDisabled" to !enabled.isChecked,
-                    "noIPv6" to !v6.isChecked,
-                    "noAAAA" to !aaaa.isChecked,
-                )
-            call("checkResolvers", args) { result ->
-                if (!result.optBoolean("ok")) {
-                    val target = when (result.optString("field")) {
-                        "bootstrap" -> seed
-                        "fallback" -> fallback
-                        else -> main
-                    }
-                    target.requestFocus()
-                    target.error = "#" + result.optInt("index") + " " + tr(result.optString("reason"))
-                } else change(args) {
-                    if (reconnect) reconnectTools() else notice(if (connected) tr("已保存，对新连接生效") else tr("已保存，下次连接时生效"))
-                }
-            }
-        }
-        btn(tr("保存"), true) { save(false) }
-        if (connected) btn(tr("应用并重连")) { save(true) }
-        btn(tr("恢复默认")) {
-            main.setText("")
-            fallback.setText("")
-            seed.setText("")
-            enabled.isChecked = false
-            v6.isChecked = true
-            aaaa.isChecked = true
-            notice(tr("保存后生效"))
-        }
     }
 }
 
@@ -552,16 +349,16 @@ private fun MainActivity.routing(data: JSONObject, editing: Int? = null) {
                 row {
                     if (index > 0) slot(action(tr("上移")) { move("up") }, 0, AUTO, 1f)
                     if (index < rows.lastIndex) slot(action(tr("下移")) { move("down") }, 0, AUTO, 1f)
-                    slot(action(tr("删除"), danger = true) { move("remove") }, 0, AUTO, 1f)
+                    slot(action(tr("删除"), danger = true, size = ActionSize.Medium) { move("remove") }, 0, AUTO, 1f)
                 }
             }
         }
     }
 }
 
-private fun MainActivity.toolLog(op: String = "toolLog") {
+private fun MainActivity.toolLog(op: String = "toolLog", fromProfile: Boolean = false) {
     call(op) { result ->
-        toolPage(tr("运行日志"), { aboutTools() }) {
+        toolPage(tr("运行日志"), { aboutTools(fromProfile) }) {
             txt(tr("仅保留最近 100 条应用记录供下次启动查看，退出账号后清除。不记录访问地址。"), 14, hint)
             var events = result.list("events")
             val titles =
@@ -571,8 +368,8 @@ private fun MainActivity.toolLog(op: String = "toolLog") {
                     "connect" to tr("连接"),
                     "disconnect" to tr("断开"),
                     "select" to tr("选择线路"),
-                    "mediaCheck" to tr("流媒体检测"),
-                    "lineCheck" to tr("网络连通性"),
+                    "mediaCheck" to tr("流媒体与 AI 检测"),
+                    "lineCheck" to tr("网络诊断"),
                     "toolChange" to tr("工具设置"),
                     "health" to tr("连接"),
                     "network" to tr("服务状态"),
@@ -584,11 +381,11 @@ private fun MainActivity.toolLog(op: String = "toolLog") {
             val query = field(tr("搜索日志"))
             val paused = result.optBoolean("paused")
             btn(if (paused) tr("恢复记录") else tr("暂停记录")) {
-                toolLog(if (paused) "toolLogResume" else "toolLogPause")
+                toolLog(if (paused) "toolLogResume" else "toolLogPause", fromProfile)
             }
             val errors = toolToggle(tr("仅看失败"), false)
-            btn(tr("刷新")) { toolLog() }
-            btn(tr("清空日志"), danger = true) { toolLog("toolLogClear") }
+            btn(tr("刷新")) { toolLog(fromProfile = fromProfile) }
+            btn(tr("清空日志"), danger = true) { toolLog("toolLogClear", fromProfile) }
             val lines = slot(stack())
             fun matching() = events.asReversed()
                 .filter { !errors.isChecked || !it.optBoolean("ok") }
@@ -693,7 +490,7 @@ private fun MainActivity.protection() {
             hint,
             8,
         )
-        txt(tr("如果系统支持，请在最近任务中锁定 FastCat，避免清理时中断连接。"), 14, hint, 8)
+        txt(tr("如果系统支持，请在最近任务中锁定快猫，避免清理时中断连接。"), 14, hint, 8)
         btn(tr("自启动管理")) {
             val component = when (Build.MANUFACTURER.lowercase()) {
                 "xiaomi", "redmi", "poco" -> "com.miui.securitycenter/com.miui.permcenter.autostart.AutoStartManagementActivity"
@@ -799,7 +596,7 @@ private fun MainActivity.excludedApps() {
                     reconnectTools(AppScope(if (on) ids else emptySet(), on && include)) { commit(ids, on) }
                 } else {
                     commit(ids, on)
-                    notice(tr("已保存，下次连接时生效"))
+                    success(tr("已保存，下次连接时生效"))
                 }
             }
             btn(tr("保存"), true) { save(false) }
@@ -917,5 +714,3 @@ private fun MainActivity.excludedApps() {
 }
 
 private val iconWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
-
-private fun JSONObject.counts() = listOf(tr("正常") to "passed", tr("需留意") to "warning", tr("失败") to "failed", tr("已跳过") to "skipped").joinToString(" · ") { (label,key) -> "$label "+optInt(key) }

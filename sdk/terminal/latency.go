@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"fastcat.local/platform/api"
+	"fastcat.local/platform/network/protocol"
 	"fastcat.local/platform/sdk/client"
 )
 
@@ -185,7 +186,7 @@ func (r *latencyRun) measure(ctx context.Context, c client.Client, roots *x509.C
 			return
 		}
 	}
-	client.MeasureLatencies(ctx, lines, roots, func(id string, result client.Latency) {
+	client.MeasureLatencies(protocol.WithEntryLookup(ctx, c.EntryDNS), lines, roots, func(id string, result client.Latency) {
 		r.mu.Lock()
 		r.snapshot.Lines[id] = result
 		r.published = nil

@@ -1,3 +1,4 @@
+import { chooseAction } from './row-action.mjs'
 import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
 import { writeFile, unlink } from 'node:fs/promises'
@@ -26,8 +27,7 @@ const row = (text) => table.locator('tbody tr').filter({ hasText: text })
 const btn = (parent, name) => parent.getByRole('button', { name, exact: typeof name === 'string' })
 const click = (name, parent = p) => btn(parent, name).click()
 const action = async (text, op) => {
-  await click('操作', row(text))
-  await click(op, p.locator('.optionList:popover-open'))
+  await chooseAction(row(text), op)
 }
 const close = async () => {
   await p.keyboard.press('Escape')
@@ -288,7 +288,16 @@ try {
   await row('订单支付成功').getByText('2 个').waitFor()
   await click('通知规则', tabs)
   await click('群发消息', tabs)
-  await p.getByRole('button',{name:'新建群发',exact:true}).waitFor()
+  await btn(p, '新建群发').waitFor()
+  await p.setViewportSize({ width: 390, height: 840 })
+  assert.ok(
+    await btn(p, '新建群发').evaluate((el) => el.getBoundingClientRect().right <= window.innerWidth),
+  )
+  assert.equal(await btn(p, '发布营销公告').isVisible(), false)
+  await click('新建群发')
+  await dialog.getByText(/提交将处理 0 人/).waitFor()
+  await close()
+  await p.setViewportSize({ width: 1360, height: 860 })
   await click('通知规则', tabs)
   await action('通知测试', '模拟发送')
   await click('开始模拟', dialog)
@@ -299,6 +308,9 @@ try {
   await action('通知测试', '发送测试')
   await save('确认发送')
   await click('发送记录', tabs)
+  const historyType = p.getByLabel('记录类型', { exact: true })
+  assert.equal(await historyType.inputValue(), 'business')
+  await historyType.selectOption('tests')
   for (let i = 0; i < 16 && !(await row('通知测试').count()); i++) {
     await p.waitForTimeout(300)
     await click('刷新', p.locator('.adminContent'))
@@ -319,7 +331,8 @@ try {
   await click('过滤器', p.locator('.adminContent'))
   await dialog.getByText('字段名').first().waitFor()
   await close()
-  await click('通知中心', logs)
+  await click('返回通知中心', logs)
+  assert.equal(await historyType.inputValue(), 'tests')
   await row('通知测试').first().waitFor()
   await shot('central-log')
   await click('通知渠道', tabs)

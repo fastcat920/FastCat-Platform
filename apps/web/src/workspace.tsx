@@ -26,6 +26,7 @@ export const titles = {
   alerts: '告警中心',
   tasks: '任务中心',
   members: '用户管理',
+  deviceStats: '设备统计',
   plans: '套餐管理',
   permissions: '权限组管理',
   orders: '订单记录',
@@ -40,6 +41,7 @@ export const titles = {
   servers: '服务器管理',
   lines: '节点管理',
   egress: '路由管理',
+  migration: '数据迁移',
   cloud: '云账号',
   cloudHosts: '云主机',
   storage: '对象存储',
@@ -59,6 +61,7 @@ export const titles = {
   seats: '坐席管理',
   reception: '接待设置',
   serviceStats: '接待统计',
+  assistance: '远程协助',
   replies: '快捷回复',
   assistant: 'AI 助手',
   knowledge: '知识库',
@@ -70,6 +73,8 @@ export const titles = {
 
   audit: '操作审计',
   settings: '平台设置',
+  backups: '数据库备份',
+  systemJobs: '系统任务',
 } as const
 export type PageKey = keyof typeof titles
 const areas: [Screen, PageKey[]][] = [
@@ -79,7 +84,7 @@ const areas: [Screen, PageKey[]][] = [
   ],
   [
     ['会员业务', Users],
-    ['members', 'plans', 'permissions', 'orders'],
+    ['members', 'deviceStats', 'plans', 'permissions', 'orders'],
   ],
   [
     ['财务管理', CreditCard],
@@ -91,7 +96,7 @@ const areas: [Screen, PageKey[]][] = [
   ],
   [
     ['网络管理', Network],
-    ['servers', 'lines', 'egress'],
+    ['servers', 'lines', 'egress', 'migration'],
   ],
   [
     ['云资源', Cloud],
@@ -103,7 +108,7 @@ const areas: [Screen, PageKey[]][] = [
   ],
   [
     ['在线客服', Headset],
-    ['desk', 'replies', 'seats', 'reception', 'serviceStats', 'assistant', 'knowledge', 'models'],
+    ['desk', 'assistance', 'replies', 'seats', 'reception', 'serviceStats', 'assistant', 'knowledge', 'models'],
   ],
   [
     ['内容与发布', BookOpen],
@@ -111,7 +116,7 @@ const areas: [Screen, PageKey[]][] = [
   ],
   [
     ['系统设置', Settings2],
-    ['audit', 'settings'],
+    ['audit', 'backups', 'systemJobs', 'settings'],
   ],
 ]
 const legacy: Record<string, PageKey> = {

@@ -121,6 +121,9 @@ func (m *Engine) refreshPanel(ctx context.Context, force bool) error {
 		return api.Error{Code: "config_rollback"}
 	}
 	m.signup = policy
+	if !m.effectiveFeatures().Support {
+		m.history.Swap(nil).stop(true)
+	}
 	m.panelAttempt = time.Time{}
 	m.panelChecked = time.Now()
 	if m.transfer != nil && !m.transfer.Matches(m.targetUpdate(m.feed.Last)) {
@@ -147,13 +150,22 @@ func (m *Engine) effectiveFeatures() remote.Features {
 	}
 	return f
 }
+
+// No legacy login in the help desk, diagnostics or direct-base clients.
+func (m *Engine) canExchangeLegacy() bool {
+	now := time.Now()
+	return !m.options.Desk && m.options.TestTarget == "" && m.c.Token == "" &&
+		m.feed != nil && m.feed.Last.Fresh(now) && m.feed.Last.API == m.c.Base &&
+		m.panelBase == m.c.Base && m.signup.LegacyLoginUntil > now.Unix()
+}
+
 func (m *Engine) remoteView() map[string]any {
 	if m.feed == nil {
 		return nil
 	}
 	d := m.feed.Last
 	features := m.effectiveFeatures()
-	result := map[string]any{"invite_required": m.signup.Invite, "verify_email": m.signup.Verify, "revision": d.Revision, "source": m.feed.Source, "expires": d.Expires, "digest": d.Digest(), "sites": d.Sites, "privacy": d.Privacy, "terms": d.Terms, "features": features, "version": m.options.Target.Version, "build": m.options.Target.Build, "platform": m.options.Target.Platform}
+	result := map[string]any{"legacy_login": m.canExchangeLegacy(), "invite_required": m.signup.Invite, "verify_email": m.signup.Verify, "revision": d.Revision, "source": m.feed.Source, "expires": d.Expires, "digest": d.Digest(), "sites": d.Sites, "privacy": d.Privacy, "terms": d.Terms, "features": features, "version": m.options.Target.Version, "build": m.options.Target.Build, "platform": m.options.Target.Platform}
 	if f := m.signup.Features; f != nil {
 		if f.Links.Site != "" {
 			result["sites"] = []string{f.Links.Site}

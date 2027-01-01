@@ -25,6 +25,7 @@ import {
   empty,
   panel,
   table,
+  wireActions,
   date,
   bytes,
   dialogs,
@@ -208,6 +209,12 @@ export function mountCloud(scope, route, request, go, selected, place = {}) {
     configExpansion.set(id, groups)
     return { id, y: window.scrollY }
   }
+  function allowedProviders() {
+    if (route === 'cloudflare') return ['cloudflare']
+    if (route === 'dns' || route === 'gtm') return ['aliyun']
+    if (route === 'servers' || route === 'storage') return ['aliyun', 'tencent', 'ucloud']
+    return Object.keys(providers)
+  }
   function render() {
     const position = rememberConfigExpansion()
 
@@ -229,12 +236,7 @@ export function mountCloud(scope, route, request, go, selected, place = {}) {
       gtm: '流量调度',
       cloudflare: 'Cloudflare 解析',
     }[route]
-    const choices =
-      route === 'cloudflare'
-        ? ['cloudflare']
-        : ['dns', 'gtm'].includes(route)
-          ? ['aliyun']
-          : ['aliyun', 'tencent', 'ucloud']
+    const choices = allowedProviders()
     const eligible = state.accounts.some((a) => a.enabled && choices.includes(a.provider))
     if (label && !eligible) {
       shell(
@@ -645,19 +647,19 @@ export function mountCloud(scope, route, request, go, selected, place = {}) {
       templates: '结构模板',
       security: '加密与签名',
     }
-    const controls = `<div class="toolbar">${button('新建方案', 'plan.edit', {}, '', 'plus')}${button('方案设置', 'plan.edit', { id: plan?.id })}${button('新建草稿', 'config.new', {}, '', 'plus')}${button('按默认模板新建', 'config.fromtemplate')}${r ? button('对比修订', 'config.diff', { id: r.id }) : ''}${r ? button('预览', 'config.preview', { id: r.id }) : ''}${r ? button('发布前检查', 'config.check', { id: r.id }) : ''}</div>`
+    const controls = `<div class="toolbar">${button('新建方案', 'plan.edit', {}, '', 'plus')}${button('方案设置', 'plan.edit', { id: plan?.id })}${r && configTab === 'editor' ? button('新建草稿', 'config.new', {}, '', 'plus') : ''}${r ? button('对比修订', 'config.diff', { id: r.id }) : ''}${r ? button('预览', 'config.preview', { id: r.id }) : ''}${r ? button('发布前检查', 'config.check', { id: r.id }) : ''}</div>`
     const versions = state.versions.filter((v) => v.plan_id === plan?.id)
     return (
       pageHead(controls) +
       `<div class="resource-controls">${select(
         'plan-picker',
-        '客户端配置方案',
+        '文件分发方案',
         (state.plans || []).map((p) => ({
           value: p.id,
           label: p.name + ' · ' + (p.clients || '未标记客户端版本'),
         })),
         plan?.id,
-      )}<div class="notice" data-spacing="none">各方案独立发布。编辑历史修订时保留原结构；保存已发布内容会生成新修订。</div></div><div class="tabs">${Object.entries(
+      )}<div class="notice" data-spacing="none">本页分发自定义文件。FastCat 的 API 地址和 OSS 目标请在「内容与发布 → 客户端配置」中管理。</div></div><div class="tabs">${Object.entries(
         tabs,
       )
         .map(
@@ -681,7 +683,7 @@ export function mountCloud(scope, route, request, go, selected, place = {}) {
                   )
                   .join(
                     '',
-                  )}</aside>${r ? editorView(r) : panel('配置', empty('此方案还没有修订', '从结构模板创建草稿，或从其他方案参考 JSON。', 'config.new', '新建草稿', 'code'))}</div>`)
+                  )}</aside>${r ? editorView(r) : panel('配置', empty('此方案还没有修订', '使用默认结构模板创建草稿，保存后可预览或选择发布目标。', 'config.new', '新建草稿', 'code'))}</div>`)
     )
   }
   function schemaFields(r) {
@@ -956,8 +958,11 @@ export function mountCloud(scope, route, request, go, selected, place = {}) {
       `<div class="form-grid">${field('name', '账号名称', a?.name || '', 'text', 'required maxlength="100"')}${select(
         'provider',
         '云厂商',
-        Object.entries(providers).map(([value, label]) => ({ value, label })),
-        a?.provider || (route === 'cloudflare' ? 'cloudflare' : 'aliyun'),
+        (a ? Object.keys(providers) : allowedProviders()).map((value) => ({
+          value,
+          label: providers[value],
+        })),
+        a?.provider || allowedProviders()[0],
       )}${select(
         'site',
         '账号站点',
@@ -975,8 +980,8 @@ export function mountCloud(scope, route, request, go, selected, place = {}) {
           enabled: data.has('enabled'),
           clear_token: data.has('clear_token'),
         })
-        if (!a && route !== 'accounts') ctx().account = String(accountId)
-        toast('账号已保存')
+        if (!a && route !== 'accounts' && data.has('enabled')) ctx().account = String(accountId)
+        toast(data.has('enabled') ? '账号已保存' : '账号已保存，启用后可使用云资源')
         await refresh()
       },
     )
@@ -2458,29 +2463,46 @@ export function mountCloud(scope, route, request, go, selected, place = {}) {
       editorMode = editorMode === 'json' ? 'form' : 'json'
       render()
     },
-    'config.fromtemplate': () => actions['config.new']({ fresh: true }),
-    'config.new': async (options = {}) => {
-      const base = options.fresh ? null : currentVersion()
-      const templateId = base?.template_id ?? activePlan()?.template_id
-      const template = state.templates.find((t) => t.id === templateId)
-      if (!template) throw new Error('未找到结构模板，请检查方案设置')
-      const schema = template.schema
-      configId = await api('config.save', {
-        plan_id: planId,
-        template_id: templateId,
-        ...(base ? { schema: base.schema, field_order: base.field_order } : {}),
-        content:
-          base?.content ??
-          schema.default ??
-          Object.fromEntries(
-            Object.entries(schema.properties || {})
-              .filter(([, field]) => Object.hasOwn(field, 'default'))
-              .map(([key, field]) => [key, field.default]),
-          ),
-        mode: base?.mode || 'plain',
-        summary: '新建草稿',
-      })
-      await refresh()
+    'config.new': () => {
+      if (dirtyConfig()) throw new Error('请先保存当前修订，再新建草稿。')
+      const revision = currentVersion()
+      const plan = activePlan()
+      if (!plan) throw new Error('请先新建文件分发方案')
+      const options = [
+        ...(revision ? [{ value: 'revision', label: '当前已保存的修订 r' + revision.revision }] : []),
+        { value: 'template', label: '方案默认模板' },
+      ]
+      modal(
+        '新建草稿',
+        plan.name + ' · 创建独立修订，不会更新云端文件。',
+        select('source', '草稿来源', options, options[0].value),
+        async (data) => {
+          const base = data.get('source') === 'revision' ? revision : null
+          const templateId = base?.template_id ?? plan.template_id
+          const template = state.templates.find((t) => t.id === templateId)
+          if (!template) throw new Error('未找到结构模板，请检查方案设置')
+          const schema = template.schema
+          configId = await api('config.save', {
+            plan_id: plan.id,
+            template_id: templateId,
+            ...(base ? { schema: base.schema, field_order: base.field_order } : {}),
+            content:
+              base?.content ??
+              schema.default ??
+              Object.fromEntries(
+                Object.entries(schema.properties || {})
+                  .filter(([, field]) => Object.hasOwn(field, 'default'))
+                  .map(([key, field]) => [key, field.default]),
+              ),
+            mode: base?.mode || 'plain',
+            summary: base ? '基于 r' + base.revision + ' 新建' : '基于默认模板新建',
+          })
+          configTab = 'editor'
+          await refresh()
+          toast('草稿已创建，尚未发布')
+        },
+        '创建草稿',
+      )
     },
     'config.clone': async (d) => {
       configId = await api('config.clone', { id: d.id })
@@ -2507,13 +2529,14 @@ export function mountCloud(scope, route, request, go, selected, place = {}) {
       toast('已保存修订通过结构与发布参数检查')
     },
     'config.publish': async (d) => {
+      if (dirtyConfig()) throw new Error('有未保存的修改，请先保存修订或选择「保存并推送」。')
       await api('config.check', { id: Number(d.id) })
       const plan = activePlan()
       const targets = state.targets.filter((t) => t.enabled && plan?.targets.includes(t.id))
       if (!targets.length) throw new Error('请在方案设置中绑定独立发布目标')
       modal(
-        '发布客户端配置',
-        '会上传版本文件并更新固定路径，然后校验云端内容。请先保存草稿；未保存的编辑不会发布。',
+        '发布自定义文件',
+        plan.name + ' · 修订 r' + currentVersion().revision + '。将更新所选目标的固定路径并回读校验。',
         targets.map((t) => check('target_' + t.id, `${t.name} · ${t.bucket}/${t.key}`, true)).join(''),
         async (data) => {
           const selected = targets.filter((t) => data.has('target_' + t.id)).map((t) => t.id)
@@ -3338,38 +3361,6 @@ export function mountCloud(scope, route, request, go, selected, place = {}) {
     if (indicator) indicator.textContent = '有未保存修改'
   })
 
-  function wireActions(zone) {
-    for (const tbl of zone.querySelectorAll('table')) {
-      if (tbl.querySelector('th:last-child')?.textContent.trim() !== '操作') continue
-      tbl.classList.add('has-actions')
-      for (const cell of tbl.querySelectorAll('tbody td:last-child')) {
-        if (!cell.querySelector('button')) continue
-        const menu = document.createElement('div')
-        menu.className = 'row-menu'
-        menu.popover = 'auto'
-        menu.id = 'menu-' + crypto.randomUUID()
-        menu.append(...cell.childNodes)
-        const trigger = document.createElement('button')
-        trigger.type = 'button'
-        trigger.className = 'button text row-trigger'
-        trigger.textContent = '操作'
-        trigger.popoverTargetElement = menu
-        cell.append(trigger, menu)
-        menu.addEventListener('toggle', () => {
-          if (!menu.matches(':popover-open')) return
-          const rect = trigger.getBoundingClientRect()
-          menu.style.left = Math.max(8, rect.right - menu.offsetWidth) + 'px'
-          menu.style.top =
-            Math.max(
-              8,
-              rect.bottom + 6 + menu.offsetHeight < innerHeight
-                ? rect.bottom + 6
-                : rect.top - menu.offsetHeight - 6,
-            ) + 'px'
-        })
-      }
-    }
-  }
   async function start() {
     try {
       await refresh()

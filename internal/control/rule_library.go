@@ -267,7 +267,7 @@ func (s *Server) RunRuleLibrary(ctx context.Context) {
 	var nextHealth time.Time
 	for ctx.Err() == nil {
 		job, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		if e := s.ruleCycle(job, time.Now(), rulefeed.Fetch); e != nil && ctx.Err() == nil {
+		if e := s.TrackJob(ctx, "分流规则同步", 30, func() error { return s.ruleCycle(job, time.Now(), rulefeed.Fetch) }); e != nil && ctx.Err() == nil {
 			log.Printf("rule library task failed (%T)", e)
 		}
 		cancel()

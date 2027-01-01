@@ -75,7 +75,7 @@ func parseResolver(raw string, no6 bool) (resolverEndpoint, error) {
 		port = strconv.Itoa(int(a.Port()))
 	}
 	if ip, e := netip.ParseAddr(host); e == nil {
-		if ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Is4In6() || no6 && ip.Is6() {
+		if !publicResolverIP(ip) || no6 && ip.Is6() {
 			return r, invalid
 		}
 	} else if (!r.secure && r.url == "") || destination(host) == "" || strings.Contains(host, "/") {
@@ -106,6 +106,36 @@ func resolverList(raw string, no6, bootstrap bool) (string, error) {
 }
 
 func (t toolSettings) lookup(ctx context.Context, live *client.Connection, host string) (string, error) {
+	ips, err := t.resolveIPs(ctx, viaTunnel(live), host, "ip")
+	if err != nil {
+		return "", err
+	}
+	return ips[0].String(), nil
+}
+
+type dnsDial func(context.Context, string, string) (net.Conn, error)
+
+func viaTunnel(live *client.Connection) dnsDial {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		if live == nil {
+			return nil, invalid
+		}
+		stream, err := live.Open(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return tunnel{packet.Stream{TrackedStream: stream}}, nil
+	}
+}
+func (t toolSettings) resolveIPs(ctx context.Context, open dnsDial, host, family string) ([]netip.Addr, error) {
+	if t.NoIPv6 || t.NoAAAA {
+		if family == "ip6" {
+			return nil, invalid
+		}
+		family = "ip4"
+	}
+	var lastError error
+
 	servers := strings.Split(t.DNS, ",")
 	if t.Fallback != "" {
 		servers = append(servers, strings.Split(t.Fallback, ",")...)
@@ -113,7 +143,7 @@ func (t toolSettings) lookup(ctx context.Context, live *client.Connection, host 
 	for _, raw := range servers {
 		r, e := parseResolver(raw, t.NoIPv6)
 		if e != nil {
-			return "", invalid
+			return nil, invalid
 		}
 		call, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 		resolver := net.Resolver{PreferGo: true, Dial: func(c context.Context, _, _ string) (net.Conn, error) {
@@ -122,12 +152,12 @@ func (t toolSettings) lookup(ctx context.Context, live *client.Connection, host 
 				if t.Bootstrap != "" && net.ParseIP(r.name) == nil {
 					// Bootstrap only with IP endpoints, never via the device resolver.
 					seed := toolSettings{DNS: t.Bootstrap, NoIPv6: t.NoIPv6, NoAAAA: t.NoAAAA}
-					ip, err := seed.lookup(d, live, r.name)
+					ip, err := seed.resolveIPs(d, open, r.name, "ip")
 					if err != nil {
 						return nil, err
 					}
 					_, port, _ := net.SplitHostPort(addr)
-					addr = net.JoinHostPort(ip, port)
+					addr = net.JoinHostPort(ip[0].String(), port)
 				}
 				network := "tcp"
 				// Both FCP datagrams and the Go stream resolver use a
@@ -135,11 +165,7 @@ func (t toolSettings) lookup(ctx context.Context, live *client.Connection, host 
 				if r.udp {
 					network = "udp"
 				}
-				s, e := live.Open(d, network, addr)
-				if e != nil {
-					return nil, e
-				}
-				return tunnel{packet.Stream{TrackedStream: s}}, nil
+				return open(d, network, addr)
 			}
 			if r.url != "" {
 				tr := &http.Transport{DialContext: dial, DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16384, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
@@ -161,24 +187,30 @@ func (t toolSettings) lookup(ctx context.Context, live *client.Connection, host 
 			}
 			return conn, nil
 		}}
-		family := "ip"
-		if t.NoIPv6 || t.NoAAAA {
-			family = "ip4"
-		}
 		ips, err := resolver.LookupNetIP(call, family, strings.TrimSuffix(host, ".")+".")
 		cancel()
 		if err == nil {
+			clean := ips[:0]
 			for _, ip := range ips {
-				if ip.IsGlobalUnicast() && !ip.IsPrivate() {
-					return ip.String(), nil
+				ip = ip.Unmap()
+				if publicResolverIP(ip) && (family == "ip" || (family == "ip4") == ip.Is4()) {
+					clean = append(clean, ip)
 				}
 			}
+			if len(clean) > 0 {
+				return clean, nil
+			}
+			err = errors.New("no public DNS answer")
 		}
+		lastError = err
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return nil, ctx.Err()
 		}
 	}
-	return "", errors.New("no public DNS answer")
+	if lastError == nil {
+		lastError = invalid
+	}
+	return nil, lastError
 }
 
 // Bridge the Go resolver's length-prefixed DNS stream to one RFC 8484

@@ -16,22 +16,25 @@ const planVersion = `jsonb_build_array(l.xmin::text,p.xmin::text,` + planMembers
 
 func (s *Server) savePlan(q *request) (any, error) {
 	var v struct {
-		Plan    api.Plan
-		Product api.Product
-		Version string
-		Groups  []string
+		Plan         api.Plan
+		Product      api.Product
+		Version      string
+		SyncExisting bool `json:"sync_existing"`
+		Groups       []string
 	}
 	if q.decode(&v) != nil || v.Groups == nil || len(v.Groups) > 1000 {
 		return nil, bad
 	}
 	p, c := v.Plan, v.Product
 	p.Name = strings.TrimSpace(p.Name)
-	if !shortName.MatchString(p.ID) || p.ID == "未开通" || p.Name == "" || len(p.Name) > 160 || p.Quota <= 0 || p.Devices < 1 || p.Devices > 200 || c.Plan != p.ID || c.Prices == nil {
+	if !shortName.MatchString(p.ID) || p.ID == "未开通" || p.Name == "" || len(p.Name) > 160 || p.Quota <= 0 || p.Devices < 1 || p.Devices > 200 || p.Bandwidth < 0 || p.Bandwidth > 100000 || c.Plan != p.ID || c.Prices == nil {
 		return nil, bad
 	}
+	c.NameEN = strings.TrimSpace(c.NameEN)
+	c.DescriptionEN = strings.TrimSpace(c.DescriptionEN)
 	subscriptionPrices(&c)
 	if len(c.Prices) == 0 {
-		if c.Visible || c.Renewable || c.Level < 0 || c.Level > 9999 || len(c.Description) > 4096 {
+		if c.Visible || c.Renewable || c.Level < 0 || c.Level > 9999 || !pricing.ProductTextValid(c) {
 			return nil, bad
 		}
 	} else if !pricing.ProductValid(c) {
@@ -42,7 +45,7 @@ func (s *Server) savePlan(q *request) (any, error) {
 			return e
 		}
 		if v.Version == "" {
-			tag, e := tx.Exec(q, "INSERT INTO plans(id,name,device_limit,quota) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING", p.ID, p.Name, p.Devices, p.Quota)
+			tag, e := tx.Exec(q, "INSERT INTO plans(id,name,device_limit,quota,bandwidth_mbps) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", p.ID, p.Name, p.Devices, p.Quota, p.Bandwidth)
 			if e != nil {
 				return e
 			}
@@ -61,7 +64,28 @@ func (s *Server) savePlan(q *request) (any, error) {
 			if version != v.Version {
 				return conflict
 			}
-			if _, e = tx.Exec(q, "UPDATE plans SET name=$2,device_limit=$3,quota=$4 WHERE id=$1", p.ID, p.Name, p.Devices, p.Quota); e != nil {
+			// Capture the previous subscription before replacing either table. A
+			// later opt-out edit must never overwrite an older held value.
+			_, e = tx.Exec(q, `WITH previous AS (
+ SELECT ARRAY(SELECT group_id FROM access_plans WHERE plan_id=$1 ORDER BY group_id) AS groups
+), delta AS (
+ SELECT p.*,groups,groups<>ARRAY(SELECT g FROM unnest($6::text[]) g ORDER BY g) AS groups_changed,
+ (p.quota,p.device_limit,p.bandwidth_mbps) IS DISTINCT FROM ($3::bigint,$4::smallint,$5::integer) AS limits_changed
+ FROM plans p CROSS JOIN previous WHERE p.id=$1
+)
+UPDATE accounts a SET
+ held_quota=CASE WHEN $2 THEN NULL WHEN p.limits_changed THEN coalesce(a.held_quota,p.quota) ELSE a.held_quota END,
+ held_devices=CASE WHEN a.held_devices=0 THEN 0 WHEN $2 THEN NULL WHEN p.limits_changed THEN coalesce(a.held_devices,p.device_limit) ELSE a.held_devices END,
+ held_bandwidth=CASE WHEN $2 THEN NULL WHEN p.limits_changed THEN coalesce(a.held_bandwidth,p.bandwidth_mbps) ELSE a.held_bandwidth END,
+ held_groups=CASE WHEN $2 THEN NULL WHEN p.groups_changed AND NOT EXISTS(SELECT FROM account_access u WHERE u.account_id=a.id)
+ THEN coalesce(a.held_groups,p.groups) ELSE a.held_groups END,
+ management_revision=management_revision+1
+ FROM delta p WHERE a.plan_id=p.id AND a.closed_at=0 AND
+ (p.limits_changed OR p.groups_changed OR ($2 AND (a.held_groups IS NOT NULL OR a.held_quota IS NOT NULL OR a.held_devices IS NOT NULL OR a.held_bandwidth IS NOT NULL)))`, p.ID, v.SyncExisting, p.Quota, p.Devices, p.Bandwidth, v.Groups)
+			if e != nil {
+				return e
+			}
+			if _, e = tx.Exec(q, "UPDATE plans SET name=$2,device_limit=$3,quota=$4,bandwidth_mbps=$5 WHERE id=$1", p.ID, p.Name, p.Devices, p.Quota, p.Bandwidth); e != nil {
 				return e
 			}
 		}
@@ -108,6 +132,12 @@ func checkLineGroups(ctx context.Context, tx pgx.Tx, line string, groups, plans 
 	}
 	if len(groups) > 1000 {
 		return bad
+	}
+	if err := checkUncovered(ctx, tx, `EXISTS(SELECT FROM accounts a JOIN authorized_account_lines b ON b.account_id=a.id
+ WHERE a.plan_id=p.id AND a.held_groups IS NOT NULL AND b.line_id=$1 AND NOT (a.held_groups && $2::text[])
+ AND NOT (a.plan_id=ANY(coalesce($3::text[],'{}')))
+ AND NOT EXISTS(SELECT FROM authorized_account_lines x JOIN lines l ON l.id=x.line_id WHERE x.account_id=a.id AND l.enabled AND l.retired_at IS NULL AND l.id<>$1))`, line, groups, plans); err != nil {
+		return err
 	}
 	if err := checkUncovered(ctx, tx, `EXISTS(SELECT FROM account_access u JOIN accounts a ON a.id=u.account_id JOIN access_lines x ON x.group_id=u.group_id
  WHERE x.line_id=$1 AND a.plan_id=p.id AND NOT(u.group_id=ANY($2::text[])) AND NOT EXISTS(SELECT FROM access_lines y JOIN lines l ON l.id=y.line_id WHERE y.group_id=u.group_id AND l.id<>$1 AND l.enabled AND l.retired_at IS NULL))`, line, groups); err != nil {

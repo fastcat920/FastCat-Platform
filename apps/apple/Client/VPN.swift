@@ -29,7 +29,7 @@
       configuration.providerConfiguration = ["line": line, "group": group, "choice": "session"]
       configuration.serverAddress = "FastCat"
       m.protocolConfiguration = configuration
-      m.localizedDescription = "FastCat"
+      m.localizedDescription = tr("快猫")
       m.isEnabled = true
       try await m.saveToPreferences()
       try await m.loadFromPreferences()

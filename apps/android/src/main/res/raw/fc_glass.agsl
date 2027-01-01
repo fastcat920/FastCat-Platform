@@ -1,0 +1,19 @@
+// FastCat capsule lens. Sample the scene behind the glass, never the
+// glyphs drawn on top. Coordinates are in the reduced input layer.
+uniform shader scene;
+uniform float2 halfSize;
+uniform float radius;
+uniform float edge;
+
+half4 main(float2 pos) {
+    float2 offset = pos - halfSize;
+    float2 innerHalf = max(halfSize - radius, float2(0.0));
+    float2 delta = offset - clamp(offset, -innerHalf, innerHalf);
+    float distance = length(delta);
+    float2 normal = delta / max(distance, 0.001);
+    float rim = smoothstep(radius - edge, radius, distance);
+    float2 ray = pos - normal * (edge * 0.75 * rim * rim);
+    half4 light = scene.eval(ray);
+    float shine = max(0.0, dot(normal, float2(-0.4472, -0.8944)));
+    return mix(light, half4(1.0), half(0.32 * shine * rim));
+}

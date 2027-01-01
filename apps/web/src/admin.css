@@ -1,12 +1,12 @@
 .adminShell {
   --rail: 220px;
   --bg: #f5f6f9;
-  --bg2: #e5efff;
+  --bg2: #e9effb;
   --faint: #eef1f5;
   --ink: #1c2026;
   --quiet: #636d7b;
   --border: #e3e6eb;
-  --primary: #1263e5;
+  --primary: #4566ae;
   --ok: #108348;
   background: var(--bg);
   color: var(--ink);
@@ -22,7 +22,7 @@
     --ink: #eff3fa;
     --quiet: #a5b3c7;
     --border: #29384e;
-    --primary: #80baff;
+    --primary: #b0c7f7;
     --ok: #55d993;
   }
 }

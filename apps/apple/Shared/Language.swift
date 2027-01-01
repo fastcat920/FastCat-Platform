@@ -9,19 +9,26 @@ enum InterfaceLanguage {
     else { return [:] }
     return values
   }()
-  static var usesEnglish: Bool {
-    switch UserDefaults.standard.string(forKey: key) {
+  static func usesEnglish(choice: String?, preferred: String?) -> Bool {
+    switch choice {
     case "en": true
     case "zh": false
-    default: Locale.preferredLanguages.first?.hasPrefix("en") == true
+    default: preferred?.lowercased().prefix(while: { $0 != "-" && $0 != "_" }) != "zh"
     }
+  }
+
+  static var appLocale: Locale {
+    usesEnglish ? Locale(identifier: "en") : Locale(identifier: "zh-Hans")
+  }
+  static var usesEnglish: Bool {
+    usesEnglish(choice: UserDefaults.standard.string(forKey: key), preferred: Locale.preferredLanguages.first)
   }
 }
 
 // Only translate app-owned templates. Substitutions are opaque, even if a
 // remote plan name or a support message contains another placeholder.
 func tr(_ source: String, _ values: Any...) -> String {
-  let format = InterfaceLanguage.usesEnglish ? InterfaceLanguage.english[source] ?? source : source
+  let format = InterfaceLanguage.usesEnglish ? (InterfaceLanguage.english[source] ?? source) : source
   if values.isEmpty { return format }
   var rest = format[...]
   var output = ""
@@ -31,4 +38,15 @@ func tr(_ source: String, _ values: Any...) -> String {
     rest = rest[rest.index(after: end)...]
   }
   return output + rest
+}
+
+extension Value {
+  // Select each field independently. Older responses may have only the Chinese field.
+  func localized(_ key: String, english: Bool = InterfaceLanguage.usesEnglish) -> String {
+    if english {
+      let text = self[key + "_en"].string
+      if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+    }
+    return self[key].string
+  }
 }

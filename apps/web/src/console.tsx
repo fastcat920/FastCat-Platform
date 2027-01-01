@@ -1,3 +1,7 @@
+import { Handle as SortHandle } from './guide-order'
+import { Backups, SystemJobs } from './backup-admin'
+import { bandwidth } from './bandwidth'
+import { CopyLanguage } from './copy-language'
 import { RichEditor } from './rich-editor'
 import { EditorBar } from './ui'
 import { usePageState } from './page-state'
@@ -14,7 +18,7 @@ import { CouponCenter } from './coupon-center'
 import { Finance } from './finance'
 import { WorkspaceFrame, useSpace } from './workspace'
 import type { PageKey } from './workspace'
-import { PlanListDetails } from './plan-access'
+import { PlanCoverageDrawer } from './plan-access'
 import type { Plan } from './plan-access'
 import { AuditTrail, Seats } from './team'
 import { Reception } from './reception'
@@ -25,13 +29,15 @@ import { ReferralCenter } from './referrals'
 import { PlatformSettings } from './site'
 import { MachineConsole } from './machines'
 import { Members } from './members'
-import { lazy, Suspense, useState } from 'react'
+import { DeviceStatsPage } from './device-stats'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Plus } from 'lucide-react'
 import type { Price, Product } from './contracts'
 import { Fault } from './api'
 import { bytes, Card, cents, cycle, Empty, field, Modal, money, useApp, useLoad, useTask } from './ui'
 
 import { Desk } from './chat'
+import { AssistanceCenter } from './remote-assistance'
 import { Assistants } from './assistant'
 import { Models } from './assistant-models'
 import { KnowledgeBase } from './assistant-knowledge'
@@ -39,6 +45,7 @@ import { Releases } from './infra'
 import { Library } from './operators'
 import { Announcements } from './announcements'
 const NotificationCenter = lazy(() => import('./notifications'))
+const Migration = lazy(() => import('./migration'))
 const CloudPage = lazy(() => import('./cloud/CloudPage'))
 
 export function Console() {
@@ -47,6 +54,10 @@ export function Console() {
 function Content({ page }: { page: PageKey }) {
   const { target } = useSpace()
   switch (page) {
+    case 'backups':
+      return <Backups />
+    case 'systemJobs':
+      return <SystemJobs />
     case 'overview':
       return <Dashboard />
     case 'alerts':
@@ -56,6 +67,8 @@ function Content({ page }: { page: PageKey }) {
     case 'noticeBroadcast':
     case 'members':
       return <Members />
+    case 'deviceStats':
+      return <DeviceStatsPage />
     case 'permissions':
       return <Permissions />
     case 'plans':
@@ -78,6 +91,8 @@ function Content({ page }: { page: PageKey }) {
       return <GiftCenter />
     case 'campaigns':
       return <Promotions />
+    case 'migration':
+      return <Suspense fallback={<Empty>正在加载权限组映射…</Empty>}><Migration /></Suspense>
     case 'servers':
     case 'lines':
     case 'egress':
@@ -112,6 +127,8 @@ function Content({ page }: { page: PageKey }) {
       return <Seats />
     case 'reception':
       return <Reception />
+    case 'assistance':
+      return <AssistanceCenter />
     case 'serviceStats':
       return <ServiceStats />
     case 'replies':
@@ -153,6 +170,7 @@ function PlanReader() {
             ['ID', (p) => p.plan],
             ['套餐名称', (p) => p.name],
             ['流量', (p) => bytes(p.quota)],
+            ['单设备带宽', (p) => bandwidth(p.bandwidth_mbps)],
             ['设备数', (p) => p.devices],
             ['价格', (p) => p.prices.map((x) => cycle(x.months) + ' ' + money(x.amount)).join('、')],
           ]}
@@ -161,17 +179,150 @@ function PlanReader() {
     </Card>
   )
 }
+function PlanBenefits({ editing }: { editing: Plan | null }) {
+  const [gb, quota] = useState(editing ? String(editing.quota / 2 ** 30) : '')
+  const [mbps, rate] = useState(String(editing?.bandwidth_mbps ?? 0))
+  const [count, devices] = useState(String(editing?.devices ?? ''))
+  const [sync, setSync] = useState(false)
+  const changes = editing
+    ? [
+        gb &&
+          Math.round(Number(gb) * 2 ** 30) !== editing.quota &&
+          '流量 ' + bytes(editing.quota) + ' → ' + gb + ' GB',
+        count && Number(count) !== editing.devices && '设备 ' + editing.devices + ' → ' + count + ' 台',
+        mbps &&
+          Number(mbps) !== (editing.bandwidth_mbps ?? 0) &&
+          '带宽 ' + bandwidth(editing.bandwidth_mbps) + ' → ' + bandwidth(Number(mbps)),
+      ].filter(Boolean)
+    : []
+  return (
+    <fieldset className="planBenefits stack">
+      <legend>套餐权益</legend>
+      <div className="benefitFields">
+        <label>
+          流量（GB）
+          <input
+            name="quota"
+            type="number"
+            min="0.0000000001"
+            step="any"
+            required
+            defaultValue={editing ? editing.quota / 2 ** 30 : ''}
+            onChange={(e) => quota(e.target.value)}
+          />
+        </label>
+        <label>
+          单设备带宽（Mbps）
+          <input
+            name="bandwidth"
+            type="number"
+            min="0"
+            max="100000"
+            step="1"
+            required
+            defaultValue={editing?.bandwidth_mbps ?? 0}
+            onChange={(e) => rate(e.target.value)}
+          />
+        </label>
+        <label>
+          设备数
+          <input
+            name="count"
+            type="number"
+            min="1"
+            max="200"
+            required
+            defaultValue={editing?.devices}
+            onChange={(e) => devices(e.target.value)}
+          />
+        </label>
+      </div>
+      {editing && (
+        <>
+          <label className="check">
+            <input
+              type="checkbox"
+              name="syncExisting"
+              checked={sync}
+              onChange={(e) => setSync(e.target.checked)}
+            />
+            强制更新到用户（关联 {editing.users} 人，含已过期）
+          </label>
+          <div className="benefitPreview" aria-live="polite">
+            {changes.length > 0 && <strong>{changes.join(' · ')}</strong>}
+            <span>
+              {sync
+                ? '同步流量、设备数、带宽和权限组，之前保留的旧值也会更新。'
+                : '已有用户保留原流量、设备数、带宽和权限组。'}
+            </span>
+            <small>个人独立设置、已用流量和赠送流量不变。</small>
+          </div>
+        </>
+      )}
+    </fieldset>
+  )
+}
+function PlanCopy({ editing }: { editing: Plan | null }) {
+  const [english, select] = useState(false)
+  const [copy, set] = useState({
+    name: editing?.name ?? '',
+    name_en: editing?.name_en ?? '',
+    description: editing?.description ?? '',
+    description_en: editing?.description_en ?? '',
+  })
+  const name = english ? 'name_en' : 'name'
+  const description = english ? 'description_en' : 'description'
+  return (
+    <>
+      <CopyLanguage english={english} select={select} />
+      <div className="two">
+        <label>
+          套餐编号
+          <input
+            name="id"
+            required
+            readOnly={!!editing}
+            defaultValue={editing?.plan}
+            maxLength={64}
+            pattern="[a-zA-Z0-9_\-]+"
+          />
+        </label>
+
+        <label>
+          {english ? '英文套餐名称' : '套餐名称'}
+          <input
+            name={name}
+            value={copy[name]}
+            required={!english}
+            maxLength={160}
+            onChange={(e) => set({ ...copy, [name]: e.target.value })}
+          />
+        </label>
+      </div>
+      <RichEditor
+        key={description}
+        name={description}
+        alignment
+        label={english ? '英文套餐说明' : '套餐说明'}
+        limit={1200}
+        value={copy[description]}
+        change={(value) => set((prev) => ({ ...prev, [description]: value }))}
+      />
+      {Object.entries(copy).map(
+        ([key, value]) =>
+          key !== name &&
+          key !== description && <input type="hidden" key={key} name={key} value={value} />,
+      )}
+    </>
+  )
+}
+
 function Inventory() {
   const { target, visit, can } = useSpace()
   const { api, notify, reload } = useApp()
   const { data: all, message, loading } = useLoad<Plan[]>('/v1/admin/catalog')
-  const [coverage, setCoverage] = useState(false)
-  const [selectedPlan, pickPlan] = usePageState('record', target.id || '')
-  const current = all?.find((p) => p.plan === selectedPlan)
-  const choose = (p?: Plan) => {
-    if (!p) setCoverage(false)
-    pickPlan(p?.plan || '')
-  }
+  const [coverage, setCoverage] = useState<Plan>()
+  const [linkedPlan, clearLink] = usePageState('record', target.id || '')
   const fields: Fields = {
     name: ['套餐名称', 'text'],
     id: ['套餐编号', 'text'],
@@ -179,6 +330,7 @@ function Inventory() {
     renewable: ['允许续费', yesNo],
     users: ['有效人数', 'number'],
     quota: ['流量（GB）', 'number'],
+    bandwidth_mbps: ['单设备带宽（Mbps）', 'number'],
     devices: ['设备限制', 'number'],
     enabled: ['启用线路数', 'number'],
     signup: ['注册赠送', yesNo],
@@ -204,12 +356,20 @@ function Inventory() {
       renewable: !!p.renewable,
       users: p.active_users,
       quota: p.quota / 2 ** 30,
+      bandwidth_mbps: p.bandwidth_mbps ?? 0,
       devices: p.devices,
       enabled: p.enabled_lines,
       signup: !!p.signup,
     }),
   )
   const [editing, edit] = useState<Plan | null>()
+  // Resolve a link from another screen once. Keep the original revision
+  // throughout an edit, even if the list is refreshed behind the drawer.
+  useEffect(() => {
+    if (!linkedPlan || !all) return
+    edit(all.find((p) => p.plan === linkedPlan))
+    clearLink('')
+  }, [all, linkedPlan, clearLink])
   const access = useLoad<AccessData>(editing === undefined ? null : '/v1/admin/access-groups')
   const { submit, busy, run } = useTask()
   const toggle = (p: Plan, key: 'visible' | 'renewable', label: string) => (
@@ -282,13 +442,30 @@ function Inventory() {
             label="套餐列表"
             items={data}
             rowKey={(p) => p.plan}
+            pinFirst
+            widths={{
+              ID: 66,
+              套餐名称: 106,
+              销售状态: 76,
+              允许续费: 76,
+              用户数: 84,
+              套餐权益: 112,
+              授权节点: 116,
+              起售价: 110,
+              操作: 152,
+            }}
             columns={[
               ['ID', (p) => p.plan],
               [
                 '套餐名称',
                 (p) => (
                   <>
-                    <button data-record={p.plan} className="itemName" onClick={() => choose(p)}>
+                    <button
+                      data-record={p.plan}
+                      className="itemName"
+                      disabled={busy || loading}
+                      onClick={() => edit(p)}
+                    >
                       {p.name}
                     </button>
                     {!!p.level && <small>等级 {p.level}</small>}
@@ -304,19 +481,33 @@ function Inventory() {
               ],
               ['销售状态', (p) => toggle(p, 'visible', '销售状态')],
               ['允许续费', (p) => toggle(p, 'renewable', '允许续费')],
-              ['用户数', (p) => <strong>{p.active_users} 人有效</strong>],
-              ['流量', (p) => bytes(p.quota)],
-              ['设备限制', (p) => p.devices + ' 台'],
               [
-                '授权线路',
+                '用户数',
+                (p) =>
+                  can('members') && p.users > 0 ? (
+                    <button
+                      className="itemName"
+                      title={'查看套餐用户，共 ' + p.users + ' 人'}
+                      onClick={() => visit('members', { id: p.plan, filter: 'plan' })}
+                    >
+                      {p.active_users} 人有效
+                    </button>
+                  ) : (
+                    <strong>{p.active_users} 人有效</strong>
+                  ),
+              ],
+              [
+                '套餐权益',
                 (p) => (
-                  <button
-                    title="查看节点授权"
-                    onClick={() => {
-                      setCoverage(true)
-                      choose(p)
-                    }}
-                  >
+                  <span>
+                    {bytes(p.quota)} · {p.devices} 台<small>单设备 {bandwidth(p.bandwidth_mbps)}</small>
+                  </span>
+                ),
+              ],
+              [
+                '授权节点',
+                (p) => (
+                  <button title="查看节点授权" onClick={() => setCoverage(p)}>
                     {p.enabled_lines} / {p.line_count} 条启用
                   </button>
                 ),
@@ -326,22 +517,19 @@ function Inventory() {
                 (p) => {
                   const first = p.prices
                     .filter((x) => x.months > 0)
-                    .sort((a, b) => a.months - b.months)[0]
+                    .sort((a, b) => a.amount - b.amount || a.months - b.months)[0]
                   return first ? money(first.amount) + ' / ' + cycle(first.months) : '未定价'
                 },
               ],
               [
                 '操作',
                 (p) => (
-                  <div className="actions">
-                    <button onClick={() => edit(p)}>编辑套餐</button>
-                    {can('campaigns') && p.prices.length > 0 && (
-                      <button onClick={() => visit('campaigns', { trial: { plan: p.plan } })}>
-                        价格试算
-                      </button>
-                    )}
+                  <>
+                    <button disabled={busy || loading} onClick={() => edit(p)}>
+                      编辑
+                    </button>
                     <RemovePlan plan={p} />
-                  </div>
+                  </>
                 ),
               ],
             ]}
@@ -349,9 +537,7 @@ function Inventory() {
         ) : (
           data && <Empty>{all?.length ? '没有符合条件的套餐' : '暂无套餐'}</Empty>
         )}
-        {current && data && (
-          <PlanListDetails items={data} current={current} choose={choose} coverage={coverage} />
-        )}
+        {coverage && data && <PlanCoverageDrawer items={data} current={coverage} choose={setCoverage} />}
       </Card>
       {editing !== undefined && (
         <Modal
@@ -374,7 +560,9 @@ function Inventory() {
               }
               const p: Product = {
                 plan: id,
+                name_en: field(f, 'name_en'),
                 description: field(f, 'description'),
+                description_en: field(f, 'description_en'),
                 prices,
                 renewable: editing?.renewable ?? false,
                 visible: editing?.visible ?? false,
@@ -384,66 +572,41 @@ function Inventory() {
                 block_out: !f.has('allow_out'),
                 no_credit: !f.has('credit'),
               }
+              if (!field(f, 'name')) return notify('请填写中文套餐名称', true)
+              for (const value of [p.description, p.description_en]) {
+                if (value && (value.length > 1200 || new TextEncoder().encode(value).length > 4096))
+                  return notify('套餐说明过长，请检查中英文内容', true)
+              }
               if (!prices.length && (p.visible || p.renewable)) {
                 notify('上架或开放续费前请先填写周期价格', true)
                 return
               }
               await api.request('/v1/admin/plans/save', {
                 version: editing?.version || '',
+                sync_existing: editing ? f.has('syncExisting') : undefined,
                 plan: {
                   id,
                   name: field(f, 'name'),
+                  bandwidth_mbps: Number(f.get('bandwidth')),
                   devices: Number(f.get('count')),
                   quota: Math.round(Number(f.get('quota')) * 2 ** 30),
                 },
                 product: p,
                 groups: f.getAll('accessGroup'),
               })
-              notify(editing ? '套餐已更新' : '套餐已创建')
+              notify(
+                !editing
+                  ? '套餐已创建'
+                  : f.has('syncExisting')
+                    ? '套餐及关联权益已更新，个人设置已保留'
+                    : '套餐已更新，已有用户保留原权益',
+              )
               edit(undefined)
               reload()
             })}
           >
-            <div className="two">
-              <label>
-                套餐编号
-                <input
-                  name="id"
-                  required
-                  readOnly={!!editing}
-                  defaultValue={editing?.plan}
-                  maxLength={64}
-                  pattern="[a-zA-Z0-9_\-]+"
-                />
-              </label>
-              <label>
-                套餐名称
-                <input name="name" required defaultValue={editing?.name} />
-              </label>
-              <label>
-                流量（GB）
-                <input
-                  name="quota"
-                  type="number"
-                  min="0.0000000001"
-                  step="any"
-                  required
-                  defaultValue={editing ? editing.quota / 2 ** 30 : ''}
-                />
-              </label>
-              <label>
-                设备数
-                <input
-                  name="count"
-                  type="number"
-                  min="1"
-                  max="200"
-                  required
-                  defaultValue={editing?.devices}
-                />
-              </label>
-            </div>
-            {editing && <small>修改将影响当前套餐用户，已用流量保持不变。</small>}
+            <PlanCopy editing={editing} />
+            <PlanBenefits editing={editing} />
             <fieldset className="options">
               <legend>权限组</legend>
               {access.message}
@@ -463,13 +626,6 @@ function Inventory() {
               )}
               <small>可选择多个组，重复节点只下发一次。套餐上架前需有启用的节点。</small>
             </fieldset>
-            <RichEditor
-              name="description"
-              alignment
-              label="套餐说明"
-              initial={editing?.description}
-              limit={1200}
-            />
             <strong>周期定价</strong>
             <div className="two">
               {periods.map((n) => (
@@ -592,10 +748,9 @@ function EPay() {
   const { data: settings, message } = useLoad<{ methods: PayMethod[]; external: boolean }>(
     '/v1/admin/epay',
   )
-  const { submit, busy } = useTask()
+  const { submit, busy, run } = useTask()
   const [data, edit] = useState<PayMethod>()
   const [checking, check] = useState<PayMethod>()
-  const [draftDefault, predict] = useState('')
   const [status, limit] = useState(''),
     [kind, type] = useState(''),
     [term, find] = useState('')
@@ -607,25 +762,6 @@ function EPay() {
         v.name.toLowerCase().includes(term.trim().toLowerCase()),
     ) || []
   if (message || !settings) return message
-  const currentDefault = settings.methods.find((v) => v.enabled)
-  const nextDefault = (f: FormData) => {
-    if (!data) return
-    const list = [
-      ...settings.methods.filter((v) => v.channel !== data.channel),
-      {
-        ...data,
-        name: field(f, 'name') || '新增渠道',
-        enabled: f.has('enabled'),
-        priority: Number(field(f, 'priority')),
-      },
-    ]
-    const active = list
-      .filter((v) => v.enabled)
-      .sort((a, b) => (a.priority ?? 1000) - (b.priority ?? 1000))
-    if (active.length > 1 && active[0].priority === active[1].priority)
-      predict('同优先级按渠道创建顺序确定')
-    else predict(active[0]?.name || '无启用渠道')
-  }
   const add = () =>
     edit({
       channel: 'new',
@@ -644,14 +780,7 @@ function EPay() {
       extra={
         <div className="actions">
           <button onClick={reload}>刷新</button>
-          <button
-            className="primary"
-            disabled={settings.external}
-            onClick={() => {
-              predict('')
-              add()
-            }}
-          >
+          <button className="primary" disabled={settings.external} onClick={add}>
             <Plus />
             添加支付方式
           </button>
@@ -688,7 +817,32 @@ function EPay() {
           label="支付方式列表"
           items={methods}
           rowKey={(v) => v.channel}
+          widths={{ 排序: 56 }}
           columns={[
+            ...(!settings.external && settings.methods.length > 1
+              ? [
+                  [
+                    '排序',
+                    (v: PayMethod) => (
+                      <SortHandle
+                        items={settings.methods.map((m) => m.channel)}
+                        id={v.channel}
+                        disabled={busy || !!(status || kind || term.trim())}
+                        onReorder={(before, after) =>
+                          run(async () => {
+                            try {
+                              await api.request('/v1/admin/epay/sort', { before, after })
+                              notify('排序已保存')
+                            } finally {
+                              reload()
+                            }
+                          })
+                        }
+                      />
+                    ),
+                  ] as [string, (v: PayMethod) => React.ReactNode],
+                ]
+              : []),
             [
               '显示名称',
               (v) => (
@@ -696,7 +850,6 @@ function EPay() {
                   <button className="itemName" title="收款核查" onClick={() => check(v)}>
                     {v.name}
                   </button>
-                  {!settings.external && v === currentDefault && <small>默认渠道</small>}
                 </>
               ),
             ],
@@ -715,19 +868,12 @@ function EPay() {
               (v) =>
                 v.pid ? '••••' + v.pid.slice(-Math.min(4, Math.ceil(v.pid.length / 2))) : '未配置',
             ],
-            ['排序', (v) => v.priority ?? 1000],
             ['最近修改', (v) => (v.updated_at ? new Date(v.updated_at * 1000).toLocaleString() : '—')],
             [
               '操作',
               (v) => (
                 <>
-                  <button
-                    disabled={settings.external}
-                    onClick={() => {
-                      edit(v)
-                      predict('')
-                    }}
-                  >
+                  <button disabled={settings.external} onClick={() => edit(v)}>
                     编辑
                   </button>
                 </>
@@ -739,7 +885,7 @@ function EPay() {
       {settings.external ? (
         <p>当前服务已配置其他收银台。切换前请先停用该服务的收款配置。</p>
       ) : (
-        <p className="caption">未指定支付方式时，默认使用列表中首个已启用的渠道。</p>
+        <p className="caption">已启用的支付方式按列表顺序展示，用户付款时自行选择。</p>
       )}
       {checking && <PaymentCheck method={checking} close={() => check(undefined)} />}
       {data && (
@@ -751,7 +897,6 @@ function EPay() {
           <form
             className="stack"
             key={data.revision}
-            onChange={(e) => nextDefault(new FormData(e.currentTarget))}
             onSubmit={submit(async (f) => {
               const url = field(f, 'url')
                 .replace(/\/+$/, '')
@@ -780,7 +925,6 @@ function EPay() {
                 key: secret,
                 origin: field(f, 'origin'),
                 type: field(f, 'type'),
-                priority: Number(field(f, 'priority')),
                 enabled: f.has('enabled'),
                 revision: data.revision,
               })
@@ -860,22 +1004,6 @@ function EPay() {
               <input type="checkbox" name="enabled" defaultChecked={data.enabled} />
               启用易支付
             </label>
-            <label>
-              排序（数值越小越靠前）
-              <input
-                type="number"
-                name="priority"
-                min="0"
-                max="9999"
-                defaultValue={data.priority ?? 1000}
-                required
-              />
-            </label>
-            <p className="impact">
-              当前默认 {currentDefault?.name || '无启用渠道'} · 保存后{' '}
-              {draftDefault || currentDefault?.name || '无启用渠道'}
-              。已提交给商户的订单仍按原渠道版本核对回调。
-            </p>
             <EditorBar busy={busy}>
               <button className="primary" disabled={busy}>
                 保存配置

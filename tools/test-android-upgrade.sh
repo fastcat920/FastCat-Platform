@@ -30,7 +30,7 @@ mv "$FCP_LAB_DIR/$((FCP_BUILD+1)).apk" "$FCP_LAB_DIR/candidate.apk"
 for ((i=0;i<60;i++));do test -s "$FCP_LAB_DIR/port" && break;sleep .2;done
 port=$(cat "$FCP_LAB_DIR/port")
 adb reverse "tcp:$port" "tcp:$port"
-id=com.fastcat.platform.fastcat.local
+id=com.fastcat.app
 adb install -r "$FCP_LAB_DIR/$FCP_BUILD.apk"
 adb shell am force-stop "$id"
 adb shell am start -W -n "$id/com.fastcat.platform.fastcat.MainActivity" >/dev/null

@@ -80,15 +80,15 @@ export function CouponCenter({ email }: { email?: string }) {
           plan: scopeText(x.offer, plans),
           status: status(x),
         })}
-        empty="暂无优惠券模板。可新建模板自动发券，也可直接向指定用户发券。"
+        empty="暂无优惠券模板。直接发放可一次性发券，保存模板后可重复或自动发放。"
         extra={
           <>
             <button onClick={() => open({ mode: 'receipts' })}>发放批次</button>
             <button onClick={() => open({ mode: 'log' })}>领用记录</button>
-            <button onClick={() => open({ mode: 'send' })}>快速发放</button>
+            <button onClick={() => open({ mode: 'send' })}>直接发放</button>
             <button className="primary" onClick={() => open({ mode: 'new' })}>
               <Plus size={16} />
-              新建优惠券
+              创建模板
             </button>
           </>
         }
@@ -247,7 +247,7 @@ function CouponEditor({ item: x, copy, close }: { item?: Item; copy: boolean; cl
   const editing = x && !copy
   return (
     <Modal
-      title={editing ? '编辑优惠券' : copy ? '复制优惠券' : '新建优惠券'}
+      title={editing ? '编辑模板' : copy ? '复制模板' : '创建模板'}
       close={close}
       locked={busy}
       drawer
@@ -404,7 +404,7 @@ function CouponEditor({ item: x, copy, close }: { item?: Item; copy: boolean; cl
         </label>
         {editing && <small>保存只影响后续发放，已领券的金额和有效期不变。</small>}
         <button className="primary" disabled={busy}>
-          保存优惠券
+          保存模板
         </button>
       </form>
     </Modal>

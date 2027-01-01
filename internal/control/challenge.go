@@ -72,10 +72,11 @@ func (s *Server) requestChallenge(q *request) (any, error) {
 		} else {
 			var hash []byte
 			var old string
-			if e := tx.QueryRow(q, "SELECT secret,email FROM accounts WHERE id=$1 AND NOT suspended FOR UPDATE", uid).Scan(&hash, &old); e != nil {
+			var rekey bool
+			if e := tx.QueryRow(q, "SELECT secret,email,rekey FROM accounts WHERE id=$1 AND NOT suspended FOR UPDATE", uid).Scan(&hash, &old, &rekey); e != nil {
 				return e
 			}
-			if bcrypt.CompareHashAndPassword(hash, []byte(v.Password)) != nil {
+			if _, ok := s.FCBoard.checkPassword(uid, hash, v.Password, rekey); !ok {
 				return api.Error{Code: "wrong_password"}
 			}
 			if old == to {
@@ -125,11 +126,12 @@ func (s *Server) completeChallenge(q *request) (any, error) {
 	var rejected bool
 	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		var hash []byte
+		var rekey bool
 		var e error
 		if uid == "" {
 			e = tx.QueryRow(q, "SELECT id,secret FROM accounts WHERE email=$1 AND NOT suspended FOR UPDATE", to).Scan(&uid, &hash)
 		} else {
-			e = tx.QueryRow(q, "SELECT secret FROM accounts WHERE id=$1 AND NOT suspended FOR UPDATE", uid).Scan(&hash)
+			e = tx.QueryRow(q, "SELECT secret,rekey FROM accounts WHERE id=$1 AND NOT suspended FOR UPDATE", uid).Scan(&hash, &rekey)
 		}
 		if errors.Is(e, pgx.ErrNoRows) {
 			return invalid
@@ -151,7 +153,7 @@ func (s *Server) completeChallenge(q *request) (any, error) {
 			return nil // commit failed-attempt counter
 		}
 		if purpose == "email" {
-			if bcrypt.CompareHashAndPassword(hash, []byte(v.Password)) != nil {
+			if _, ok := s.FCBoard.checkPassword(uid, hash, v.Password, rekey); !ok {
 				return api.Error{Code: "wrong_password"}
 			}
 			// Rehash to defeat a simultaneous login using the old address and hash.
@@ -164,7 +166,7 @@ func (s *Server) completeChallenge(q *request) (any, error) {
 		if _, e = tx.Exec(q, `UPDATE accounts SET email=$1,secret=$2,rekey=false,management_revision=management_revision+1 WHERE id=$3`, to, next, uid); e != nil {
 			return e
 		}
-		return invalidateIdentity(q, tx, uid, true)
+		return invalidateIdentity(q, tx, uid)
 	})
 	if err == nil && rejected {
 		err = invalid
@@ -209,7 +211,7 @@ func (s *Server) RunMail(ctx context.Context) {
 			case t := <-ticker.C:
 				if !t.Before(next) {
 					next = t.Add(time.Minute)
-					if err := s.queueReminders(ctx); err != nil && ctx.Err() == nil {
+					if err := s.TrackJob(ctx, "邮件提醒", 60, func() error { return s.queueReminders(ctx) }); err != nil && ctx.Err() == nil {
 						log.Printf("mail reminders deferred (%T)", err)
 					}
 					_, _ = s.DB.Exec(ctx, "DELETE FROM member_messages WHERE created<now()-interval '1 day'")

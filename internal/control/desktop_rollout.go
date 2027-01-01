@@ -287,7 +287,7 @@ func (s *Server) RunReleaseControl(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
 	for {
-		if e := s.ReconcileReleases(ctx, time.Now().Unix()); e != nil && ctx.Err() == nil {
+		if e := s.TrackJob(ctx, "版本发布检查", 60, func() error { return s.ReconcileReleases(ctx, time.Now().Unix()) }); e != nil && ctx.Err() == nil {
 			log.Printf("release review failed (%T)", e)
 		}
 		select {

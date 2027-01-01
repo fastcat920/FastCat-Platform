@@ -39,14 +39,35 @@ func Register(m *http.ServeMux) {
 		if previewHost != "" && r.Host == previewHost && r.URL.Path == "/" {
 			style += " 'unsafe-inline'"
 		}
-		w.Header().Set("Content-Security-Policy", "default-src 'none';script-src 'self';connect-src 'self';img-src 'self' data: blob:;"+style+";form-action 'self';frame-ancestors 'none';base-uri 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none';manifest-src 'self';script-src 'self';connect-src 'self';frame-src 'self';img-src 'self' data: blob:;"+style+";form-action 'self';frame-ancestors 'none';base-uri 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Permissions-Policy", "geolocation=(), camera=(), microphone=()")
 		h.ServeHTTP(w, r)
 	}
+	// srcdoc would inherit the application CSP. Keep the reader on an opaque
+	// sandbox origin even when the URL is opened outside the application.
+	m.HandleFunc("GET /assets/guide-reader.html", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-downloads;default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src https: data:;frame-src https:;base-uri 'none';form-action 'none';frame-ancestors 'self'")
+		w.Write([]byte(`<!doctype html><meta charset="utf-8"><script>
+ addEventListener('message',function receive(e){
+ if(parent===window||e.source!==parent||e.origin!==location.origin||typeof e.data!=='string')return;
+ removeEventListener('message',receive);
+ document.open();document.write(e.data);document.close()
+ })
+ </script>`))
+	})
 	m.HandleFunc("GET /{$}", serve)
+	manifest := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/manifest+json")
+		serve(w, r)
+	}
+	m.HandleFunc("GET /fastcat.webmanifest", manifest)
+	m.HandleFunc("GET /fastcat.zh.webmanifest", manifest)
 	m.HandleFunc("GET /mark.svg", serve)
 	m.HandleFunc("GET /assets/{asset}", serve)
 }

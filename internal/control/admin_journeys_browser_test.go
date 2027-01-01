@@ -43,6 +43,9 @@ INSERT INTO refunds(reference,order_id,amount,created,state) SELECT 'proof',id,5
 INSERT INTO accounts(id,email,secret,plan_id,expires)
 SELECT 'batch-'||i,'samplebatch-'||i||'@example.invalid',decode('00','hex'),'test',0 FROM generate_series(1,101)i;
 `)
+	noticeExec(t, f, `UPDATE backup_settings SET config='{"at":"03:00","enabled":true,"targets":["remote:offline"],"keep":3,"days":30}';
+INSERT INTO backups(id,created,source,status) VALUES('time-zone-check',1735689600,'自动','failed')`)
+	must(t, f.svc.TrackJob(t.Context(), "账户维护", 60, func() error { return nil }))
 	webui.Register(f.server.Config.Handler.(*http.ServeMux))
 	ctx, cancel := context.WithTimeout(t.Context(), 115*time.Second)
 	defer cancel()
@@ -52,7 +55,8 @@ SELECT 'batch-'||i,'samplebatch-'||i||'@example.invalid',decode('00','hex'),'tes
 	t.Logf("%s", out)
 	must(t, err)
 	noticeCount(t, f, "SELECT count(*) FROM accounts WHERE suspended AND email LIKE 'samplebatch-%'", 1)
-	noticeCount(t, f, "SELECT count(*) FROM accounts WHERE suspended", 1)
+	noticeCount(t, f, "SELECT count(*) FROM accounts WHERE suspended AND deleted_at=0", 1)
+	noticeCount(t, f, "SELECT count(*) FROM accounts WHERE suspended AND deleted_at>0 AND closed_at>0", 1)
 	noticeCount(t, f, "SELECT count(*) FROM devices", 0)
 	noticeCount(t, f, "SELECT count(*) FROM orders", 3)
 }

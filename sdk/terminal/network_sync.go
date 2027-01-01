@@ -84,11 +84,17 @@ func (m *Engine) checkNetwork(ctx context.Context, force bool) error {
 	return nil
 }
 
-func (m *Engine) syncNetwork(ctx context.Context, version string, force bool) (any, error) {
+func (m *Engine) syncNetwork(ctx context.Context, version string, force bool, visibleLine, visibleGroup string) (any, error) {
 	if err := m.checkNetwork(ctx, force); err != nil {
 		return nil, err
 	}
 	view := m.networkCache.view
+	// The selection can change without a new ETag. Repeat the hint until
+	// the host displays the new choice, never overwrite a later user edit.
+	if (visibleLine != "" || visibleGroup != "") && visibleLine == m.assistResetLine && visibleGroup == m.assistResetGroup &&
+		m.sess.PreferredLine == "" && m.sess.PreferredGroup == "" && view.Version != "" {
+		return map[string]any{"changed": true, "reset_selection": true, "network": publicNetwork(view)}, nil
+	}
 	if version == view.Version {
 		return map[string]any{"changed": false}, nil
 	}

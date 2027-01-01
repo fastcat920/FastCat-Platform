@@ -19,6 +19,9 @@
 .receptionForm fieldset > label:not(.check) {
   max-width: 420px;
 }
+.receptionForm details[open] > summary {
+  margin-bottom: 12px;
+}
 .receptionColumns {
   display: grid;
   gap: 14px;

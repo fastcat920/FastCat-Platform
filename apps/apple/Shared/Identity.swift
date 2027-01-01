@@ -28,6 +28,10 @@ enum Vault {
     static var accessingKeychain: Bool { accesses.withLock { $0 > 0 } }
   #endif
 
+  #if !os(tvOS)
+    static let rememberedLogin = "member-login-v1"
+  #endif
+
   static func query(_ key: String) -> [String: Any] {
     var base: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
@@ -37,6 +41,13 @@ enum Vault {
     #if !targetEnvironment(simulator)
       if let group = Bundle.main.object(forInfoDictionaryKey: "KeychainGroup") as? String {
         base[kSecAttrAccessGroup as String] = group
+        #if !os(tvOS)
+          // Keep the login out of the group shared with the packet tunnel.
+          if key == rememberedLogin, let identifier = Bundle.main.bundleIdentifier {
+            let prefix = group.prefix { $0 != "." }
+            base[kSecAttrAccessGroup as String] = String(prefix) + "." + identifier
+          }
+        #endif
         #if FCP_MAC_TUNNEL
           base[kSecUseDataProtectionKeychain as String] = true
         #endif
@@ -68,9 +79,13 @@ enum Vault {
       guard s == errSecSuccess || s == errSecItemNotFound else { throw Failure("storage") }
       return
     }
+    var accessibility = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    #if !os(tvOS)
+      if name == rememberedLogin { accessibility = kSecAttrAccessibleWhenUnlockedThisDeviceOnly }
+    #endif
     let fields: [String: Any] = [
       kSecValueData as String: data,
-      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+      kSecAttrAccessible as String: accessibility,
     ]
     let status = SecItemUpdate(entry as CFDictionary, fields as CFDictionary)
     if status == errSecItemNotFound {

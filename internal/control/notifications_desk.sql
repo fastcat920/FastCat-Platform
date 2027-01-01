@@ -24,16 +24,28 @@ CREATE OR REPLACE FUNCTION notification_on_duty(who text,ts bigint) RETURNS bool
  ELSE s.desk_seen>ts-90 OR EXISTS(SELECT FROM push_devices p JOIN staff_sessions x ON x.digest=p.session_digest WHERE x.staff_id=s.id AND x.expires>ts AND p.enabled AND p.owner=s.id AND p.channel='staff_apns' AND p.last_seen>ts-2592000)
  END)
 $$;
-CREATE OR REPLACE FUNCTION notification_viewing(who text,thread text,ts bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
+CREATE OR REPLACE FUNCTION notification_viewing(who text,thread text,ts bigint,for_staff boolean) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT EXISTS(SELECT FROM notification_presence v WHERE v.recipient=who AND v.thread_id=thread AND v.until_at>ts AND (
- EXISTS(SELECT FROM sessions x JOIN devices d ON d.id=x.device_id WHERE x.digest=v.session_digest AND NOT x.revoked AND NOT d.revoked AND x.expires>ts AND d.account_id=who)
- OR EXISTS(SELECT FROM staff_sessions x JOIN staff s ON x.staff_id=s.id WHERE x.digest=v.session_digest AND x.expires>ts AND s.account_id=who AND s.enabled)
- OR EXISTS(SELECT FROM web_sessions w WHERE w.account_id=who AND w.digest=v.session_digest AND w.expires>ts)
- OR EXISTS(SELECT FROM support_threads t WHERE t.id=thread AND t.guest_digest=v.session_digest AND t.guest_until>ts AND who='guest/'||thread)))
+ (NOT for_staff AND EXISTS(SELECT FROM sessions x JOIN devices d ON d.id=x.device_id WHERE x.digest=v.session_digest AND NOT x.revoked AND NOT d.revoked AND x.expires>ts AND d.account_id=who))
+ OR (for_staff AND EXISTS(SELECT FROM staff_sessions x JOIN staff s ON x.staff_id=s.id WHERE x.digest=v.session_digest AND x.expires>ts AND s.account_id=who AND s.enabled))
+ OR (NOT for_staff AND EXISTS(SELECT FROM web_sessions w WHERE w.account_id=who AND w.digest=v.session_digest AND w.expires>ts))
+ OR (NOT for_staff AND EXISTS(SELECT FROM support_threads t WHERE t.id=thread AND t.guest_digest=v.session_digest AND t.guest_until>ts AND who='guest/'||thread))))
  OR EXISTS(SELECT FROM push_devices p LEFT JOIN staff s ON s.id=p.owner WHERE p.enabled AND p.active_thread=thread AND p.visible_until>ts
- AND ((p.channel='staff_apns' AND s.account_id=who AND EXISTS(SELECT FROM staff_sessions x WHERE x.digest=p.session_digest AND x.staff_id=s.id AND x.expires>ts))
- OR (p.channel<>'staff_apns' AND EXISTS(SELECT FROM support_threads t WHERE t.id=thread AND (t.account_id=who OR (t.guest_digest=p.session_digest AND who='guest/'||thread))
+ AND ((for_staff AND p.channel='staff_apns' AND s.account_id=who AND EXISTS(SELECT FROM staff_sessions x WHERE x.digest=p.session_digest AND x.staff_id=s.id AND x.expires>ts))
+ OR (NOT for_staff AND p.channel<>'staff_apns' AND EXISTS(SELECT FROM support_threads t WHERE t.id=thread AND (t.account_id=who OR (t.guest_digest=p.session_digest AND who='guest/'||thread))
  AND (t.id=p.owner OR p.owner=who)))))
+$$;
+
+-- During rolling updates an older process only supplies an account. For a
+-- dual-role account the most recent sender determines the opposite receiver.
+CREATE OR REPLACE FUNCTION notification_viewing(who text,thread text,ts bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT notification_viewing(who,thread,ts,CASE
+   WHEN who='guest/'||thread THEN false
+   WHEN NOT EXISTS(SELECT FROM support_threads t WHERE t.id=thread AND t.account_id=who) THEN true
+   WHEN NOT EXISTS(SELECT FROM staff s WHERE s.account_id=who AND s.enabled) THEN false
+   ELSE coalesce((SELECT NOT m.from_staff FROM support_messages m
+                  WHERE m.thread_id=thread ORDER BY m.seq DESC LIMIT 1),false)
+ END)
 $$;
 CREATE OR REPLACE FUNCTION fastcat_conversation_changed() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE actor_id text; latest_msg bigint;

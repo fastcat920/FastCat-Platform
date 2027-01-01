@@ -11,6 +11,7 @@ type PushRegistration struct {
 	Environment string `json:"environment"`
 	Language    string `json:"language"`
 	Enabled     bool   `json:"enabled"`
+	ChatPreview bool   `json:"chat_preview,omitempty"`
 }
 type PushPresence struct {
 	DeviceID   string `json:"device_id"`
@@ -18,6 +19,8 @@ type PushPresence struct {
 	Foreground bool   `json:"foreground"`
 }
 type PushStatus struct {
-	Configured map[string]bool `json:"configured"`
-	Unread     int             `json:"unread_count"`
+	ChatPreviewSupported bool            `json:"chat_preview_supported,omitempty"`
+	APNsTopic            string          `json:"apns_topic,omitempty"`
+	Configured           map[string]bool `json:"configured"`
+	Unread               int             `json:"unread_count"`
 }

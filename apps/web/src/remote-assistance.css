@@ -1,0 +1,132 @@
+.assistRow,
+.assistTimeline li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.assistRow > div {
+  flex: 1;
+  min-width: 155px;
+}
+.assistRow small {
+  display: block;
+  margin-top: 5px;
+}
+.assistRow > input[type='checkbox'] {
+  width: auto;
+}
+.assistPane section,
+.assistPane details {
+  border-bottom: 1px solid var(--line, #8490a43b);
+  padding-block: 12px;
+}
+.assistPane summary {
+  cursor: pointer;
+  line-height: 1.65;
+  font-weight: 600;
+}
+.assistResult {
+  white-space: pre-wrap;
+  line-height: 1.8;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.assistTimeline {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+}
+.assistTimeline li {
+  padding-block: 8px;
+  gap: 5px;
+}
+
+.assistCenter {
+  container: assistCenter / inline-size;
+}
+.assistPolicy {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+  gap: 10px 28px;
+  margin-block: 6px 14px;
+}
+.assistPolicy > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 8px;
+}
+.assistPolicy dd {
+  margin: 0;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--quiet);
+}
+.assistPolicy dd[data-on='true'] {
+  color: var(--ok);
+}
+.assistHint {
+  color: var(--quiet);
+  margin: 0 0 14px;
+  line-height: 1.6;
+}
+.assistCenter .assistRow + .assistRow {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.assistRequestLabel {
+  display: none;
+}
+.assistAudit th {
+  white-space: nowrap;
+}
+.assistAudit td:first-child {
+  font-variant-numeric: tabular-nums;
+}
+@container assistCenter (max-width: 525px) {
+  .assistCenter .assistAudit,
+  .assistCenter .assistAudit tbody {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+  .assistAudit thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .assistCenter .assistAudit tr {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 5px 12px;
+    padding-block: 12px;
+  }
+  .assistCenter .assistAudit tr + tr {
+    border-top: 1px solid var(--border);
+  }
+  .assistCenter .assistAudit tbody td {
+    border: 0;
+    padding: 0;
+    font-size: 12px;
+    color: var(--quiet);
+    text-align: left;
+  }
+  .assistCenter .assistAudit tbody td:last-child {
+    order: -1;
+    width: 100%;
+    color: inherit;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .assistRequestLabel {
+    display: inline;
+  }
+}

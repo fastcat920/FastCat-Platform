@@ -1,0 +1,3 @@
+"CFBundleDisplayName" = "FastCat Support";
+"CFBundleName" = "FastCat Support";
+"NSLocalNetworkUsageDescription" = "Connect to the configured FastCat service on your local network.";

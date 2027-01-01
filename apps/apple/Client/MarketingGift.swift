@@ -3,6 +3,7 @@ import SwiftUI
 extension Value {
   var giftBenefits: String {
     let offer = self["offer"]
+    if offer["kind"].string == "legacy_reset" { return tr("历史流量重置") }
     return offer["kind"].string == "balance" ? offer["amount"].price : offer["benefit"].benefitLabel
   }
 
@@ -31,20 +32,22 @@ struct GiftRedemption: View {
       if let value = preview {
         Text(value.name + " · ••••" + value["suffix"].string).font(.headline)
         DetailRow(value.giftAction, value: value.giftBenefits)
-        if !value["plan_name"].string.isEmpty {
-          Text(value["plan_name"].string).font(.headline)
+        if !value.localized("plan_name").isEmpty {
+          Text(value.localized("plan_name")).font(.headline)
         }
         if value["mode"].string == "defer" {
           Text(tr("原套餐到期后切换，续费将顺延。当前到期日 ") + value["previous"].date)
             .foregroundStyle(.secondary)
         }
         if value["until"].int > 0 { DetailRow(tr("预计到期时间"), value: value["until"].date) }
-        Button(tr("确认兑换")) { Task { await submit(value) } }.clientRowAction()
-        Button(tr("取消")) { preview = nil }
+        FCButtonGroup {
+          Button(tr("确认兑换")) { Task { await submit(value) } }.clientRowAction(primary: true, loading: busy)
+          Button(tr("取消")) { preview = nil }.fcAction(.neutral, size: .medium)
+        }
       } else {
         SecureField(tr("礼品卡兑换码"), text: $code).autocorrectionDisabled()
         Button(tr("预览权益")) { Task { await submit(nil) } }
-          .clientRowAction().disabled(clean.isEmpty)
+          .clientRowAction(loading: busy).disabled(clean.isEmpty)
       }
     }.disabled(busy)
     Action(title: tr("礼品卡记录"), icon: "list.bullet") { model.sheet = .giftHistory }.disabled(busy)

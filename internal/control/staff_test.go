@@ -194,7 +194,10 @@ func TestStaffUpgradeReview(t *testing.T) {
 	ctx := t.Context()
 	_, old := f.staffAccount(t, "review", "finance")
 	// Restore a prior single-role fixture and run the migrations twice.
-	_, e := f.db.Exec(ctx, "UPDATE staff SET enabled=false; ALTER TABLE staff DROP COLUMN IF EXISTS pending_review, DROP COLUMN IF EXISTS extra_roles,DROP COLUMN IF EXISTS revision")
+	_, e := f.db.Exec(ctx, `UPDATE staff SET enabled=false;
+  DROP TRIGGER assist_operator_updated ON staff;
+  DROP VIEW assist_allowed_staff;
+  ALTER TABLE staff DROP COLUMN IF EXISTS pending_review, DROP COLUMN IF EXISTS extra_roles,DROP COLUMN IF EXISTS revision`)
 	must(t, e)
 	for range 2 {
 		must(t, f.svc.Migrate(ctx))

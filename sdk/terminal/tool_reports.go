@@ -6,6 +6,7 @@ import (
 	"fastcat.local/platform/sdk/client"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -103,41 +104,127 @@ func reportSection(op, stage string) string {
 		}
 		return "面板检测项"
 	}
-	if op != "lineCheck" && op != "toolStatus" {
+	if op == "toolStatus" {
+		switch stage {
+		case "account", "plan", "devices", "network", "gateway":
+			return "业务服务"
+		default:
+			return "代理与系统"
+		}
+	}
+	if op != "lineCheck" {
 		return ""
 	}
 	switch {
-	case stage == "conclusion" || stage == "download":
-		return ""
-	case stage == "account" || stage == "devices" || stage == "plan" || stage == "network":
-		return "账户与授权"
+	case stage == "conclusion":
+		return "诊断结论"
+	case stage == "download":
+		return "下载测速"
 	case stage == "interface" || stage == "vpn":
-		return "连接状态"
+		return "网络类型"
 	case stage == "dns" || stage == "ipv4" || stage == "ipv6":
-		return "DNS 与 IP"
+		return "DNS 与 IP 连通性"
 	case strings.HasPrefix(stage, "http-"):
-		return "HTTP"
+		return "本机 HTTP"
 	case strings.HasPrefix(stage, "https-"):
-		return "HTTPS"
+		return "本机 HTTPS"
 	case strings.HasPrefix(stage, "vpn-"):
-		return "VPN 出口"
-	case stage == "gateway":
-		return "业务接口"
+		return "节点代理 HTTPS"
 	default:
-		return "FCP"
+		return "节点分层检测"
 	}
 }
 
+// All clients receive the same groups, order and labels during progress,
+// after completion, and when returning to a recently viewed diagnostic.
+func serviceResults(op string, rows []client.Result) []client.Result {
+	out := slices.Clone(rows)
+	for i := range out {
+		row := &out[i]
+		row.Section = reportSection(op, row.Stage)
+		switch op {
+		case "toolStatus":
+			switch row.Stage {
+			case "gateway":
+				row.Service = "网关接口"
+			case "plan":
+				row.Service = "订阅状态"
+			case "selection":
+				row.Service = "当前节点"
+			case "vpn":
+				row.Service = "系统 VPN 隧道"
+			case "dns":
+				row.Service = "DNS"
+			case "tunnel":
+				row.Service = "代理内核"
+			}
+		case "lineCheck":
+			switch row.Stage {
+			case "vpn":
+				row.Service = "VPN 状态"
+			case "selection":
+				row.Service = "节点入口"
+			case "entryDNS":
+				row.Service = "节点 DNS"
+			case "dns":
+				row.Service = "DNS 解析"
+			case "transport":
+				row.Service = "节点端口"
+			}
+		case "mediaCheck":
+			// A failed handshake must still place each service in its own group.
+			if row.Section == "面板检测项" {
+				row.Section = reportSection(op, "media-"+row.Service)
+			}
+		}
+	}
+	var sections []string
+	switch op {
+	case "lineCheck":
+		sections = []string{"诊断结论", "下载测速", "网络类型", "DNS 与 IP 连通性", "节点分层检测", "本机 HTTP", "本机 HTTPS", "节点代理 HTTPS"}
+	case "toolStatus":
+		sections = []string{"业务服务", "代理与系统"}
+	case "mediaCheck":
+		sections = []string{"流媒体", "AI 服务", "面板检测项"}
+	}
+	slices.SortStableFunc(out, func(a, b client.Result) int {
+		if a.Section != b.Section {
+			return slices.Index(sections, a.Section) - slices.Index(sections, b.Section)
+		}
+		if op == "mediaCheck" && a.Section != "面板检测项" {
+			idx := func(r client.Result) int {
+				return slices.IndexFunc(builtins, func(d api.DiagnosticTarget) bool { return d.Name == r.Service })
+			}
+			return idx(a) - idx(b)
+		}
+		return 0
+	})
+	return out
+}
+func (m *Engine) partialReport(op, stage string, total int, rows []client.Result) {
+	m.partial(stage, total, serviceResults(op, rows))
+}
 func finishReport(op string, report map[string]any) {
+	finishReportAt(op, report, time.Now())
+}
+func finishReportAt(op string, report map[string]any, at time.Time) {
 	rows, _ := report["items"].([]client.Result)
+	rows = serviceResults(op, rows)
+	report["items"] = rows
 	var lines strings.Builder
-	fmt.Fprintf(&lines, "FastCat · %s · %s\n", op, time.Now().UTC().Format(time.RFC3339))
+	now := at.UTC()
+	report["checkedAt"] = now.Unix()
+	fmt.Fprintf(&lines, "FastCat · %s · %s\n", op, now.Format(time.RFC3339))
+	// Only fixed route descriptions are safe to include in a shared report.
+	switch path, _ := report["probePath"].(string); path {
+	case "节点探测", "账户与连接状态", "本机与当前隧道", "本机与临时连接", "本机与临时连接（当前节点）", "当前隧道", "临时连接", "临时连接（当前节点）":
+		fmt.Fprintln(&lines, "Path", path)
+	}
 	if region, ok := report["exitRegion"].(string); ok && regionCode.MatchString(region) {
 		fmt.Fprintln(&lines, "Exit", region)
 	}
 	var passed, warning, failed, skipped int
 	for i, row := range rows {
-		rows[i].Section = reportSection(op, row.Stage)
 		switch row.Status {
 		case "ok":
 			passed++

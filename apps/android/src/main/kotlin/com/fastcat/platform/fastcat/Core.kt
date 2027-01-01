@@ -33,8 +33,8 @@ fun key() = UUID.randomUUID().toString()
 
 class Failure(val code: String) : Exception(code)
 
-// No device key or private API response leaves the process. Only the encrypted
-// session and the separately signed remote envelope survive process death.
+// Encrypted no-backup storage. A distinct file name authenticates each
+// purpose, including the limited home preview, separately from the session.
 private class Vault(ctx: Context) {
     private val directory = ctx.noBackupFilesDir
     private val key: SecretKey by lazy {
@@ -102,6 +102,22 @@ private class Vault(ctx: Context) {
 object Core {
     @Volatile var tunnelFailure: String? = null
     val worker = Executors.newSingleThreadExecutor()
+    // Do not queue local history behind long network operations or the VPN heartbeat.
+    private val localChat = Executors.newSingleThreadExecutor()
+    fun cachedConversation(cursor: JSONObject, ready: (JSONObject) -> Unit) {
+        val core = engine
+        localChat.execute {
+            val page = runCatching { read(core?.invoke("supportCached", cursor.toString()) ?: "{}") }.getOrNull()
+            main.post { ready(if (core === engine) page ?: obj() else obj()) }
+        }
+    }
+
+    fun saveChatDraft(draft: JSONObject) {
+        val core = engine ?: return
+        localChat.execute {
+            if (core === engine) runCatching { core.invoke("supportDraft", draft.toString()) }
+        }
+    }
     val main = Handler(Looper.getMainLooper())
     @Volatile
     var engine: Engine? = null
@@ -114,6 +130,49 @@ object Core {
     @Volatile var pending: ((String) -> Unit)? = null
     const val unavailable = """{"error":"unavailable"}"""
     private lateinit var vault: Vault
+    // This lane does not save credentials, touch the VPN watchdog or wait
+    // behind a diagnostic. A background Activity has no heartbeat timer.
+    private val presence = Executors.newSingleThreadExecutor()
+    fun reportPresence(scope: String, foreground: Boolean) {
+        val current = engine ?: return
+        if (scope.isEmpty()) return
+        val body = obj("scope" to scope, "foreground" to foreground, "at_ms" to System.currentTimeMillis()).toString()
+        presence.execute {
+            if (current === engine) runCatching { current.invoke("devicePresence", body) }
+        }
+    }
+    private val events = Executors.newSingleThreadExecutor()
+    fun waitForChat(active: Boolean, ready: (Boolean) -> Unit) {
+        events.execute {
+            val signal = runCatching {
+                engine?.invoke(if (active) "chatWaitActive" else "chatWait", "{}") == "true"
+            }.getOrDefault(false)
+            main.post { ready(signal) }
+        }
+    }
+    fun stopChat() { worker.execute { engine?.invoke("chatStop", "{}") } }
+
+    // Only the serial worker accesses the no-backup Keystore vault.
+    fun savedLogin(): JSONObject? = if (lab) null else runCatching { JSONObject(vault.read("member-login")) }.getOrNull()
+    fun rememberLogin(value: JSONObject?) {
+        if (!lab) vault.save("member-login", value?.toString().orEmpty())
+    }
+    fun forgetLogin() = worker.execute { runCatching { rememberLogin(null) } }
+
+    private const val HOME_PREVIEW = "home-preview-v1"
+
+    internal fun loadHomePreview(status: JSONObject): HomePreview? {
+        val scope = status.optString("unreadScope")
+        if (lab || !status.optBoolean("logged") || scope.isBlank()) return null
+        return runCatching {
+            decodeHomePreview(vault.read(HOME_PREVIEW), scope, System.currentTimeMillis() / 1000)
+        }.getOrNull()
+    }
+
+    internal fun saveHomePreview(raw: String) {
+        if (!lab && (raw.isEmpty() || session.isNotEmpty())) runCatching { vault.save(HOME_PREVIEW, raw) }
+    }
+
     private var cache = ""
     private var storedRevision = 0L
     private var profiles = ""
@@ -125,6 +184,7 @@ object Core {
         if (engine == null) {
             val input =
                 JSONObject(ctx.assets.open("client.json").bufferedReader().use { it.readText() })
+            input.put("chat_dir", java.io.File(ctx.noBackupFilesDir, "member-chat").absolutePath)
             input.put("rule_dir", java.io.File(ctx.noBackupFilesDir, "rules").absolutePath)
             input.put("update_dir", java.io.File(ctx.cacheDir, "updates").absolutePath)
             lab = input.has("test_target")
@@ -146,6 +206,7 @@ object Core {
                     "build" to BuildConfig.VERSION_CODE,
                 ),
             )
+            input.put("os_version", android.os.Build.VERSION.RELEASE.takeWhile { it in '0'..'9' || it == '.' }.trim('.').take(24))
             input.put("name", "Android").put("remote_cache", cache)
             engine =
                 try {
@@ -206,6 +267,7 @@ object Core {
             ticket?.covered = false
             vault.save("session", saved)
             session = saved
+            if (saved.isEmpty() || op == "login" || op == "legacyLogin") saveHomePreview("")
         }
         val revision = core.remoteRevision()
         if (revision > 0L && revision != storedRevision) {

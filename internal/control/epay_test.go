@@ -188,8 +188,21 @@ func TestEPay(t *testing.T) {
 	var choices []map[string]any
 	must(t, user.Do(ctx, "GET", endpoint+"/methods", nil, &choices))
 	expect(t, len(choices) == 2 && len(choices[1]) == 3 && choices[1]["name"] == "Second", "public choices")
+	sortPath := path + "/sort"
+	orderIDs := []string{listing.Methods[0].Channel, second.Channel}
+	reverse := []string{second.Channel, orderIDs[0]}
+	move := func(before, after []string) error {
+		return f.admin.Do(ctx, "POST", sortPath, map[string]any{"before": before, "after": after}, nil)
+	}
+	expect(t, move(orderIDs, []string{orderIDs[0], orderIDs[0]}) != nil, "duplicate channel")
+	must(t, move(orderIDs, reverse))
+	expect(t, move(orderIDs, reverse) != nil, "stale reorder")
+	must(t, user.Do(ctx, "GET", endpoint+"/methods", nil, &choices))
+	expect(t, len(choices) == 2 && choices[0]["name"] == "Second" && choices[0]["revision"] == float64(second.Revision), "sort must preserve channel versions")
+	expect(t, user.Do(ctx, "POST", endpoint+"/pay", struct{}{}, nil) != nil, "multiple channels require selection")
+	must(t, move(reverse, orderIDs))
 	var selected api.Order
-	cfg["channel"], cfg["revision"], cfg["priority"], cfg["key"] = second.Channel, second.Revision, 5, ""
+	cfg["channel"], cfg["revision"], cfg["priority"], cfg["key"] = second.Channel, second.Revision, 0, ""
 	must(t, f.admin.Do(ctx, "POST", path, cfg, nil))
 	must(t, f.admin.Do(ctx, "GET", path, nil, &listing))
 	expect(t, listing.Methods[0].Channel == second.Channel, "sort order ignored")
@@ -198,6 +211,7 @@ func TestEPay(t *testing.T) {
 	expect(t, len(choices) == 2 && choices[0]["name"] == "Second", "order priority ignored")
 	selectSecond := map[string]any{"channel": second.Channel, "revision": second.Revision}
 	must(t, user.Do(ctx, "POST", endpoint+"/pay", selectSecond, &selected))
+	must(t, move(reverse, orderIDs))
 	expect(t, strings.Contains(selected.CheckoutURL, "pid=2048") && pay(otherOrder) == selected.CheckoutURL, "wrong merchant")
 	expect(t, user.Do(ctx, "POST", endpoint+"/pay", map[string]string{"channel": "default"}, nil) != nil, "switched bound channel")
 	must(t, user.Do(ctx, "GET", endpoint+"/methods", nil, &choices))

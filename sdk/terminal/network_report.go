@@ -18,8 +18,8 @@ import (
 )
 
 type networkInput struct {
-	Full, Speed, Connected    bool
-	Domain, Actual, Interface string
+	Full, Speed, Connected, IncludeDownload bool
+	Domain, Actual, Interface               string
 }
 type webTarget struct {
 	label, stage, address string
@@ -86,11 +86,17 @@ func traceRegion(body string) string {
 	return ""
 }
 
+const serviceDownloadURL = "https://speed.cloudflare.com/__down?bytes=100000000"
+const serviceDownloadLimit int64 = 100_000_000
+
 func webProbe(ctx context.Context, link *client.Connection, t webTarget, update ...func(int64)) client.Result {
 	r := outcome(t.label, t.stage, false)
 	limit := 4 * time.Second
 	if t.stage == "download" {
 		limit = 8 * time.Second
+		if t.address == serviceDownloadURL {
+			limit = 10 * time.Second
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
@@ -168,6 +174,9 @@ func webProbe(ctx context.Context, link *client.Connection, t webTarget, update 
 		}
 	}
 	if t.stage == "download" {
+		if t.address == serviceDownloadURL {
+			return measureDownload(ctx, start, res.Body, r)
+		}
 		const size = 4 << 20
 		var n int64
 		buf := make([]byte, 32<<10)
@@ -200,6 +209,27 @@ func webProbe(ctx context.Context, link *client.Connection, t webTarget, update 
 	}
 	r.Status = "ok"
 	return r
+}
+
+// A bounded sample is only taken after a user runs the full network
+// diagnostic. A deadline with useful bytes is a measurement, not a timeout.
+// The older standalone speed check keeps its separate 4 MiB budget.
+func measureDownload(ctx context.Context, start time.Time, body io.Reader, row client.Result) client.Result {
+	n, err := io.Copy(io.Discard, io.LimitReader(body, serviceDownloadLimit))
+	elapsed := time.Since(start)
+	row.Millis = max(1, elapsed.Milliseconds())
+	if n == 0 || ctx.Err() == context.Canceled || (err != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+		row.Status = "unreachable"
+		if err != nil {
+			row.Status = probeErr(err)
+		}
+		row.Detail = "测速未完成"
+		return row
+	}
+	row.Status = "ok"
+	row.Value = fmt.Sprintf("%.2f Mbps", float64(n)*8/float64(max(1, elapsed.Microseconds())))
+	row.Detail = fmt.Sprintf("%.2f s · %.2f MB", elapsed.Seconds(), float64(n)/1e6)
+	return row
 }
 func checkDomain(raw string) string {
 	name := strings.TrimSpace(raw)
@@ -261,12 +291,16 @@ func (m *Engine) networkReport(ctx context.Context, in networkInput) (any, error
 	}
 	rows := []client.Result{}
 	total := len(localSites) + len(vpnSites) + 9
+	includeDownload := in.IncludeDownload && (in.Connected || m.active != nil) && m.options.TestTarget == ""
+	if includeDownload {
+		total++
+	}
 	if m.options.TestTarget != "" {
 		total -= len(localSites)
 	}
 	add := func(r client.Result) {
 		rows = append(rows, r)
-		m.partial(r.Stage, total, rows)
+		m.partialReport("lineCheck", r.Stage, total, rows)
 	}
 	kind := outcome("本机网络", "interface", true)
 	switch in.Interface {
@@ -315,7 +349,7 @@ func (m *Engine) networkReport(ctx context.Context, in networkInput) (any, error
 					snapshot = append(snapshot, r)
 				}
 			}
-			m.partial(row.Stage, total, snapshot)
+			m.partialReport("lineCheck", row.Stage, total, snapshot)
 		}
 		for _, t := range targets {
 			r := ordered[t.stage]
@@ -378,7 +412,14 @@ func (m *Engine) networkReport(ctx context.Context, in networkInput) (any, error
 			add(client.Result{Service: t.label, Stage: t.stage, Status: "skipped"})
 		}
 	}
-	r := outcome("综合结论", "conclusion", false)
+	if includeDownload {
+		row := client.Result{Service: "下载测速", Stage: "download", Status: "skipped"}
+		if handshake.Status == "ok" && ctx.Err() == nil {
+			row = webProbe(ctx, link, webTarget{"下载测速", "download", serviceDownloadURL, 200})
+		}
+		add(row)
+	}
+	r := outcome("诊断结论", "conclusion", false)
 	switch {
 	case err != nil:
 		r.Detail = "无法获取线路配置"

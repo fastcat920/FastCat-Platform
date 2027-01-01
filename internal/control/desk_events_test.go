@@ -68,3 +68,47 @@ func TestDeskEventScope(t *testing.T) {
 	case <-time.After(150 * time.Millisecond):
 	}
 }
+
+func TestMemberLiveStaffReply(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	desk, _ := f.staffAccount(t, "liveseat", "support")
+	member := f.device(t)
+	_, err := member.Login(ctx, mail, pass, "Mobile")
+	must(t, err)
+	var thread api.Thread
+	must(t, member.Do(ctx, "POST", "/v1/support/open", nil, &thread))
+	must(t, member.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: thread.ID, Key: "open1", Text: "转人工"}, nil))
+	must(t, desk.Do(ctx, "POST", "/v1/admin/support/"+thread.ID+"/claim", nil, nil))
+	req, err := member.Request(ctx, "GET", "/v1/support/events", nil)
+	must(t, err)
+	resp, err := f.server.Client().Do(req)
+	must(t, err)
+	defer resp.Body.Close()
+	events := bufio.NewScanner(resp.Body)
+	// The stream starts with a snapshot hint, then LISTEN confirms subscription.
+	next := func() {
+		t.Helper()
+		for events.Scan() {
+			if events.Text() == "data: sync" {
+				return
+			}
+		}
+		t.Fatal("missing SSE sync", events.Err())
+	}
+	next()
+	next()
+	var before api.Thread
+	must(t, member.Do(ctx, "GET", "/v1/support/status", nil, &before))
+	start := time.Now()
+	post := api.ChatPost{Thread: thread.ID, Key: "live1", Text: "welcome"}
+	must(t, desk.Do(ctx, "POST", "/v1/admin/support/send", post, nil))
+	ack := time.Since(start)
+	next()
+	var after api.Thread
+	must(t, member.Do(ctx, "GET", "/v1/support/status", nil, &after))
+	elapsed := time.Since(start)
+	t.Logf("admin ack %v, event and unread refresh %v", ack, elapsed)
+	expect(t, after.Unread == before.Unread+1 && elapsed < time.Second, "late or wrong unread %d -> %d after %v", before.Unread, after.Unread, elapsed)
+}

@@ -52,7 +52,7 @@ func (s *Server) adminOrders(q *request) (any, error) {
  AND (CASE WHEN $8::boolean THEN o.paid ELSE o.created END)>=$4 AND ($5::bigint=0 OR (CASE WHEN $8::boolean THEN o.paid ELSE o.created END)<$5)
 
 `+clause+`), results AS (SELECT *,count(*) OVER() total, coalesce(sum((quote->>'payable')::bigint) FILTER(WHERE status='paid') OVER(),0) paid_amount FROM matching)
- SELECT *,coalesce((SELECT sum(net) FROM referral_rewards m WHERE m.settled>0 AND m.order_id=results.id),0)::bigint FROM results WHERE ($6::bigint=0 OR (created,id)<($6,$7)) ORDER BY created DESC,id DESC LIMIT 26`, args...)
+ SELECT *,coalesce((SELECT sum(net) FROM reward_history m WHERE m.settled>0 AND m.order_id=results.id),0)::bigint FROM results WHERE ($6::bigint=0 OR (created,id)<($6,$7)) ORDER BY created DESC,id DESC LIMIT 26`, args...)
 	if e != nil {
 		return nil, e
 	}

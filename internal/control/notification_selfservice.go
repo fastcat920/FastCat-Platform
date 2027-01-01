@@ -18,11 +18,11 @@ func botSelfService(ctx context.Context, tx pgx.Tx, bot, identity int64, chat st
 	err := tx.QueryRow(ctx, `SELECT a.id,p.name,
  CASE WHEN a.expires>0 THEN to_char(to_timestamp(a.expires) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI')||' UTC+8' ELSE '—' END,
  a.expires>$4,notice_data_size(p.quota+a.bonus_bytes),notice_data_size(a.used),notice_data_size(p.quota+a.bonus_bytes-a.used),
- (SELECT count(*) FROM devices WHERE account_id=a.id AND NOT revoked),p.device_limit,
- (SELECT count(*) FROM notification_messages WHERE recipient=a.id AND visible AND audience='user' AND read_at=0 AND ann_inbox(recipient,'',resource,ann_round,$4)),
+ (SELECT count(*) FROM active_devices WHERE account_id=a.id),p.device_limit,
+ (SELECT count(*) FROM notification_messages WHERE recipient=a.id AND visible AND audience='user' AND `+inboxOnly+` AND read_at=0 AND ann_inbox(recipient,'',resource,ann_round,$4)),
  coalesce((SELECT coalesce(nullif(urls->>'member',''),urls->>'website') FROM platform_origins WHERE singleton),''),
  coalesce((SELECT config->>'language' FROM notification_preferences WHERE account_id=a.id),'zh')
- FROM notification_bindings b JOIN accounts a ON a.id=b.account_id JOIN plans p ON p.id=a.plan_id
+ FROM notification_bindings b JOIN accounts a ON a.id=b.account_id JOIN account_plans p ON p.account_id=a.id
  WHERE b.bot=$1 AND b.identity_id=$2 AND b.chat=$3 AND NOT a.suspended AND a.closed_at=0`, bot, identity, chat, now).Scan(&uid, &plan, &expires, &active, &total, &used, &left, &devices, &cap, &unread, &origin, &language)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "请在 FastCat 个人设置中获取一次性绑定链接。", nil

@@ -170,6 +170,18 @@ func canRetryRestart(e error) bool {
 	var ne net.Error
 	return errors.Is(e, context.DeadlineExceeded) || errors.As(e, &ne) || errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF) || errors.Is(e, client.ErrUnavailable)
 }
+
+// DesktopSystemProxy applies to a user desktop connection, never a test
+// target, packet tunnel or virtual adapter. Old "proxy" preferences and
+// restart tickets no longer opt out of the desktop proxy lease.
+func DesktopSystemProxy(mode string, lab bool) bool {
+	return mode == "proxy" && !lab
+}
+
+func (r restartTicket) connectionOptions(lab bool) map[string]any {
+	return map[string]any{"line": r.Line, "group": r.Group, "mode": r.Mode, "system": DesktopSystemProxy(r.Mode, lab)}
+}
+
 func (m *Engine) reconnect(ctx context.Context) (any, error) {
 	a := m.restoring
 	if a == nil || !m.validRestart(a.ticket) || m.active != nil || m.proxyWarning {
@@ -188,12 +200,13 @@ func (m *Engine) reconnect(ctx context.Context) (any, error) {
 		err = m.refreshPanel(ctx, true)
 	}
 	if err == nil {
-		args, _ := json.Marshal(map[string]any{"line": r.Line, "group": r.Group, "mode": r.Mode, "system": r.System})
+		options := r.connectionOptions(m.options.TestTarget != "")
+		args, _ := json.Marshal(options)
 		if _, err = m.run(ctx, "connect", args); err == nil {
 			m.sess.PreferredLine, m.sess.PreferredGroup = r.Line, r.Group
 			m.updateEvent(r.To, "restored")
 			m.reportRelease(ctx, true)
-			return map[string]any{"state": m.status(), "mode": r.Mode, "system": r.System}, nil
+			return map[string]any{"state": m.status(), "mode": r.Mode, "system": options["system"]}, nil
 		}
 	}
 	if canRetryRestart(err) && a.failures < len(restartBackoff) && m.validRestart(r) && m.active == nil {

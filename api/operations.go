@@ -6,9 +6,11 @@ import (
 )
 
 type Deployment struct {
-	Agent    string          `json:"agent"`
-	Revision int64           `json:"revision"`
-	Spec     json.RawMessage `json:"spec"`
+	// Capabilities are scoped to the latest HTTP exchange, never persisted or signed.
+	DevicePresence bool            `json:"-"`
+	Agent          string          `json:"agent"`
+	Revision       int64           `json:"revision"`
+	Spec           json.RawMessage `json:"spec"`
 }
 
 // ConfigVersion scopes monotonic deployment revisions to one service.
@@ -20,6 +22,13 @@ type Observation struct {
 	Applied int64         `json:"applied"`
 	Healthy bool          `json:"healthy"`
 	Reason  string        `json:"reason"`
+}
+
+// AgentReport contains a private snapshot, separate from the fleet's public
+// health record. Omission indicates a legacy reporter, [] means measured zero.
+type AgentReport struct {
+	Observation
+	ActiveGrants *[]string `json:"active_grants,omitempty"`
 }
 type FleetMember struct {
 	Role string `json:"role"`

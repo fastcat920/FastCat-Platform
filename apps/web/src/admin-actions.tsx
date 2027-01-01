@@ -1,4 +1,4 @@
-import { EditorBar } from './ui'
+import { EditorBar, useQuery } from './ui'
 import { useSpace } from './workspace'
 import { FieldFilter, matches, type Condition, type Fields } from './field-filter'
 import { AdminTable } from './admin-table'
@@ -70,8 +70,9 @@ export function Permissions() {
       users: g.users || 0,
     }),
   )
-  const links = (g: Group, k: keyof typeof items) =>
-    g[k].length ? (
+  const links = (g: Group, k: keyof typeof items) => {
+    if (!g[k].length) return '未关联'
+    const list = (
       <div className="actions">
         {g[k].map((id) => {
           const name = items[k].find((v) => v.id === id)?.name || id
@@ -84,9 +85,18 @@ export function Permissions() {
           )
         })}
       </div>
-    ) : (
-      '未关联'
     )
+    return g[k].length > 2 ? (
+      <details>
+        <summary>
+          {g[k].length} 个{k === 'plans' ? '套餐' : '节点'}
+        </summary>
+        {list}
+      </details>
+    ) : (
+      list
+    )
+  }
   return (
     <Card
       title="权限组管理"
@@ -131,7 +141,7 @@ export function Permissions() {
                       {g.users} 人
                     </button>
                   ) : (
-                    '0 人'
+                    (g.users || 0) + ' 人'
                   ),
               ],
               [
@@ -267,7 +277,12 @@ export function RemovePlan({ plan: p }: { plan: CatalogItem }) {
   const before = { id: p.plan, name: p.name, devices: p.devices, quota: p.quota }
   return (
     <>
-      <button disabled={p.visible || p.renewable} onClick={() => ask(true)}>
+      <button
+        className="danger"
+        disabled={p.visible || p.renewable}
+        title={p.visible || p.renewable ? '请先下架套餐并关闭续费' : undefined}
+        onClick={() => ask(true)}
+      >
         删除
       </button>
       {remove && (
@@ -506,14 +521,25 @@ export function SortRecords({
     </>
   )
 }
+import { MemberLimits, readLimits } from './member-limits'
+// Count only when the batch drawer needs a scope larger than the loaded list.
+function MatchCount({ filter }: { filter: object }) {
+  const { data, message } = useQuery<{ total: number }>('/v1/admin/members/search', {
+    ...filter,
+    count_only: true,
+  })
+  return <span>{data ? '筛选匹配 ' + data.total + ' 人' : message || '正在统计匹配人数…'}</span>
+}
 export function BatchMembers({
   sending = false,
+  filter,
   more,
   allMatches,
   users: loaded,
   done,
 }: {
   more: boolean
+  filter: object
   sending?: boolean
   allMatches: () => Promise<import('./contracts').MemberInfo[]>
   users: import('./contracts').MemberInfo[]
@@ -536,6 +562,8 @@ export function BatchMembers({
     if (action === 'mail') return ''
     if (u.is_admin) return '管理员'
     if (u.is_staff) return '员工'
+    if ((action === 'extend' || action === 'limits') && u.plan === '未开通') return '未开通套餐'
+    if (action === 'extend' && u.expires <= Date.now() / 1000) return '已到期'
     if (action === 'broadcast' && u.suspended) return '已停用'
     if (action === 'restore' && !u.suspended) return '未停用'
     if ((action === 'suspend' || action === 'signout') && u.suspended) return '已停用'
@@ -559,6 +587,7 @@ export function BatchMembers({
   return (
     <>
       <button
+        className={sending ? 'primary' : undefined}
         onClick={() => {
           resetScope()
           setKey(crypto.randomUUID())
@@ -575,7 +604,14 @@ export function BatchMembers({
             className="stack"
             onSubmit={submit(async (f) => {
               if (!chosen.length || chosen.length > 100) return
+              const limits = readLimits(f)
+              if (action === 'limits' && !limits) {
+                notify('请至少修改一项权益', true)
+                return
+              }
               await api.request('/v1/admin/members/batch', {
+                limits,
+                days: action === 'extend' ? Number(f.get('days')) : undefined,
                 batchKey: sending ? batchKey : undefined,
                 action,
                 reason: field(f, 'reason'),
@@ -620,9 +656,14 @@ export function BatchMembers({
                 <option value="suspend">批量停用</option>
                 <option value="restore">批量恢复</option>
                 <option value="mail">发送邮件</option>
-                {manager && <option value="group">修改权限组</option>}
+                {manager && (
+                  <>
+                    <option value="limits">调整独立权益</option>
+                    <option value="extend">延长套餐有效期</option>
+                    <option value="group">修改权限组</option>
+                  </>
+                )}
                 <option value="signout">下线全部设备</option>
-                {api.staff?.role === 'manager' && <option value="close">注销用户</option>}
               </select>
             )}
             {sending && (
@@ -641,6 +682,13 @@ export function BatchMembers({
                 </label>
               </>
             )}
+            {action === 'limits' && <MemberLimits />}
+            {action === 'extend' && (
+              <label>
+                从原到期时间延长（天）
+                <input type="number" required min="1" max="3650" name="days" />
+              </label>
+            )}
             {action === 'group' && (
               <label>
                 目标权限组
@@ -655,10 +703,16 @@ export function BatchMembers({
               </label>
             )}
             <div aria-live="polite">
-              <div>
-                {snapshot ? '已固定范围' : more ? '当前已加载' : '筛选结果'} {users.length} 人 · 可操作{' '}
-                {eligible.length} 人 · 已排除 {users.length - eligible.length} 人 · 已选 {chosen.length}{' '}
-                人
+              <div className="batchScope">
+                {more && !snapshot && <MatchCount filter={filter} />}
+                <div>
+                  {snapshot ? '已固定范围' : more ? '当前已加载' : '筛选结果'} {users.length} 人 · 可操作{' '}
+                  {eligible.length} 人 · 已排除 {users.length - eligible.length} 人 · 已选{' '}
+                  {chosen.length} 人
+                </div>
+                <strong aria-live="polite">
+                  本批 {block.length} 人，提交将处理 {chosen.length} 人
+                </strong>
               </div>
               {excluded.size > 0 && (
                 <small>
@@ -757,12 +811,6 @@ export function BatchMembers({
                 </label>
                 <small>可选择所有未注销账号，包括管理员、员工和已停用用户。提交后邮件将排队发送。</small>
               </>
-            )}
-            {action === 'close' && (
-              <label className="check">
-                <input key={ids.join()} type="checkbox" required />
-                确认永久注销所选账号，保留历史账务。存在余额或未结算业务时整批取消。
-              </label>
             )}
             <button disabled={busy || !chosen.length || chosen.length > 100} className="primary">
               确认处理 {chosen.length} 人（最多 100 人）

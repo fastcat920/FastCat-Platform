@@ -29,12 +29,19 @@ func (v *winUI) dropNotice() {
 	ic.Size = uint32(unsafe.Sizeof(ic))
 	notifyIcon.Call(2, uintptr(unsafe.Pointer(&ic)))
 }
-func (v *winUI) alertNotice() {
-	icon, _, _ := user.NewProc("LoadIconW").Call(0, 32512)
+func (v *winUI) playNotice() {
+	user.NewProc("MessageBeep").Call(0x40) // MB_ICONINFORMATION, follows system sounds.
+}
+
+func (v *winUI) alertNotice(silent bool) {
+	icon := v.smallIcon
 	ic := alertIcon{Window: v.window, ID: 1, Flags: 1 | 2 | 4 | 16, Message: desktopAlert, Icon: icon, Style: 1 | 0x80}
 	ic.Size = uint32(unsafe.Sizeof(ic))
-	copy(ic.Tip[:], windows.StringToUTF16("FastCat"))
-	copy(ic.Title[:], windows.StringToUTF16("FastCat"))
+	if silent {
+		ic.Style |= 0x10 // NIIF_NOSOUND
+	}
+	copy(ic.Tip[:], windows.StringToUTF16(tr("快猫")))
+	copy(ic.Title[:], windows.StringToUTF16(tr("快猫")))
 	copy(ic.Info[:], windows.StringToUTF16(tr("消息已更新")))
 	// Update a pending balloon instead of creating another tray entry.
 	if ok, _, _ := notifyIcon.Call(1, uintptr(unsafe.Pointer(&ic))); ok == 0 {

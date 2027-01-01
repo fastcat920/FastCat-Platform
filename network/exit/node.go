@@ -22,8 +22,8 @@ import (
 
 type DialFunc func(ctx context.Context, line, network, target string) (net.Conn, error)
 type Node struct {
-	BytesPerSecond int
-	rates          map[string]*pacing
+	bandwidth      map[string]int
+	deviceRates    map[*quic.Conn]*deviceRate
 	Remote         client.Client
 	Public         ed25519.PublicKey
 	Meter          *Ledger
@@ -76,10 +76,13 @@ func (n *Node) refreshGrant(ctx context.Context, id string) error {
 	n.mu.Lock()
 	n.updated = time.Now()
 	n.allowed = allowed
+	n.bandwidth = state.Bandwidth
 	var closing []*quic.Conn
 	for c, g := range n.open {
 		if !allowed[g.ID] {
 			closing = append(closing, c)
+		} else if budget := n.deviceRates[c]; budget != nil {
+			budget.set(state.Bandwidth[g.ID])
 		}
 	}
 	n.mu.Unlock()
@@ -195,7 +198,16 @@ func (n *Node) Run(ctx context.Context, l *quic.Listener) error {
 }
 func (n *Node) handle(ctx context.Context, c *quic.Conn) {
 	defer c.CloseWithError(0, "closed")
-	defer func() { n.mu.Lock(); delete(n.open, c); n.mu.Unlock() }()
+	var budget *deviceRate
+	defer func() {
+		n.mu.Lock()
+		delete(n.open, c)
+		delete(n.deviceRates, c)
+		n.mu.Unlock()
+		if budget != nil {
+			budget.release()
+		}
+	}()
 	var grant api.Claims
 	var probe api.ProbePermit
 	var permit []byte
@@ -235,6 +247,13 @@ func (n *Node) handle(ctx context.Context, c *quic.Conn) {
 		n.diagnose(lifetime, c, probe, permit)
 		return
 	}
+	n.mu.Lock()
+	if n.deviceRates == nil {
+		n.deviceRates = make(map[*quic.Conn]*deviceRate)
+	}
+	budget = acquireDeviceRate(deviceRateKey{panel: n.Remote.Base, account: grant.Account, device: grant.Device}, n.bandwidth[grant.ID])
+	n.deviceRates[c] = budget
+	n.mu.Unlock()
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer func() { stop(); c.CloseWithError(0, "end") }()
@@ -243,11 +262,11 @@ func (n *Node) handle(ctx context.Context, c *quic.Conn) {
 		if e != nil {
 			return
 		}
-		wg.Go(func() { n.pipe(lifetime, c, s, grant) })
+		wg.Go(func() { n.pipe(lifetime, c, s, grant, budget) })
 	}
 }
 
-func (n *Node) pipe(ctx context.Context, c *quic.Conn, s *quic.Stream, g api.Claims) {
+func (n *Node) pipe(ctx context.Context, c *quic.Conn, s *quic.Stream, g api.Claims, budget *deviceRate) {
 	defer s.Close()
 	defer s.CancelRead(0)
 	network, target, e := protocol.Target(s)
@@ -265,8 +284,6 @@ func (n *Node) pipe(ctx context.Context, c *quic.Conn, s *quic.Stream, g api.Cla
 	if _, e = s.Write([]byte{1}); e != nil {
 		return
 	}
-	pace, release := n.pace(g.Account)
-	defer release()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -324,7 +341,7 @@ func (n *Node) pipe(ctx context.Context, c *quic.Conn, s *quic.Stream, g api.Cla
 				size, err = s.Read(b)
 			}
 			if size > 0 {
-				if !pace(ctx, size) {
+				if !budget.wait(ctx, size, true) {
 					return
 				}
 				remote.SetWriteDeadline(time.Now().Add(30 * time.Second))
@@ -355,7 +372,7 @@ func (n *Node) pipe(ctx context.Context, c *quic.Conn, s *quic.Stream, g api.Cla
 			b, e := reader.Read()
 			size := len(b)
 			if size > 0 {
-				if !pace(ctx, size) {
+				if !budget.wait(ctx, size, false) {
 					return
 				}
 				s.SetWriteDeadline(time.Now().Add(30 * time.Second))

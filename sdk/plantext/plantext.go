@@ -98,7 +98,11 @@ func Parse(src string) []Run {
 	if markdown.Convert([]byte(src), &buf) != nil {
 		return nil
 	}
-	root, err := html.Parse(&buf)
+	return parseHTML(buf.String())
+}
+
+func parseHTML(source string) []Run {
+	root, err := html.Parse(strings.NewReader(source))
 	if err != nil {
 		return nil
 	}

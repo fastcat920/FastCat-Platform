@@ -43,9 +43,9 @@ func (s *Server) searchHistory(q *request, source, ordering string, fields map[s
 }
 
 func (s *Server) searchAudit(q *request) (any, error) {
-	return s.searchHistory(q, `SELECT e.id,floor(extract(epoch FROM e.occurred))::bigint AS at,e.actor,e.role,e.action,e.target,e.outcome,e.reason,e.changes,k.title AS task_title,e.occurred sort_key,coalesce(s.name,e.actor) staff_name
+	return s.searchHistory(q, `SELECT e.id,floor(extract(epoch FROM e.occurred))::bigint AS at,e.actor,e.role,e.action,e.target,e.outcome,e.reason,e.changes,k.title AS task_title,e.occurred sort_key,coalesce(nullif(s.name,''),e.actor) actor_name
  FROM audit_events e LEFT JOIN `+taskKinds(q)+` LEFT JOIN staff s ON e.actor=s.id`, "sort_key DESC,id DESC",
-		map[string]filterColumn{"id": {"id", "text"}, "actor": {"actor", "text"}, "name": {"staff_name", "text"}, "role": {"role", "roles"}, "action": {"action", "text"}, "target": {"target", "text"}, "outcome": {"outcome", "choice"}, "at": {"at", "date"}, "reason": {"reason", "text"}})
+		map[string]filterColumn{"id": {"id", "text"}, "actor": {"actor", "text"}, "name": {"actor_name", "text"}, "role": {"role", "roles"}, "action": {"action", "text"}, "target": {"target", "text"}, "outcome": {"outcome", "choice"}, "at": {"at", "date"}, "reason": {"reason", "text"}})
 }
 func (s *Server) searchReleases(q *request) (any, error) {
 	return s.searchHistory(q, `SELECT revision,platform,action,published,version,build FROM client_release_history`, "revision DESC", map[string]filterColumn{

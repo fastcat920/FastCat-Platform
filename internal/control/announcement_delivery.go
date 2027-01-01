@@ -105,6 +105,7 @@ func (s *Server) annDeliveryCheck(ctx context.Context, j noticeJob, now int64, r
 	if err != nil || !ok || !a.matchesEvent(j.kind) {
 		return r, "WITHDRAWN", err
 	}
+	j.fields["headline"] = a.headline(j.language)
 	r = a.Policy.delivery(r)
 	if !slices.Contains(r.Channels, j.channel) {
 		return r, "DISABLED", nil

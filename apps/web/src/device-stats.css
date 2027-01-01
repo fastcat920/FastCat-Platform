@@ -1,0 +1,264 @@
+.deviceStats {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.deviceToolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.deviceToolbar .actions {
+  margin: 0;
+}
+.deviceFilters,
+.deviceCaption,
+.deviceShare {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.deviceFilters {
+  margin: 14px 0;
+}
+.deviceFilters select,
+.deviceFilters input {
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 36px;
+}
+.deviceFilters input {
+  flex: 1 1 248px;
+}
+.deviceMetrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 18px 0;
+}
+.deviceMetrics > div {
+  background: var(--faint);
+  border-radius: 10px;
+  padding: 13px 15px;
+}
+.deviceMetrics dd {
+  margin: 0;
+}
+.deviceMetrics dt,
+.deviceMetrics dd:last-child,
+.deviceCaption,
+.deviceStats td small {
+  color: var(--quiet);
+  font-size: 13px;
+}
+.deviceMetrics dd:first-of-type {
+  font-size: 24px;
+  font-weight: 650;
+  margin: 4px 0;
+}
+.deviceMetrics > div:last-child dd:first-of-type,
+.deviceOnline {
+  color: var(--ok);
+  font-weight: 650;
+}
+.deviceStats .deviceLink {
+  display: inline-block;
+  min-height: 0;
+  min-width: 0;
+  color: var(--primary);
+  border: 0;
+  background: transparent;
+  padding: 3px 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.deviceStats .deviceLink:hover {
+  text-decoration: underline;
+}
+.deviceStats td small {
+  display: block;
+  font-weight: 400;
+}
+.deviceStats .deviceScope {
+  margin-bottom: 12px;
+  justify-content: flex-start;
+}
+.deviceCaption {
+  margin: 12px 0;
+  gap: 4px 15px;
+}
+.deviceCaption > strong {
+  color: var(--ink);
+}
+.deviceCaption:last-child {
+  margin: 18px 0 0;
+}
+.deviceShare {
+  flex-wrap: nowrap;
+}
+.deviceShare progress {
+  width: min(160px, 50%);
+  height: 9px;
+  accent-color: var(--primary);
+}
+.deviceShare span {
+  min-width: 55px;
+  text-align: right;
+}
+.deviceStats .devicePager {
+  margin-top: 15px;
+  justify-content: center;
+}
+@container (max-width: 750px) {
+  .deviceMetrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .deviceMetrics > div {
+    padding: 10px;
+  }
+  .deviceFilters select {
+    flex: 1 1 118px;
+  }
+  .deviceFilters input {
+    flex-basis: 180px;
+  }
+  .deviceToolbar .actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .deviceStats .releaseViews {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.deviceTrend {
+  margin-top: 20px;
+  border-top: 1px solid var(--border);
+  padding-top: 18px;
+}
+.deviceTrend h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.deviceTrend h3 small {
+  font-size: 12px;
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--quiet);
+}
+.deviceRange,
+.deviceTrendNumbers {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.deviceTrend .deviceRange input,
+.deviceTrend .deviceRange select {
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+.deviceTrendNumbers {
+  color: var(--quiet);
+  margin: 14px 0 8px;
+  font-size: 13px;
+  gap: 6px 20px;
+}
+.deviceTrendNumbers strong {
+  color: var(--ink);
+  font-size: 15px;
+  margin-left: 4px;
+}
+.deviceTrendNumbers span:not(:last-child)::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  margin-right: 6px;
+  background: var(--primary);
+}
+.deviceTrendNumbers span:nth-child(2)::before,
+.deviceStats .deviceBars i + i {
+  background: var(--ok);
+}
+.deviceTrendNumbers span:nth-child(3)::before,
+.deviceStats .deviceBars i + i + i {
+  background: var(--warn);
+}
+.deviceTrendReadout {
+  margin-left: auto;
+  color: var(--ink);
+}
+.deviceBarScroll {
+  overflow: auto;
+  overscroll-behavior-x: contain;
+}
+.deviceBars {
+  display: flex;
+  padding: 3px;
+}
+.deviceStats .deviceBars button {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 8px 0 3px;
+  display: block;
+  border: 0;
+  border-radius: 5px;
+  color: var(--quiet);
+  background: transparent;
+  font-weight: 400;
+}
+.deviceStats .deviceBars button[aria-pressed='true'],
+.deviceStats .deviceBars button:hover {
+  background: var(--faint);
+  color: var(--ink);
+}
+.deviceStats .deviceBars button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.deviceStats .deviceBars button span {
+  height: 103px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 3px;
+  border-bottom: 1px solid var(--border);
+  color: var(--quiet);
+  font-size: 12px;
+}
+.deviceStats .deviceBars button small {
+  font-size: 11px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 21px;
+  white-space: nowrap;
+}
+.deviceStats .deviceBars i {
+  width: min(24%, 22px);
+  background: var(--primary);
+  border-radius: 3px 3px 0 0;
+}
+@container (max-width: 750px) {
+  .deviceTrendReadout {
+    width: 100%;
+    margin-left: 0;
+  }
+  .deviceRange {
+    width: 100%;
+  }
+  .deviceTrend .deviceRange input,
+  .deviceTrend .deviceRange select {
+    flex: 1 1 118px;
+  }
+}

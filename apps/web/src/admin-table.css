@@ -127,7 +127,15 @@
 
 .recordGrid table[aria-label='套餐列表'] td:first-child {
   width: 7%;
-  min-width: 54px;
+  min-width: 60px;
+}
+.recordGrid table[aria-label='套餐列表'] td:nth-child(2) {
+  width: 17%;
+  min-width: 116px;
+}
+
+.adminShell .recordGrid table[aria-label='套餐列表'] button.itemName {
+  padding-inline: 0;
 }
 
 .adminShell .recordGrid:focus-visible {
@@ -169,6 +177,34 @@
   border: none;
   border-bottom: 1px solid var(--border);
   align-items: center;
+}
+.adminShell .recordGrid.byRow tbody tr td[data-title][hidden] {
+  display: none;
+}
+.adminShell .recordGrid.byRow td.pinned > div:has(.expandRecord) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.adminShell .recordGrid.byRow .expandRecord {
+  font-size: 13px;
+  padding: 4px 6px;
+  min-height: 34px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--primary);
+}
+@container (min-width: 640px) {
+  .adminShell .recordGrid[data-pin-first] tr > :first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    box-shadow: 8px 0 10px -10px rgb(0 0 0 / 30%);
+  }
+  .adminShell .recordGrid[data-pin-first] tr > td:first-child {
+    background: var(--surface);
+  }
 }
 .adminShell .recordGrid.byRow tbody tr td[data-title]:last-child {
   border-bottom: none;

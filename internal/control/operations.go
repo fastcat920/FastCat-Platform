@@ -71,6 +71,7 @@ func (s *Server) config(q *request) (any, error) {
 	}
 	if e == nil {
 		q.w.Header().Set("Cache-Control", "private, no-store")
+		q.w.Header().Set("X-FCP-Device-Presence", "1")
 		q.w.Header().Set("ETag", `"`+d.ConfigVersion()+`"`)
 		if d.Spec == nil {
 			q.w.WriteHeader(304)
@@ -80,8 +81,24 @@ func (s *Server) config(q *request) (any, error) {
 	return d, e
 }
 func (s *Server) observe(q *request) (any, error) {
-	var o api.Observation
-	if q.decode(&o) != nil || o.Applied < 0 || o.Desired < 1 || o.Applied > o.Desired || o.Healthy && (o.Applied != o.Desired || o.Reason != "ok") || !o.Healthy && o.Reason == "ok" {
+	var report api.AgentReport
+	if q.decode(&report) != nil {
+		return nil, bad
+	}
+	o := report.Observation
+	var grants []string
+	if report.ActiveGrants != nil {
+		grants = *report.ActiveGrants
+		if len(grants) > 512 {
+			return nil, bad
+		}
+		for _, id := range grants {
+			if len(id) != 48 || !shortName.MatchString(id) {
+				return nil, bad
+			}
+		}
+	}
+	if o.Applied < 0 || o.Desired < 1 || o.Applied > o.Desired || o.Healthy && (o.Applied != o.Desired || o.Reason != "ok") || !o.Healthy && o.Reason == "ok" {
 		return nil, bad
 	}
 	if o.Stats != nil && (o.Stats.Active < 0 || o.Stats.Active > 1000000 || o.Stats.ProbeMS < 0 || o.Stats.ProbeMS > 120000) {
@@ -130,8 +147,11 @@ func (s *Server) observe(q *request) (any, error) {
 	default:
 		return nil, bad
 	}
-	tag, e := s.DB.Exec(q, `UPDATE agent_status SET applied=$3,healthy=$4,reason=$5,runtime=$6,seen=now()
- WHERE agent_id=$1 AND desired=$2`, q.agent, o.Desired, o.Applied, o.Healthy, o.Reason, o.Stats)
+	tag, e := s.DB.Exec(q, `UPDATE agent_status SET applied=$3,healthy=$4,reason=$5,runtime=$6,seen=now(),
+ active_grants=CASE WHEN $7::text[] IS NULL THEN NULL ELSE ARRAY(
+  SELECT g.id FROM grants g WHERE g.id=ANY($7) AND g.agent_id=$1 AND g.expires>extract(epoch FROM now())::bigint
+ ) END
+ WHERE agent_id=$1 AND desired=$2`, q.agent, o.Desired, o.Applied, o.Healthy, o.Reason, o.Stats, grants)
 	if e == nil && tag.RowsAffected() != 1 {
 		return nil, conflict
 	}

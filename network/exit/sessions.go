@@ -10,6 +10,14 @@ import (
 // Sessions counts only authenticated device connections. Self-tests and
 // synthetic route permits never enter n.open. No IP or user ID is exported.
 func (n *Node) Sessions() []api.EntrySessions {
+	values, _ := n.Snapshot(false)
+	return values
+}
+
+// Snapshot shares the existing connection walk. Grant references never leave
+// the authenticated control channel and are deduplicated after the lock.
+func (n *Node) Snapshot(includeGrants bool) ([]api.EntrySessions, []string) {
+	grants := []string{}
 	type sample struct {
 		count, measured int64
 		elapsed         time.Duration
@@ -20,6 +28,9 @@ func (n *Node) Sessions() []api.EntrySessions {
 	for c, g := range n.open {
 		if c.Context().Err() != nil {
 			continue
+		}
+		if includeGrants && g.ID != "" {
+			grants = append(grants, g.ID)
 		}
 		k := key{g.Line, g.Entrance}
 		s := groups[k]
@@ -48,5 +59,6 @@ func (n *Node) Sessions() []api.EntrySessions {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	return out
+	slices.Sort(grants)
+	return out, slices.Compact(grants)
 }

@@ -60,6 +60,39 @@ func TestReportPrivacy(t *testing.T) {
 	}
 }
 
+func TestDiagnosticPaths(t *testing.T) {
+	for _, check := range []struct {
+		active, local bool
+		actual, want  string
+	}{
+		{false, false, "", "临时连接"},
+		{false, true, "", "本机与临时连接"},
+		{false, false, "private", "临时连接（当前节点）"},
+		{false, true, "private", "本机与临时连接（当前节点）"},
+		{true, false, "private", "当前隧道"},
+		{true, true, "", "本机与当前隧道"},
+	} {
+		e := &Engine{}
+		if check.active {
+			e.active = &client.Connection{}
+		}
+		if got := e.diagnosticPath(check.actual, check.local); got != check.want {
+			t.Fatal(got)
+		}
+		r := map[string]any{"probePath": check.want}
+		before := time.Now().Unix()
+		finishReport("lineCheck", r)
+		if r["checkedAt"].(int64) < before || !strings.Contains(r["report"].(string), check.want) {
+			t.Fatal(r)
+		}
+	}
+	r := map[string]any{"probePath": "private"}
+	finishReport("lineCheck", r)
+	if strings.Contains(r["report"].(string), "private") {
+		t.Fatal("unexpected route name in report")
+	}
+}
+
 func TestSubscriptionOutcomes(t *testing.T) {
 	a := api.Account{Plan: "active", Expires: 10, Quota: 5}
 	if subscription(a, 9).Status != "ok" || subscription(a, 10).Detail != "套餐已过期" {

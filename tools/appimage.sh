@@ -49,7 +49,7 @@ work=$(mktemp -d build/appimage-work-XXXXXX)
 trap 'python3 -c "import shutil,sys;shutil.rmtree(sys.argv[1])" "$work"' EXIT
 mkdir -p "$work/AppDir/usr/bin"
 cp "$sourcefile" "$work/AppDir/usr/bin/FastCat"
-cp design/brand/drawable-nodpi/fastcat_logo.png "$work/AppDir/fastcat.png"
+cp design/icons/fastcat-512.png "$work/AppDir/fastcat.png"
 cp "$tools/appimagetool-$host.AppImage" "$work/tool"
 cp "$tools/runtime-$target" "$work/rt"
 cat >"$work/AppDir/AppRun" <<'EOF'
@@ -62,6 +62,7 @@ Type=Application
 Name=FastCat
 Exec=FastCat
 Icon=fastcat
+StartupWMClass=fastcat
 Terminal=false
 Categories=Network;
 EOF

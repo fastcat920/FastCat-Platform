@@ -1,10 +1,10 @@
 <resources>
-    <style name="FastCat" parent="android:style/Theme.Material.NoActionBar">
+    <style name="FastCatBase" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#ADBEFF</item>
+        <item name="android:colorAccent">#B0C7F7</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:windowBackground">#101319</item>
+        <item name="android:windowBackground">#101010</item>
         <item name="android:windowNoTitle">true</item>
     </style>
+    <bool name="fcLightNavigation">false</bool>
 </resources>

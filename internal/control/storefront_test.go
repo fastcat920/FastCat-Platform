@@ -10,6 +10,8 @@ import (
 func TestStorePersonalPrices(t *testing.T) {
 	ctx := t.Context()
 	x := sale(t)
+	_, err := x.db.Exec(ctx, "UPDATE plans SET bandwidth_mbps=300 WHERE id='silver'")
+	must(t, err)
 	x.purchase("silver", 1, "existing")
 	x.used(150)
 	now := time.Now().Unix()
@@ -20,6 +22,9 @@ func TestStorePersonalPrices(t *testing.T) {
 		must(t, x.user.Do(ctx, "GET", "/v1/store", nil, &products))
 		seen := 0
 		for _, p := range products {
+			if p.Plan == "silver" {
+				expect(t, p.Bandwidth == 300, "member store bandwidth")
+			}
 			if p.Plan == "bronze" {
 				continue
 			}
@@ -43,6 +48,9 @@ func TestStorePersonalPrices(t *testing.T) {
 	must(t, guest.Do(ctx, "GET", "/v1/public/store", nil, &public))
 	expect(t, len(public) == 3, "missing public offers")
 	for _, p := range public {
+		if p.Plan == "silver" {
+			expect(t, p.Bandwidth == 300, "public store bandwidth")
+		}
 		for _, a := range p.Offer.Periods {
 			expect(t, a.Member == 0 && a.Coupon == 0 && a.Original == a.Total, "private estimate leaked")
 		}

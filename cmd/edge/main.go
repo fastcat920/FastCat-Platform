@@ -17,6 +17,7 @@ import (
 	"time"
 
 	webui "fastcat.local/platform/apps/web"
+	"fastcat.local/platform/internal/devicegeo"
 	"fastcat.local/platform/internal/entry"
 	"fastcat.local/platform/internal/strictjson"
 )
@@ -35,7 +36,11 @@ func main() {
 	if e != nil || strictjson.Decode(raw, &bindings, 4096) != nil {
 		log.Fatal("invalid origin file")
 	}
-	proxy, e := entry.Proxy(*upstream, nil)
+	trusted, e := devicegeo.Trusted(os.Getenv("FCP_DEVICE_PROXIES"))
+	if e != nil {
+		log.Fatal(e)
+	}
+	proxy, e := entry.ProxyWithPeers(*upstream, nil, trusted)
 	if e != nil {
 		log.Fatal(e)
 	}

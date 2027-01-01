@@ -46,6 +46,7 @@ func (s *Server) storeRoutes(m *http.ServeMux) {
 	user("POST", "store/quote", s.quote)
 	user("POST", "orders", s.checkout)
 	user("GET", "orders", s.orders)
+	user("GET", "orders/{id}/older", s.orders)
 	user("GET", "orders/{id}", s.order)
 	user("POST", "orders/{id}/cancel", s.cancelOrder)
 	user("POST", "orders/{id}/pay", s.startPayment)
@@ -63,6 +64,8 @@ func (s *Server) setProduct(q *request) (any, error) {
 	if q.decode(&p) != nil {
 		return nil, bad
 	}
+	p.NameEN = strings.TrimSpace(p.NameEN)
+	p.DescriptionEN = strings.TrimSpace(p.DescriptionEN)
 	subscriptionPrices(&p)
 	if !shortName.MatchString(p.Plan) || !pricing.ProductValid(p) {
 		return nil, bad
@@ -179,7 +182,7 @@ func priceInputs(q *request, tx pgx.Tx, v api.Cart, now, at int64) (pricing.Stat
 		return st, p, e
 	}
 	if v.Action != "deposit" {
-		e = tx.QueryRow(q, `SELECT config,l.name,l.device_limit,l.quota FROM products p JOIN plans l ON p.plan_id=l.id WHERE l.id=$1 FOR SHARE OF p,l`, v.Plan).Scan(&p.Product, &p.Name, &p.Devices, &p.Quota)
+		e = tx.QueryRow(q, `SELECT config,l.name,l.device_limit,l.quota,l.bandwidth_mbps FROM products p JOIN plans l ON p.plan_id=l.id WHERE l.id=$1 FOR SHARE OF p,l`, v.Plan).Scan(&p.Product, &p.Name, &p.Devices, &p.Quota, &p.Bandwidth)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return st, p, pricing.Unavailable
 		}
@@ -203,7 +206,7 @@ func priceInputs(q *request, tx pgx.Tx, v api.Cart, now, at int64) (pricing.Stat
 		}
 		if v.Plan != st.Plan {
 			var n int
-			if e = tx.QueryRow(q, "SELECT count(*) FROM devices WHERE account_id=$1 AND NOT revoked", q.account).Scan(&n); e != nil {
+			if e = tx.QueryRow(q, "SELECT count(*),coalesce((SELECT custom_devices FROM accounts WHERE id=$1),$2::int) FROM active_devices WHERE account_id=$1", q.account, p.Devices).Scan(&n, &p.Devices); e != nil {
 				return st, p, e
 			}
 			if n > p.Devices {
@@ -261,7 +264,16 @@ func (s *Server) order(q *request) (any, error) {
 	return loadOrder(s.DB.QueryRow(q, orderFields+"WHERE account_id=$1 AND id=$2", q.account, q.r.PathValue("id")))
 }
 func (s *Server) orders(q *request) (any, error) {
-	rows, e := s.DB.Query(q, orderFields+"WHERE account_id=$1 ORDER BY created DESC,id LIMIT 100", q.account)
+	// Match the initial ordering even when several orders share a second.
+	// Resolve a cursor only within this account; display numbers are not IDs.
+	where := "WHERE account_id=$1"
+	args := []any{q.account}
+	if after := q.r.PathValue("id"); after != "" {
+		where += ` AND EXISTS(SELECT FROM orders marker WHERE marker.account_id=$1 AND marker.id=$2
+		 AND (orders.created<marker.created OR (orders.created=marker.created AND orders.id>marker.id)))`
+		args = append(args, after)
+	}
+	rows, e := s.DB.Query(q, orderFields+where+" ORDER BY created DESC,id LIMIT 100", args...)
 	if e != nil {
 		return nil, e
 	}

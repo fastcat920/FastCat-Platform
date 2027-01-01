@@ -103,6 +103,6 @@ func applyBenefits(ctx context.Context, tx pgx.Tx, uid string, now int64) error 
 		bonus += v.Reward.Bytes
 	}
 	// Historical overage cannot consume a grant made after that usage.
-	_, e = tx.Exec(ctx, `UPDATE accounts a SET expires=$2,bonus_bytes=CASE WHEN $3::bigint=0 THEN bonus_bytes ELSE greatest(bonus_bytes,a.used-p.quota)+$3 END FROM plans p WHERE p.id=a.plan_id AND a.id=$1`, uid, expiry, bonus)
+	_, e = tx.Exec(ctx, `UPDATE accounts a SET expires=$2,bonus_bytes=CASE WHEN $3::bigint=0 THEN bonus_bytes ELSE greatest(bonus_bytes,a.used-p.quota)+$3 END FROM account_plans p WHERE p.account_id=a.id AND a.id=$1`, uid, expiry, bonus)
 	return e
 }

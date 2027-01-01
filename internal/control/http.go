@@ -31,6 +31,7 @@ import (
 	"fastcat.local/platform/internal/authority"
 	"fastcat.local/platform/internal/checkout"
 	"fastcat.local/platform/internal/clouddesk"
+	"fastcat.local/platform/internal/devicegeo"
 	"fastcat.local/platform/internal/mobilepush"
 	"fastcat.local/platform/internal/operations"
 	"fastcat.local/platform/internal/release"
@@ -49,10 +50,15 @@ var seatSchema string
 var deskPresenceSchema string
 
 type Server struct {
-	ruleWake chan struct{}
-	events   deskEvents
-	Push     mobilepush.Sender
-	GTMZone  string
+	FCBoard                            *FCBoardBridge
+	DeviceProxies                      devicegeo.Proxies
+	DeviceGeo                          devicegeo.Resolver
+	deviceReports                      reportGate
+	ruleWake                           chan struct{}
+	noticeWake, deliveryWake, pushWake chan struct{}
+	events                             deskEvents
+	Push                               mobilepush.Sender
+	GTMZone                            string
 	// Restrict deployment credentials to initial administrator provisioning.
 	BootstrapManagerOnly bool
 	mirrorDirs           map[string]string
@@ -94,6 +100,11 @@ func (s *Server) Migrate(ctx context.Context) error {
 	}
 	if !api.CheckTargets(s.Diagnostics) {
 		return errors.New("invalid diagnostic targets")
+	}
+	if s.noticeWake == nil {
+		s.noticeWake = make(chan struct{}, 1)
+		s.deliveryWake = make(chan struct{}, 1)
+		s.pushWake = make(chan struct{}, 1)
 	}
 	if s.ruleWake == nil {
 		s.ruleWake = make(chan struct{}, 1)
@@ -191,16 +202,28 @@ func (s *Server) migrateOnce(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, marketingSchema); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, notificationSchema+userNotificationSchema+deskNotificationSchema+seatSchema+deskPresenceSchema+deskRoundsSchema+deskStatsSchema+deskPolicySchema+deskWorkerSchema+deskAIGuard+opsNotificationSchema+businessNotificationSchema+noticeUpgradeSchema+announcementSchema+announcementFeedSchema); err != nil {
+		if _, err := tx.Exec(ctx, notificationSchema+userNotificationSchema+deskNotificationSchema+seatSchema+deskPresenceSchema+deskRoundsSchema+deskStatsSchema+deskPolicySchema+deskWorkerSchema+deskAIGuard+opsNotificationSchema+businessNotificationSchema+noticeUpgradeSchema+announcementSchema+announcementFeedSchema+deviceSchema+deviceHistorySchema+assistanceSchema); err != nil {
 			return err
 		}
-		_, e := tx.Exec(ctx, registrySchema)
+		if s.FCBoard != nil {
+			if len(s.FCBoard.Key) != 32 {
+				return errors.New("missing independent FCBoard migration key")
+			}
+			if _, err := tx.Exec(ctx, fcboardSchema); err != nil {
+				return err
+			}
+		}
+		_, e := tx.Exec(ctx, registrySchema+";"+jobSchema+vaultSchema+driveSchema)
 		return e
 	})
 }
 
 func (s *Server) Register(m *http.ServeMux) {
 	s.staffRoutes(m)
+	s.vaultRoutes(m)
+	m.HandleFunc("POST /v1/admin/backups/google", s.wrap(s.startDrive, "admin"))
+	m.HandleFunc("GET /v1/backup/google/callback", s.driveCallback)
+	m.HandleFunc("GET /v1/admin/system-jobs", s.wrap(s.jobList, "admin"))
 	s.workspaceRoutes(m)
 	s.seatAdminRoutes(m)
 	s.deskPolicyRoutes(m)
@@ -223,6 +246,11 @@ func (s *Server) Register(m *http.ServeMux) {
 	s.taskRoutes(m)
 	s.routeHandlers(m)
 	s.identityRoutes(m)
+	if s.FCBoard != nil {
+		m.HandleFunc("POST /v1/auth/fcboard/exchange", s.wrap(s.fcExchange, "login"))
+		m.HandleFunc("/api/v1/guest/payment/notify/{method}/{uuid}", s.fcPaidReceipt)
+        s.fcRoutes(m)
+	}
 	s.storeRoutes(m)
 	s.marketingRoutes(m)
 	s.notificationRoutes(m)
@@ -260,6 +288,8 @@ func (s *Server) Register(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/auth/logout", s.wrap(s.logout, "user"))
 	m.HandleFunc("GET /v1/account", s.wrap(s.profile, "user"))
 	m.HandleFunc("GET /v1/devices", s.wrap(s.devices, "user"))
+	m.HandleFunc("GET /v1/devices/roster", s.wrap(s.deviceRoster, "user"))
+	m.HandleFunc("POST /v1/devices/presence", s.wrap(s.devicePresence, "device"))
 	m.HandleFunc("DELETE /v1/devices/{id}", s.wrap(s.revoke, "user"))
 	m.HandleFunc("GET /v1/client/overview", s.wrap(s.overview, "device"))
 	m.HandleFunc("GET /v1/client/rules/{digest}", s.wrap(s.ruleFile, "device"))
@@ -328,6 +358,9 @@ func (s *Server) wrap(fn reply, scope string) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		limit := int64(64 << 10)
+		if r.Pattern == "POST /v1/agent/status" {
+			limit = 256 << 10
+		}
 		// Bound request memory independently of guide text length.
 		if r.Pattern == "POST /v1/admin/content" || r.Pattern == "POST /v1/admin/support/check-links" {
 			limit = 16 << 20
@@ -400,7 +433,10 @@ func (s *Server) wrap(fn reply, scope string) http.HandlerFunc {
 				return
 			}
 		}
-		tracked := scope == "admin" && r.Pattern != "POST /v1/admin/audit/search" && r.Pattern != "POST /v1/admin/tasks/search" && r.Pattern != "POST /v1/admin/alerts/search" && (r.Method != "GET" && r.Pattern != "POST /v1/admin/support/presence" && r.Pattern != "POST /v1/admin/support/heartbeat" && r.Pattern != "POST /v1/admin/support/queue" && r.Pattern != "POST /v1/admin/inbox/receipt" && r.Pattern != "POST /v1/admin/inbox/list" && r.Pattern != "POST /v1/admin/support/messages" && r.Pattern != "POST /v1/admin/support/read" && r.Pattern != "POST /v1/admin/support/push/presence" || r.Pattern == "GET /v1/admin/withdrawals/{id}" || r.Pattern == "GET /v1/admin/support/files/{id}" || r.Pattern == "GET /v1/admin/staff" || r.Pattern == "GET /v1/admin/members/{id}/entitlements" || r.Pattern == "GET /v1/admin/orders/{id}/history" || r.Pattern == "GET /v1/admin/members/{id}/traffic" || r.Pattern == "GET /v1/admin/members/{id}/activity")
+		if q.device != "" && q.account != "" {
+			s.recordDevice(q)
+		}
+		tracked := scope == "admin" && !q.deviceSummaryPoll() && r.Pattern != "POST /v1/admin/audit/search" && r.Pattern != "POST /v1/admin/tasks/search" && r.Pattern != "POST /v1/admin/alerts/search" && (r.Method != "GET" && r.Pattern != "POST /v1/admin/support/presence" && r.Pattern != "POST /v1/admin/support/heartbeat" && r.Pattern != "POST /v1/admin/support/queue" && r.Pattern != "POST /v1/admin/inbox/receipt" && r.Pattern != "POST /v1/admin/inbox/list" && r.Pattern != "POST /v1/admin/support/messages" && r.Pattern != "POST /v1/admin/support/read" && r.Pattern != "POST /v1/admin/support/push/presence" || r.Pattern == "GET /v1/admin/withdrawals/{id}" || r.Pattern == "GET /v1/admin/support/files/{id}" || r.Pattern == "GET /v1/admin/staff" || r.Pattern == "GET /v1/admin/members/{id}/entitlements" || r.Pattern == "GET /v1/admin/orders/{id}/history" || r.Pattern == "GET /v1/admin/members/{id}/traffic" || r.Pattern == "GET /v1/admin/members/{id}/activity")
 		if tracked {
 			if e = s.auditStart(q, "started"); e != nil {
 				sendError(w, e)

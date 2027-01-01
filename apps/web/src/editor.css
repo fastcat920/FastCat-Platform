@@ -13,6 +13,19 @@
   border-radius: 12px;
   padding: 14px;
 }
+.inlineCategory {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+.inlineCategory > label {
+  min-width: 0;
+  flex: 1 1 160px;
+}
+.inlineCategory > small {
+  flex-basis: 100%;
+}
 .adminShell .formDrawer .editorBar > button {
   width: auto;
 }

@@ -106,6 +106,27 @@ func TestDesktopReceiptEvents(t *testing.T) {
 	}
 }
 
+func TestRestartDesktopProxyPolicy(t *testing.T) {
+	for _, platform := range []string{"windows", "linux", "macos"} {
+		for _, previous := range []bool{false, true} {
+			r := restartTicket{Platform: platform, Mode: "proxy", System: previous, Line: "pair"}
+			for _, lab := range []bool{false, true} {
+				args := r.connectionOptions(lab)
+				if args["system"] != !lab || args["line"] != "pair" || args["mode"] != "proxy" {
+					t.Fatalf("%s, legacy system=%v, lab=%v: %v", platform, previous, lab, args)
+				}
+			}
+		}
+	}
+	for _, mode := range []string{"adapter", "tun"} {
+		r := restartTicket{Mode: mode, Group: "sg"}
+		args := r.connectionOptions(false)
+		if args["system"] != false || args["group"] != "sg" || args["mode"] != mode {
+			t.Fatalf("unexpected tunnel restore %v", args)
+		}
+	}
+}
+
 func TestDesktopResumeWithNewGrant(t *testing.T) {
 	exerciseDesktopRestart(t, "proxy", func(*Engine) {})
 }

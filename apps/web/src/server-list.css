@@ -190,6 +190,24 @@
   outline: 2px solid var(--primary);
   outline-offset: 3px;
 }
+.pendingHosts {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+  color: var(--primary);
+}
+.pendingHosts > summary {
+  cursor: pointer;
+  padding-block: 6px;
+}
+.pendingHosts > .stack {
+  color: var(--ink);
+  padding-top: 12px;
+}
+.pendingHosts .stack > button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
 @media (max-width: 1240px) {
   .fleetOverview {
     grid-template-columns: repeat(3, minmax(0, 1fr));

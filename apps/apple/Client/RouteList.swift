@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct RouteList: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @EnvironmentObject private var model: Member
   @Environment(\.scenePhase) private var phase
   @State private var samples: Fields = [:]
@@ -44,7 +45,7 @@ struct RouteList: View {
   var body: some View {
     let indexed = Dictionary(lines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let measurements = RouteMeasurements(
-      samples: samples, measuring: measuring,
+      samples: samples, measuring: measuring, targets: targets,
       icon: model.remote["features"]["latency"].string == "icon", retest: retest)
     let visible = lines.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
     let results = sections.filter { section in
@@ -52,71 +53,89 @@ struct RouteList: View {
         section["primary"].items.contains { indexed[$0.string]?.name.localizedCaseInsensitiveContains(query) == true }
     }
     RouteColumns {
-      if model.connected {
-        Text(
-          model.connectionTitle == tr(FCBrand.connected) && !model.actualName.isEmpty
-            ? tr("已连接 · ") + model.actualName : model.connectionTitle
-        ).foregroundStyle(.secondary)
-      }
+      VStack(alignment: .leading, spacing: 4) {
+        Text(tr("选择方式") + " · " + model.chosen)
+          .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+        if !model.connectedRouteName.isEmpty {
+          Text(tr("实际连接") + " · " + model.connectedRouteName)
+            .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else if model.connected || model.connecting || model.recovering {
+          Text(model.connectionTitle).foregroundStyle(.secondary)
+        }
+      }.accessibilityElement(children: .combine)
       if !model.selectionProblem.isEmpty {
         Text(model.selectionMessage).foregroundStyle(.secondary)
       }
-      #if os(iOS)
-        if lines.isEmpty && model.selectionProblem.isEmpty {
-          Text(tr("尚无可检测的线路")).foregroundStyle(.secondary)
+      if lines.isEmpty && model.selectionProblem.isEmpty {
+        Text(tr("尚无可检测的线路")).foregroundStyle(.secondary)
+      }
+      #if !os(iOS)
+        if !lines.isEmpty {
+          HStack(spacing: FCLayout.gap) {
+            TextField(tr("搜索"), text: $search)
+              #if os(macOS)
+                .textFieldStyle(.roundedBorder).controlSize(.large)
+              #else
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+              #endif
+              .onValueChange(search) { _, _ in searchExpanded.removeAll() }
+            if !search.isEmpty {
+              Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                .accessibilityLabel(tr("清除搜索")).fcAction(.neutral, size: .small)
+            }
+          }
         }
       #endif
       if !lines.isEmpty {
-        if query.isEmpty && !model.network["manual_only"].flag {
-          RouteSection {
-            #if os(iOS)
-              let excluded = Set(sections.filter { $0["manual_only"].flag }
-                .flatMap { $0["primary"].items.map(\.string) })
-              let candidates = lines.map(\.id).filter { !excluded.contains($0) }
-              let current = model.connected ? model.actualID : model.selected
-              let sample = current.isEmpty ? measurements.best(candidates) : samples[current]
-              let autoTargets = current.isEmpty ? candidates : [current]
-              let chosen = model.selected.isEmpty && model.group.isEmpty
-              HStack(spacing: 0) {
-                Button {
-                  Task { await model.choose("") }
-                } label: {
-                  HStack(spacing: 8) {
-                    RouteMark(selected: chosen)
-                    Image(systemName: "bolt.fill").foregroundStyle(Color.fast)
-                      .frame(width: 24).accessibilityHidden(true)
-                    Text(tr(FCBrand.auto)).font(.headline)
-                    Spacer(minLength: 0)
-                  }
-                  .frame(minHeight: 44).contentShape(Rectangle())
-                  .accessibilityAddTraits(chosen ? .isSelected : [])
-                }
-                measurements.delayButton(sample, ids: autoTargets)
-              }
-              .buttonStyle(.plain)
-              .routeRowStyle()
-            #else
-              RouteAuto(title: tr(FCBrand.auto), id: "")
-            #endif
-          }
-        }
         #if !os(iOS)
           RouteFilters {
             #if os(macOS)
               Spacer(minLength: 0)
             #endif
             Button {
+              targets = []
               refresh += 1
             } label: {
               Label(measuring ? tr("检测中") : tr("重新检测"), systemImage: "arrow.clockwise")
-                .frame(minHeight: 44)
             }
+            .fcAction(.secondary, size: .medium)
             .disabled(measuring)
           }
           .font(.callout)
         #endif
       }
     } nodes: {
+      if !lines.isEmpty {
+        if query.isEmpty && !model.network["manual_only"].flag {
+          RouteSection {
+            let excluded = Set(sections.filter { $0["manual_only"].flag }
+              .flatMap { $0["primary"].items.map(\.string) })
+            let candidates = lines.map(\.id).filter { !excluded.contains($0) }
+            let current = model.connected ? model.actualID : model.selected
+            let sample = current.isEmpty ? measurements.best(candidates) : samples[current]
+            let autoTargets = current.isEmpty ? candidates : [current]
+            let chosen = model.selected.isEmpty && model.group.isEmpty
+            HStack(spacing: RouteLayout.actionGap) {
+              Button {
+                Task { await model.choose("") }
+              } label: {
+                HStack(spacing: 8) {
+                  FCChoiceMark(selected: chosen)
+                  Image(systemName: "bolt.fill").foregroundStyle(.tint)
+                    .frame(width: 24).accessibilityHidden(true)
+                  Text(tr(FCBrand.auto)).font(.headline)
+                  Spacer(minLength: 0)
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+                .accessibilityAddTraits(chosen ? .isSelected : [])
+              }
+              measurements.delayButton(sample, ids: autoTargets)
+            }
+            .routeButtons()
+            .routeRowStyle()
+          }
+        }
+      }
       if !query.isEmpty && visible.isEmpty && results.isEmpty {
         Text(tr("没有匹配的内容")).foregroundStyle(.secondary).padding()
       } else if !lines.isEmpty {
@@ -148,7 +167,7 @@ struct RouteList: View {
                 open: query.isEmpty ? (expanded[section.id] ?? (initialGroup == section.id))
                   : (searchExpanded[section.id] ?? true)
               ) { open in
-                withAnimation(.easeInOut(duration: 0.18)) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) {
                   if query.isEmpty { expanded[section.id] = open }
                   else { searchExpanded[section.id] = open }
                 }
@@ -159,20 +178,28 @@ struct RouteList: View {
       }
     }
     #if os(iOS)
-      .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: Text(tr("搜索")))
+      .refreshable {
+        guard !measuring, !lines.isEmpty else { return }
+        targets = []
+        measuring = true
+        refresh += 1
+        while measuring && phase == .active {
+          do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
+        }
+      }
+      .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic), prompt: Text(tr("搜索")))
       .onChange(of: search) { _ in searchExpanded.removeAll() }
-      .toolbar {
-        ToolbarItem(placement: .navigationBarLeading) {
-          if !lines.isEmpty {
-            Button {
-              targets = []
-              refresh += 1
-            } label: {
-              if measuring { ProgressView() } else { Image(systemName: "arrow.clockwise") }
-            }
-            .accessibilityLabel(measuring ? tr("检测中") : tr("重新检测"))
-            .disabled(measuring)
+      .fcIconToolbar(placement: .navigationBarTrailing) {
+        if !lines.isEmpty {
+          Button {
+            targets = []
+            refresh += 1
+          } label: {
+            if measuring { ProgressView() } else { FCToolbarSymbol("arrow.clockwise", side: 19) }
           }
+          .buttonStyle(FCIconButton())
+          .accessibilityLabel(measuring ? tr("检测中") : tr("重新检测"))
+          .disabled(measuring)
         }
       }
     #endif
@@ -187,6 +214,7 @@ struct RouteList: View {
     lastRefresh = refresh
     measuring = true
     let scope = force ? targets : []
+    targets = scope
     var request: Fields = ["version": .string(requested), "force": .bool(force)]
     if scope.isEmpty {
       samples = [:]
@@ -208,6 +236,10 @@ struct RouteList: View {
           return
         }
         samples = retained.merging(report["lines"].fields) { _, fresh in fresh }
+        if requested == version {
+          model.homeSampleVersion = requested
+          model.homeSamples = samples
+        }
         measuring = report["running"].flag
         if !measuring { return }
         try await Task.sleep(nanoseconds: 250_000_000)
@@ -245,12 +277,16 @@ private struct RouteColumns<Controls: View, Nodes: View>: View {
   var body: some View {
     #if os(tvOS)
       HStack(alignment: .top, spacing: 68) {
-        VStack(alignment: .leading, spacing: 36) {
-          Text(tr("选择线路")).font(.title)
-          controls()
-          Button(tr("返回")) { model.sheet = nil }
+        ScrollView {
+          VStack(alignment: .leading, spacing: 36) {
+            Text(tr("选择线路")).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
+            controls()
+            Button(tr("返回")) { model.back(from: .screen(.lines)) }.fcAction(.neutral, size: .medium)
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 24).padding(.vertical, 20)
         }
-        .frame(width: 500, alignment: .leading)
+        .frame(width: 496, alignment: .leading)
         .focusSection()
         ScrollView {
           VStack(alignment: .leading, spacing: 26) { nodes() }
@@ -259,7 +295,7 @@ private struct RouteColumns<Controls: View, Nodes: View>: View {
         .focusSection()
       }
       .padding(.vertical, 32)
-      .frame(maxWidth: 1620)
+      .frame(maxWidth: 1680)
     #elseif os(iOS)
       ScrollViewReader { proxy in
         ScrollView {
@@ -291,36 +327,6 @@ private struct RouteColumns<Controls: View, Nodes: View>: View {
   }
 }
 
-private struct RouteAuto: View {
-  @EnvironmentObject private var model: Member
-  let title: String
-  let id: String
-
-  var body: some View {
-    let chosen = model.selected.isEmpty && model.group == id
-    Button {
-      Task { await model.choose("", group: id) }
-    } label: {
-      HStack(spacing: 12) {
-        Image(systemName: id.isEmpty ? "bolt.fill" : "network")
-          .foregroundStyle(Color.fast).accessibilityHidden(true)
-        Text(title).font(.headline)
-        Spacer(minLength: 0)
-        if chosen {
-          Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.fast)
-            .accessibilityHidden(true)
-        }
-      }
-      .frame(maxWidth: .infinity, minHeight: 44)
-      .contentShape(Rectangle())
-    }
-    .accessibilityAddTraits(chosen ? .isSelected : [])
-    #if !os(tvOS)
-      .buttonStyle(.plain)
-    #endif
-  }
-}
-
 private struct RouteGroup: View {
   @EnvironmentObject private var model: Member
   let section: Value
@@ -333,109 +339,52 @@ private struct RouteGroup: View {
     let choices = section["lines"].items.map(\.string)
     let count = Set(choices).union(section["primary"].items.map(\.string)).count
     let chosen = !choices.isEmpty && model.group == section.id
-    #if os(iOS)
-      let fallback = section.id
-    #else
-      let fallback = tr("分组优选")
-    #endif
+    let fallback = tr("线路分组")
     let title = [section["icon"].string, section.name.isEmpty ? fallback : section.name]
       .filter { !$0.isEmpty }.joined(separator: "  ")
     let subtitle = [choices.isEmpty ? tr("仅手动选择") : "", section["description"].string]
       .filter { !$0.isEmpty }.joined(separator: " · ")
     RouteSection {
-      #if os(iOS)
-        HStack(spacing: 0) {
-          Button {
-            if choices.isEmpty { toggle(!open) }
-            else { Task { await model.choose("", group: section.id) } }
-          } label: {
-            HStack(spacing: 8) {
-              RouteMark(selected: chosen)
-              Image(systemName: open ? "folder.fill" : "folder")
-                .foregroundStyle(Color.fast).frame(width: 24).accessibilityHidden(true)
-              VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                  Text(title).font(.headline)
-                  Text(String(count)).font(.caption.bold()).foregroundStyle(.secondary)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.10), in: Capsule())
-                }
-                if !subtitle.isEmpty { Text(subtitle).font(.footnote).foregroundStyle(.secondary) }
+      HStack(spacing: RouteLayout.actionGap) {
+        Button {
+          if choices.isEmpty { toggle(!open) }
+          else { Task { await model.choose("", group: section.id) } }
+        } label: {
+          HStack(spacing: 8) {
+            FCChoiceMark(selected: chosen)
+            Image(systemName: open ? "folder.fill" : "folder")
+              .foregroundStyle(.tint).frame(width: 24).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+              HStack(spacing: 6) {
+                Text(title).font(.headline)
+                Text(String(count)).font(.caption.bold()).foregroundStyle(.white).fixedSize()
+                  .padding(.horizontal, 6).padding(.vertical, 2)
+                  .background(Color.fast, in: Capsule())
               }
-              .multilineTextAlignment(.leading)
-              Spacer(minLength: 0)
+              if !subtitle.isEmpty { Text(subtitle).font(.footnote).foregroundStyle(.secondary) }
             }
-            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+            .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
           }
-          .accessibilityAddTraits(chosen ? .isSelected : [])
-          if !choices.isEmpty {
-            let active = chosen && model.connected && choices.contains(model.actualID)
-            let sample = active ? measurements.samples[model.actualID] : measurements.best(choices)
-            measurements.delayButton(sample, ids: choices)
-          }
-          if !lines.isEmpty {
-            Button { toggle(!open) } label: {
-              Image(systemName: open ? "chevron.up" : "chevron.down")
-                .font(.footnote.bold()).foregroundStyle(.secondary)
-                .frame(width: RouteLayout.disclosureWidth, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel(open ? tr("收起分组") : tr("展开分组"))
-          }
+          .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .routeRowStyle(disclosure: !lines.isEmpty)
-        .id("group-" + section.id)
-        if open && !lines.isEmpty {
-          Divider().padding(.leading, 14)
-          RouteRows(lines: lines, measurements: measurements)
-        }
-      #else
-      Button {
-        toggle(!open)
-      } label: {
-        HStack(spacing: 8) {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(title + "  ·  \(count)").font(.headline)
-            if !subtitle.isEmpty {
-              Text(subtitle).font(.footnote).foregroundStyle(.secondary)
-            }
-          }
-          .multilineTextAlignment(.leading)
-          if chosen {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.fast)
-              .accessibilityLabel(tr("已选分组"))
-          }
-          Spacer(minLength: 0)
-          if !choices.isEmpty {
-            RouteDelay(
-              sample: measurements.best(choices), measuring: measurements.measuring,
-              icon: measurements.icon)
-          }
-          Image(systemName: open ? "chevron.up" : "chevron.down")
-            .font(.footnote).foregroundStyle(.secondary).accessibilityHidden(true)
-        }
-        .frame(maxWidth: .infinity, minHeight: 44)
-        .contentShape(Rectangle())
-      }
-      .accessibilityHint(open ? tr("收起分组") : tr("展开分组"))
-      #if !os(tvOS)
-        .buttonStyle(.plain)
-      #endif
-      if open {
+        .accessibilityAddTraits(chosen ? .isSelected : [])
         if !choices.isEmpty {
-          #if !os(iOS)
-            Divider()
-          #endif
-          RouteAuto(title: tr(FCBrand.group), id: section.id)
+          let active = chosen && model.connected && choices.contains(model.actualID)
+          let sample = active ? measurements.samples[model.actualID] : measurements.best(choices)
+          measurements.delayButton(sample, ids: choices)
         }
         if !lines.isEmpty {
-          #if !os(iOS)
-            Divider()
-          #endif
-          RouteRows(lines: lines, measurements: measurements)
+          RouteDisclosure(open: open) { toggle(!open) }
         }
       }
-      #endif
+      .routeButtons()
+      .routeRowStyle(disclosure: !lines.isEmpty)
+      .id("group-" + section.id)
+      if open && !lines.isEmpty {
+        Divider().padding(.leading, 14)
+        RouteRows(lines: lines, measurements: measurements)
+      }
     }
   }
 }
@@ -452,74 +401,81 @@ private struct RouteRows: View {
             .padding(.leading, 44)
           #endif
       }
-      RouteRow(line: line, measurements: measurements)
+      RouteRow(line: line, measurements: measurements).equatable()
     }
   }
 }
 
-private struct RouteRow: View {
+private struct RouteRow: View, Equatable {
+  // The probe run publishes a dictionary. Ignore unrelated rows' updates.
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+    let a = lhs.measurements, b = rhs.measurements
+    return lhs.line == rhs.line && a.icon == b.icon && a.measuring == b.measuring
+      && a.samples[lhs.line.id] == b.samples[rhs.line.id] && a.targets == b.targets
+  }
+
   @EnvironmentObject private var model: Member
   let line: Value
   let measurements: RouteMeasurements
 
   var body: some View {
     let selected = model.group.isEmpty && model.selected == line.id
-    let active = model.connected && model.actualID == line.id
-    #if !os(iOS)
-      let subtitle = [line["rate"].string, active ? tr("当前连接") : ""]
-        .filter { !$0.isEmpty }.joined(separator: " · ")
-    #endif
-    HStack(spacing: 6) {
+    let active = !model.connectedRouteName.isEmpty && model.actualID == line.id
+    HStack(spacing: max(6, RouteLayout.actionGap)) {
       Button {
+        #if os(iOS)
+          if !selected { Feedback.select() }
+        #endif
         Task { await model.choose(line.id) }
       } label: {
         HStack(spacing: 8) {
-          #if os(iOS)
-            RouteMark(selected: selected)
-            let flag = NativeNodeCountry.flag(line.name)
-            Text(verbatim: flag).font(.system(size: 20)).frame(width: 24).accessibilityHidden(true)
-          #else
-          Image(systemName: selected ? "checkmark.circle.fill" : "globe")
-            .foregroundStyle(selected ? Color.fast : .secondary)
-            .accessibilityHidden(true)
-          #endif
+          FCChoiceMark(selected: selected)
+          let flag = NativeNodeCountry.flag(line.name)
+          Text(verbatim: flag).font(.system(size: RouteLayout.flagSide))
+            .frame(width: RouteLayout.flagSide + 4).accessibilityHidden(true)
           VStack(alignment: .leading, spacing: 3) {
-            #if os(iOS)
-              let name = line.name.replacingOccurrences(of: flag, with: "").trimmingCharacters(in: .whitespaces)
-              Text(name.isEmpty ? line.name : name).fontWeight(selected ? .semibold : .regular)
-                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-              let transport = model.network["protocol"].string
-              RouteStatus(transport: transport.isEmpty ? "FCP/1" : transport,
-                          selected: selected, active: active)
-            #else
-              Text(line.name).multilineTextAlignment(.leading)
-              if !subtitle.isEmpty {
-                Text(subtitle).font(.footnote).foregroundStyle(active ? Color.fast : .secondary)
-              }
-            #endif
+            let name = line.name.replacingOccurrences(of: flag, with: "").trimmingCharacters(in: .whitespaces)
+            Text(name.isEmpty ? line.name : name).fontWeight(selected ? .semibold : .regular)
+              .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            let transport = model.network["protocol"].string
+            RouteStatus(transport: transport.isEmpty ? "FCP/1" : transport,
+                        selected: selected, active: active)
           }
           Spacer(minLength: 0)
-          #if !os(iOS)
-            RouteDelay(
-              sample: measurements.samples[line.id], measuring: measurements.measuring,
-              icon: measurements.icon)
-          #endif
         }
         .frame(maxWidth: .infinity, minHeight: 44)
         .contentShape(Rectangle())
       }
       .accessibilityAddTraits(selected ? .isSelected : [])
-      #if !os(tvOS)
-        .buttonStyle(.plain)
-      #endif
+      .routeButtons()
       #if os(iOS)
-        measurements.delayButton(measurements.samples[line.id], ids: [line.id])
+        .previewMenu {
+          Button { measurements.retest([line.id]) } label: {
+            Label(tr("重新检测"), systemImage: "speedometer")
+          }.disabled(measurements.measuring)
+          Button { model.feedback.copy(line.name) } label: {
+            Label(tr("复制"), systemImage: "doc.on.doc")
+          }
+        } preview: {
+          VStack(alignment: .leading, spacing: 12) {
+            Label(line.name, systemImage: "network").font(.headline)
+            let transport = model.network["protocol"].string
+            RouteStatus(transport: transport.isEmpty ? "FCP/1" : transport, selected: selected, active: active)
+            RouteDelay(sample: measurements.samples[line.id], measuring: measurements.measuring,
+              icon: measurements.icon)
+          }.padding()
+        }
       #endif
+      #if os(macOS)
+        .contextMenu {
+          Button(tr("重新检测")) { measurements.retest([line.id]) }.disabled(measurements.measuring)
+          Button(tr("复制")) { model.feedback.copy(line.name) }
+        }
+      #endif
+      measurements.delayButton(measurements.samples[line.id], ids: [line.id])
     }
-    #if os(iOS)
-      .routeRowStyle()
-      .id("line-" + line.id)
-    #endif
+    .routeRowStyle()
+    .id("line-" + line.id)
   }
 }
 
@@ -528,24 +484,23 @@ private struct RouteRow: View {
 private struct RouteMeasurements {
   let samples: Fields
   let measuring: Bool
+  let targets: [String]
   let icon: Bool
 
   let retest: @MainActor ([String]) -> Void
 
-  #if os(iOS)
-    @MainActor func delayButton(_ sample: Value?, ids: [String]) -> some View {
-      Button {
-        retest(ids)
-      } label: {
-        RouteDelay(sample: sample, measuring: measuring, icon: icon)
-          .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityHint(tr("重新检测"))
-      .disabled(measuring || ids.isEmpty)
+  @MainActor func delayButton(_ sample: Value?, ids: [String]) -> some View {
+    Button {
+      retest(ids)
+    } label: {
+      RouteDelay(sample: sample, measuring: measuring && (targets.isEmpty || ids.contains(where: targets.contains)), icon: icon)
+        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+        .contentShape(Rectangle())
     }
-  #endif
+    .routeButtons()
+    .accessibilityHint(tr("重新检测"))
+    .disabled(measuring || ids.isEmpty)
+  }
 
   func best(_ ids: [String]) -> Value? {
     let values = ids.compactMap { samples[$0] }
@@ -559,15 +514,14 @@ private struct RouteMeasurements {
   }
 }
 
-private struct RouteDelay: View {
-  #if os(iOS)
-    @Environment(\.colorScheme) private var scheme
-    private func latencyInk(_ ms: Int) -> Color {
-      if scheme == .dark { return ms >= 500 ? .orange : .green }
-      return ms >= 500 ? Color(red: 0.59, green: 0.28, blue: 0.01)
-        : Color(red: 0.02, green: 0.42, blue: 0.23)
-    }
-  #endif
+struct RouteDelay: View {
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.isFocused) private var focused
+  private func latencyInk(_ ms: Int) -> Color {
+    if scheme == .dark && !focused { return ms >= 500 ? .orange : .green }
+    return ms >= 500 ? Color(red: 0.59, green: 0.28, blue: 0.01)
+      : Color(red: 0.02, green: 0.42, blue: 0.23)
+  }
   let sample: Value?
   let measuring: Bool
   let icon: Bool
@@ -580,18 +534,20 @@ private struct RouteDelay: View {
         let ms = sample["ms"].int
         if sample["status"].string == "ok" && ms > 0 {
           Group {
-            if icon { Image(systemName: "bolt.fill") } else { Text("\(ms) ms") }
+            if icon { Image(systemName: "bolt.fill") } else { Text("\(ms) ms").changingNumber(ms) }
           }
-          #if os(iOS)
-            .foregroundStyle(latencyInk(ms))
-          #endif
+          .foregroundStyle(latencyInk(ms))
           .accessibilityLabel(tr("延迟 {0} 毫秒", ms))
         } else {
           Text(sample["status"].string == "timeout" ? tr("超时") : tr("无法连接"))
             .foregroundStyle(.red)
         }
       } else {
-        Text(measuring ? "…" : tr("检测失败"))
+        Group {
+          if measuring {
+            ProgressView().controlSize(.small)
+          } else { Text(tr("检测失败")) }
+        }
           .accessibilityLabel(measuring ? tr("检测中") : tr("检测失败"))
           .foregroundStyle(.secondary)
       }
@@ -613,12 +569,11 @@ private struct RouteSection<Content: View>: View {
         .background(Color(uiColor: .secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     #else
-      Block { content() }
+      Block(menu: true) { content() }
     #endif
   }
 }
 
-#if os(iOS)
 private struct RouteStatus: View {
   let transport: String
   let selected: Bool
@@ -642,30 +597,65 @@ private struct RouteStatus: View {
   }
 }
 
-private struct RouteMark: View {
-  let selected: Bool
+private struct RouteDisclosure: View {
+  let open: Bool
+  let toggle: () -> Void
+
   var body: some View {
-    Image(systemName: "checkmark")
-      .font(.system(size: 16, weight: .semibold))
-      .foregroundStyle(Color.accentColor)
-      .opacity(selected ? 1 : 0)
-      .frame(width: 22).accessibilityHidden(true)
+    Button(action: toggle) {
+      Image(systemName: "chevron.down").rotationEffect(.degrees(open ? 180 : 0))
+        .font(.footnote.bold()).foregroundStyle(.secondary)
+        .frame(width: RouteLayout.disclosureWidth, height: 44).contentShape(Rectangle())
+    }
+    .accessibilityLabel(open ? tr("收起分组") : tr("展开分组"))
   }
 }
 
 private enum RouteLayout {
-  static let disclosureWidth: CGFloat = 44
+  #if os(tvOS)
+    static let disclosureWidth: CGFloat = 116
+    static let actionGap: CGFloat = FCLayout.gap
+    static let flagSide: CGFloat = 36
+  #else
+    static let disclosureWidth: CGFloat = 44
+    static let actionGap: CGFloat = 0
+    static let flagSide: CGFloat = 20
+  #endif
   static let edge: CGFloat = 2
 }
 
 private extension View {
-  func routeRowStyle(disclosure: Bool = false) -> some View {
-    // Reserve the disclosure column even on rows without a chevron.
-    let inset = RouteLayout.edge + (disclosure ? 0 : RouteLayout.disclosureWidth)
-    return padding(.leading, 14).padding(.trailing, inset).padding(.vertical, 6)
+  @ViewBuilder func routeButtons() -> some View {
+    #if os(tvOS)
+      self.buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 18))
+    #else
+      self.buttonStyle(.plain)
+    #endif
+  }
+
+  @ViewBuilder func routeRowStyle(disclosure: Bool = false) -> some View {
+    #if os(tvOS)
+      // tvOS adds its own insets outside a bordered button's label. Measure
+      // the same control so the latency column stays aligned at all text sizes.
+      HStack(spacing: RouteLayout.actionGap) {
+        self
+        if !disclosure {
+          RouteDisclosure(open: false) {}.routeButtons()
+            .disabled(true).hidden().accessibilityHidden(true).allowsHitTesting(false)
+        }
+      }
+      .padding(.trailing, RouteLayout.edge).frame(minHeight: FCLayout.node)
+    #else
+      let inset = RouteLayout.edge + (disclosure ? 0 : RouteLayout.disclosureWidth)
+      #if os(iOS)
+        padding(.leading, 14).padding(.trailing, inset).padding(.vertical, 6)
+      #else
+        padding(.trailing, inset).frame(minHeight: FCLayout.node)
+      #endif
+    #endif
   }
 }
-private enum NativeNodeCountry {
+enum NativeNodeCountry {
   struct Rule: Decodable { let flag: String; let phrases: [String]; let codes: [String] }
   private static let rules: [Rule] = {
     guard let url = Bundle.main.url(forResource: "RouteCountries", withExtension: "json"), let data = try? Data(contentsOf: url) else { return [] }
@@ -688,4 +678,3 @@ private enum NativeNodeCountry {
     return (rules ?? self.rules).first { $0.phrases.contains(where: normalized.contains) || !$0.codes.filter(tokens.contains).isEmpty }?.flag ?? "🌐"
   }
 }
-#endif

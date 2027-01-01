@@ -5,12 +5,15 @@ import { useHistorySearch } from './history-search'
 import { ListFilter } from './list-tools'
 import { useState } from 'react'
 import { describe, Fault } from './api'
-import type { Audit, Staff } from './contracts'
+import type { Audit } from './contracts'
+import { auditLabel } from './audit-label'
 import { Card, EditorBar, Empty, field, Line, Modal, useApp, useLoad, useTask } from './ui'
 import { AdminTable } from './admin-table'
 import { useSpace } from './workspace'
 
 const jobs: Record<string, [string, string]> = {
+  member: ['会员', '本人授权与自检'],
+  system: ['系统', '自动执行'],
   manager: ['管理员', '全平台、员工授权、支付渠道和部署设置'],
   operator: ['运营', '会员管理、套餐定价、线路授权、发券与返佣'],
   finance: ['财务', '订单处理、钱包流水、对账及提现审核'],
@@ -20,13 +23,14 @@ const jobs: Record<string, [string, string]> = {
 }
 const labels = (roles: string[]) => roles.map((k) => jobs[k]?.[0] || k).join('、')
 type AuditEntry = Audit & {
+  actor_name?: string
   task_title?: string | null
   changes?: { field: string; before: string; after: string }[]
 }
 export function AuditTrail() {
-  const staff = useLoad<Staff[]>('/v1/admin/staff')
   const [open, show] = usePageState('audit-entry', '')
-  const name = (id: string) => staff.data?.find((s) => s.id === id)?.name || id
+  const name = (x: AuditEntry) => (x.role === 'system' ? '系统' : x.actor_name || x.actor)
+  const operation = (x: AuditEntry) => x.task_title || auditLabel(x.action)
   const result: Record<string, string> = {
     ok: '成功',
     failed: '失败',
@@ -38,13 +42,13 @@ export function AuditTrail() {
   const log = useHistorySearch<AuditEntry>(
     '/v1/admin/audit/search',
     {
-      name: ['员工姓名', 'text'],
-      actor: ['员工标识', 'text'],
+      name: ['操作者名称', 'text'],
+      actor: ['操作者标识', 'text'],
       role: [
         '当时身份',
         Object.fromEntries(Object.entries(jobs).map(([key, value]) => [key, value[0]])),
       ],
-      action: ['操作', 'text'],
+      action: ['原始操作或接口', 'text'],
       target: ['操作对象', 'text'],
       id: ['请求编号', 'text'],
       outcome: ['结果', result],
@@ -58,42 +62,33 @@ export function AuditTrail() {
   return (
     <Card title="操作审计">
       {log.filter}
-      {log.message || staff.message}
+      {log.message}
       {rows.length ? (
         <AdminTable
           label="审计日志"
           items={rows}
           rowKey={(x) => x.id}
           columns={[
-            ['操作时间', (x) => timestamp(x.at)],
             [
-              '员工 / 当时身份',
+              '操作者',
               (x) => (
                 <>
-                  {name(x.actor)}
+                  <span>{name(x)}</span>
                   <small>{labels(x.role.split(','))}</small>
                 </>
               ),
             ],
-            [
-              '请求动作',
-              (x) => (
-                <>
-                  {x.task_title && (
-                    <strong>
-                      {x.task_title}
-                      <br />
-                    </strong>
-                  )}
-                  {x.action.replace('/v1/admin/', ' ')}
-                </>
-              ),
-            ],
+            ['操作内容', (x) => operation(x)],
             ['操作对象', (x) => x.target || '—'],
             [
               '请求结果',
-              (x) => (x.task_title && x.outcome === 'ok' ? '已受理' : result[x.outcome] || x.outcome),
+              (x) => (
+                <span className={x.outcome === 'failed' || x.outcome === 'denied' ? 'danger' : ''}>
+                  {x.task_title && x.outcome === 'ok' ? '已受理' : result[x.outcome] || x.outcome}
+                </span>
+              ),
             ],
+            ['操作时间', (x) => timestamp(x.at)],
             ['操作', (x) => <button onClick={() => show(x.id)}>详情</button>],
           ]}
         />
@@ -104,10 +99,16 @@ export function AuditTrail() {
       {detail && (
         <Modal drawer title="审计详情" close={() => show('')}>
           <div className="drawerLead">
-            <strong>{detail.action}</strong>
+            <strong>{operation(detail)}</strong>
             <CopyValue label="请求编号" value={detail.id} />
           </div>
-          <Line label="员工">{name(detail.actor)}</Line>
+          <Line label="操作者">{name(detail)}</Line>
+          {detail.actor && name(detail) !== detail.actor && detail.role !== 'system' && (
+            <Line label="操作者标识">
+              <CopyValue label="操作者标识" value={detail.actor} />
+            </Line>
+          )}
+          <Line label="原始操作">{detail.action}</Line>
           <Line label="当时身份">{labels(detail.role.split(','))}</Line>
           <Line label="操作时间">{timestamp(detail.at)}</Line>
 
@@ -412,8 +413,8 @@ export function Seats() {
               <select aria-label="坐席状态" onChange={(e) => select(e.target.value)}>
                 <option value="">全部坐席</option>
                 <option value="online">前台在线</option>
-                <option value="offline">离线</option>
-                <option value="duty">在线</option>
+                <option value="offline">未在前台</option>
+                <option value="duty">正在值班</option>
                 <option value="available">可自动接待</option>
                 <option value="off">停用</option>
               </select>
@@ -422,9 +423,10 @@ export function Seats() {
           {rows.length ? (
             <AdminTable
               label="坐席列表"
+              secondary={['近 24 小时接待', '最近活跃']}
               items={rows}
               rowKey={(s) => s.id}
-              widths={{ 坐席: 196, 在线状态: 154, 接待状态: 142, 操作: 96 }}
+              widths={{ 坐席: 196, 值班状态: 154, 接待状态: 142, 操作: 96 }}
               columns={[
                 [
                   '坐席',
@@ -440,17 +442,15 @@ export function Seats() {
                   ),
                 ],
                 [
-                  '设备连接',
+                  '接待状态',
                   (s) => (
                     <>
-                      {s.foreground ? '前台在线' : '未在前台'}
-                      <small>{s.pushable ? '可推送' : '无推送设备'}</small>
+                      <span className={s.available ? 'recordBadge good' : ''}>{status(s)}</span>
+                      <small>
+                        {s.foreground ? '前台在线' : '未在前台'} · {s.pushable ? '可推送' : '无推送设备'}
+                      </small>
                     </>
                   ),
-                ],
-                [
-                  '接待状态',
-                  (s) => <span className={s.available ? 'recordBadge good' : ''}>{status(s)}</span>,
                 ],
                 [
                   '当前会话 / 上限',
@@ -462,10 +462,10 @@ export function Seats() {
                   ),
                 ],
                 [
-                  '在线状态',
+                  '值班状态',
                   (s) => (
                     <>
-                      {s.mode === 'busy' ? '忙碌' : s.duty ? '在线' : '离线'}
+                      {s.mode === 'busy' ? '忙碌' : s.duty ? '正在值班' : '未值班'}
                       <small>
                         {s.mode === 'schedule'
                           ? '北京时间 ' + clock(s.start_min) + ' – ' + clock(s.end_min)

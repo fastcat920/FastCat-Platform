@@ -22,15 +22,16 @@ internal fun LinearLayout.profilePicture(image: String, side: Int): ImageView {
         val bytes = Base64.decode(image, Base64.DEFAULT)
         v.setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
     } else {
-        v.setImageResource(android.R.drawable.ic_menu_myplaces)
-        v.setColorFilter(context.hint)
-        v.pad(side / 6)
+        v.background = context.box(context.tone("#8E8E93", "#98989D"), side)
+        v.setImageResource(R.drawable.nav_profile)
+        v.setColorFilter(context.card)
+        v.pad(side / 12)
     }
     return slot(v, context.dp(side), context.dp(side))
 }
 
 internal fun MainActivity.avatarSheet(current: String) {
-    sheet(tr("更换头像")) {
+    memberForm(tr("更换头像"), ::accountDetails) {
         var draft = ""
         val preview = profilePicture(current, 106)
         (preview.layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL
@@ -72,6 +73,7 @@ internal fun MainActivity.avatarSheet(current: String) {
                                 draft = image
                                 preview.pad(0)
                                 preview.clearColorFilter()
+                                preview.background = preview.context.box(preview.context.line, 106)
                                 preview.setImageBitmap(photo)
                                 save.isEnabled = true
                             }
@@ -102,7 +104,7 @@ internal fun MainActivity.avatarSheet(current: String) {
 }
 
 internal fun MainActivity.verifyIdentity(reset: Boolean, draft: String) {
-    sheet(if (reset) tr("找回密码") else tr("修改邮箱")) {
+    memberForm(if (reset) tr("找回密码") else tr("修改邮箱"), if (reset) null else ::accountDetails) {
         val address = field(if (reset) tr("登录邮箱") else tr("新邮箱"), MAIL, draft)
         val old = if (!reset) field(tr("当前密码"), PASS) else null
         val code = field(tr("六位验证码"), InputType.TYPE_CLASS_NUMBER)
@@ -154,6 +156,7 @@ internal fun MainActivity.verifyIdentity(reset: Boolean, draft: String) {
                         "code" to code.value,
                     ),
                 ) {
+                    forgetLogin()
                     if (!reset) closeAccount()
                     else {
                         modal?.dismiss()
@@ -166,7 +169,7 @@ internal fun MainActivity.verifyIdentity(reset: Boolean, draft: String) {
 }
 
 internal fun MainActivity.permanentClosure() {
-    sheet(tr("注销账户")) {
+    memberForm(tr("注销账户"), ::accountDetails) {
         val current = field(tr("当前密码"), PASS)
         val info = tr("注销后无法恢复，剩余套餐权益失效。系统将移除邮箱和头像，保留交易、审计及服务记录。")
         txt(info, 14, hint, 14)
@@ -178,6 +181,7 @@ internal fun MainActivity.permanentClosure() {
                         "closeAccount",
                         obj("password" to current.text.toString(), "confirm" to true),
                     ) {
+                        forgetLogin()
                         closeAccount()
                         notice(tr("账户已注销"))
                     }

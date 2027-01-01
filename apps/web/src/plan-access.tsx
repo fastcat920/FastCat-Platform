@@ -1,8 +1,7 @@
 import { useState } from 'react'
 import type { CatalogItem, PlanCoverage } from './contracts'
-import { at, bytes, cycle, Empty, Line, Modal, money, useApp, useLoad, useTask } from './ui'
-import { Metrics } from './detail'
-import { RecordDrawer, useSpace } from './workspace'
+import { Empty, Modal, useApp, useLoad, useTask } from './ui'
+import { RecordDrawer } from './workspace'
 
 export type Plan = CatalogItem & {
   version: string
@@ -14,29 +13,18 @@ export type Plan = CatalogItem & {
   signup: boolean
 }
 
-export function PlanListDetails({
+export function PlanCoverageDrawer({
   items,
   current,
   choose,
-  coverage,
 }: {
   items: Plan[]
   current: Plan
   choose: (v?: Plan) => void
-  coverage: boolean
 }) {
-  const { visit, can } = useSpace()
   const plan = items.find((p) => p.plan === current.plan) ?? current
-  const prices = plan.prices.filter((p) => p.months > 0).sort((a, b) => a.months - b.months)
-  const [best] = prices.slice().sort((a, b) => a.amount * b.months - b.amount * a.months)
   return (
-    <RecordDrawer
-      items={items}
-      selected={plan}
-      id={(p) => p.plan}
-      choose={choose}
-      title={coverage ? '节点授权' : '套餐详情'}
-    >
+    <RecordDrawer items={items} selected={plan} id={(p) => p.plan} choose={choose} title="节点授权">
       <div className="drawerLead">
         <strong>{plan.name}</strong>
         <small>
@@ -44,69 +32,7 @@ export function PlanListDetails({
           {plan.signup ? ' · 注册赠送' : ''}
         </small>
       </div>
-      {coverage ? (
-        <CoverageEditor key={plan.plan} plan={plan} />
-      ) : (
-        <>
-          <Metrics
-            items={[
-              ['流量', bytes(plan.quota)],
-              ['设备', plan.devices + ' 台'],
-              ['允许续费', plan.renewable ? '是' : '否'],
-            ]}
-          />
-          <Line label="当前用户">
-            {can('members') ? (
-              <button
-                className="itemName"
-                onClick={() => visit('members', { id: plan.plan, filter: 'plan' })}
-              >
-                {plan.active_users} 人有效 · 共 {plan.users} 人
-              </button>
-            ) : (
-              plan.active_users + ' 人有效'
-            )}
-          </Line>
-          <section>
-            <h3>周期定价</h3>
-            {prices.length ? (
-              <div className="impact">
-                <strong>
-                  {money(prices[0].amount)} / {cycle(prices[0].months)}
-                </strong>
-                <p>
-                  最低折合月价 {money(Math.round(best.amount / best.months))} · {cycle(best.months)}共{' '}
-                  {money(best.amount)}
-                </p>
-                <small>按原价预览，个人优惠以商店实时试算为准</small>
-              </div>
-            ) : (
-              <Empty>尚未设置可售周期</Empty>
-            )}
-            {plan.prices.map((p) => (
-              <Line key={p.months} label={cycle(p.months)}>
-                {money(p.amount)}
-                {p.campaign && (
-                  <small>
-                    {p.campaign.name} · 至 {at(p.campaign.until)}
-                  </small>
-                )}
-              </Line>
-            ))}
-          </section>
-
-          <section>
-            <h3>变更与折抵</h3>
-            <p>
-              {[
-                plan.block_in ? '禁止转入' : '允许转入',
-                plan.block_out ? '禁止转出' : '允许转出',
-                plan.no_credit ? '不参与折抵' : '按全局设置折抵',
-              ].join(' · ')}
-            </p>
-          </section>
-        </>
-      )}
+      <CoverageEditor key={plan.plan} plan={plan} />
     </RecordDrawer>
   )
 }

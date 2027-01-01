@@ -35,7 +35,21 @@ struct SettingsLabel: View {
           .accessibilityHidden(true)
       }
     #else
-      Label(title, systemImage: symbol)
+      #if os(tvOS)
+        let size: CGFloat = 52
+      #else
+        let size: CGFloat = 28
+      #endif
+      HStack(spacing: 12) {
+        Image(systemName: symbol).resizable().scaledToFit()
+          .symbolVariant(.fill).symbolRenderingMode(.monochrome)
+          .frame(width: size * 0.62, height: size * 0.62).foregroundStyle(.white)
+          .frame(width: size, height: size)
+          .background(LinearGradient(colors: [color.opacity(0.8), color], startPoint: .top, endPoint: .bottom),
+                      in: RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+          .accessibilityHidden(true)
+        Text(title)
+      }
     #endif
   }
 }

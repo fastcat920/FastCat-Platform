@@ -101,3 +101,22 @@ func (c *Connection) Switch(ctx context.Context, n api.Network, line, group stri
 	c.mu.Unlock()
 	return c.Connect(ctx)
 }
+
+// DiagnosticLine samples one candidate within the user's selection,
+// excluding manual-only groups from automatic diagnosis.
+func DiagnosticLine(n api.Network, line, group string) (api.Line, int) {
+	if SelectionError(n, line, group) != nil {
+		return api.Line{}, -1
+	}
+	for _, candidate := range choiceMembers(n, line, group) {
+		if line != "" && line != candidate.ID {
+			continue
+		}
+		for i, l := range n.Lines {
+			if l.ID == candidate.ID {
+				return l, i
+			}
+		}
+	}
+	return api.Line{}, -1
+}

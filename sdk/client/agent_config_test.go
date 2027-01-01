@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sync/atomic"
 	"testing"
 
 	"fastcat.local/platform/api"
@@ -54,5 +55,31 @@ func TestAgentConfigCompatibility(t *testing.T) {
 				t.Fatalf("deployment %+v error %v", got, err)
 			}
 		})
+	}
+}
+
+func TestAgentPresenceNegotiation(t *testing.T) {
+	var advertised atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"exit-1"`)
+		if advertised.Load() {
+			w.Header().Set("X-FCP-Device-Presence", "1")
+		}
+		if r.Header.Get("If-None-Match") != "" {
+			w.WriteHeader(304)
+			return
+		}
+		_, _ = w.Write([]byte(`{"agent":"exit","revision":1,"spec":{"port":23456}}`))
+	}))
+	defer srv.Close()
+	c := Client{Base: srv.URL, Agent: "exit"}
+	var d api.Deployment
+	for _, want := range []bool{true, true, false, true} {
+		advertised.Store(want)
+		var e error
+		d, e = c.AgentConfig(t.Context(), d)
+		if e != nil || d.DevicePresence != want || d.Revision != 1 {
+			t.Fatal(d, e)
+		}
 	}
 }

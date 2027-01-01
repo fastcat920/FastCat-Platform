@@ -92,7 +92,7 @@ func (s *Server) noticeSettings(q *request) (any, error) {
 		}
 		policies = append(policies, p)
 	}
-	return map[string]any{"topics": memberTopics, "triggers": memberTriggers, "examples": noticeExamples, "policies": policies, "specs": noticeCatalog, "copies": copies, "groups": groups, "members": members}, nil
+	return map[string]any{"topics": adminTopics, "triggers": memberTriggers, "examples": noticeExamples, "policies": policies, "specs": noticeCatalog, "copies": copies, "groups": groups, "members": members}, nil
 }
 func uniqueValues[T comparable](vs []T) bool {
 	seen := make(map[T]bool, len(vs))
@@ -324,6 +324,7 @@ var noticeFilter = map[string]filterColumn{
 func (s *Server) noticeHistory(q *request) (any, error) {
 	var v struct {
 		Grouped    bool
+		RecordType string `json:"record_type"`
 		Event      int64
 		Before     int64
 		Conditions []filterCondition
@@ -336,14 +337,24 @@ func (s *Server) noticeHistory(q *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The scope is independent of the administrator's twenty optional filter conditions.
+	switch v.RecordType {
+	case "", "all":
+	case "business":
+		where += " AND NOT coalesce(e.fields->>'preview'='yes',false)"
+	case "tests":
+		where += " AND coalesce(e.fields->>'preview'='yes',false)"
+	default:
+		return nil, bad
+	}
 	if v.Grouped {
 		return projection(q, s.DB, `SELECT max(d.id) id,max(e.id) event,e.kind,max(m.audience) audience,
 count(*) deliveries,count(DISTINCT m.id) recipients,count(DISTINCT m.id) FILTER(WHERE m.read_at>0) readers,
-count(*) FILTER(WHERE d.state='accepted') accepted,count(*) FILTER(WHERE d.state IN ('failed','unknown')) failed,count(*) FILTER(WHERE d.state='skipped') skipped,
+count(*) FILTER(WHERE d.state='accepted') accepted,count(*) FILTER(WHERE d.state='failed') failed,count(*) FILTER(WHERE d.state='unknown') unknown_count,count(*) FILTER(WHERE d.state='skipped') skipped,
 array_agg(DISTINCT d.channel ORDER BY d.channel) channels,max(d.updated) updated,bool_or(coalesce(e.fields->>'preview'='yes',false)) AS test
 FROM notification_deliveries d JOIN notification_messages m ON m.id=d.message_id JOIN notification_events e ON e.id=m.event_id LEFT JOIN accounts a ON a.id=m.recipient
 WHERE $2::bigint=0 AND $3::bigint=0 `+where+`
-GROUP BY e.kind,CASE WHEN m.ann_round IS NOT NULL THEN 'ann/'||e.ref ELSE e.id::text END
+GROUP BY e.kind,coalesce(e.fields->>'preview'='yes',false),CASE WHEN m.ann_round IS NOT NULL THEN 'ann/'||e.ref ELSE e.id::text END
 HAVING ($1::bigint=0 OR max(d.id)<$1) ORDER BY max(d.id) DESC LIMIT 51`, args...)
 	}
 	return projection(q, s.DB, `SELECT d.id,e.id AS event,d.channel,d.state,d.attempts,d.code,d.updated,d.due,m.created,m.audience,e.kind,

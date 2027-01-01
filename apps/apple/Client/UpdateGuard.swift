@@ -6,7 +6,7 @@
   /// additional watchdog handles a *successful* replacement that will not
   /// launch. It has no entitlements to change a protected Applications folder.
   enum UpdateGuard {
-    private static let identifier = "com.fastcat.platform.mac"
+    private static let identifier = "com.fastcat.app"
     static let argument = "--fastcat-guard"
     private struct Record: Codable {
       let path: String

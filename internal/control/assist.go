@@ -105,7 +105,11 @@ func (s *Server) consent(q *request) (any, error) {
 			}
 			return consentLog(q, tx, "revoke "+in.Scope, t.ID)
 		}
-		if !t.Assigned || t.Closed || t.OwnerID != in.Owner || in.Scope == "refresh" && q.device == "" {
+		policy, err := getAssistPolicy(q, tx)
+		if err != nil {
+			return err
+		}
+		if !policy.legacyPermitted(in.Scope) || !t.Assigned || t.Closed || t.OwnerID != in.Owner || in.Scope == "refresh" && q.device == "" {
 			return forbidden
 		}
 		var enabled bool
@@ -308,9 +312,9 @@ func (s *Server) serviceReport(q *request, tx pgx.Tx, account string, now, until
 	var noPlan bool
 	err := tx.QueryRow(q, `SELECT a.plan_id='未开通',p.name,a.expires,p.quota+a.bonus_bytes,a.used,
  CASE WHEN a.reset_at>$2 AND a.reset_at<a.expires THEN a.reset_at ELSE 0 END,
- (SELECT count(*) FROM devices WHERE account_id=a.id AND NOT revoked),
+ (SELECT count(*) FROM active_devices WHERE account_id=a.id),
  p.device_limit,lines.total,lines.enabled
- FROM accounts a JOIN plans p ON p.id=a.plan_id
+ FROM accounts a JOIN account_plans p ON p.account_id=a.id
  CROSS JOIN LATERAL (SELECT count(*) AS total,count(*) FILTER (WHERE l.enabled) AS enabled
  FROM authorized_account_lines u JOIN lines l ON l.id=u.line_id WHERE u.account_id=a.id AND l.retired_at IS NULL) lines
  WHERE a.id=$1 AND NOT a.suspended AND a.closed_at=0`, account, now).Scan(&noPlan, &r.Plan, &r.Expires, &r.Quota, &r.Used, &r.ResetAt, &r.Devices, &r.Limit, &r.Lines, &r.Enabled)

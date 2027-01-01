@@ -29,10 +29,13 @@ type announcementOptions struct {
 }
 
 type announcement struct {
-	ID        string              `json:"id"`
-	Number    int64               `json:"number"`
-	Title     string              `json:"title"`
-	Body      string              `json:"body"`
+	ID      string `json:"id"`
+	Number  int64  `json:"number"`
+	Title   string `json:"title"`
+	Body    string `json:"body"`
+	TitleEN string `json:"title_en,omitempty"`
+	BodyEN  string `json:"body_en,omitempty"`
+
 	Revision  int64               `json:"revision"`
 	Locale    string              `json:"locale"`
 	Published bool                `json:"published"`
@@ -48,7 +51,7 @@ type announcementUpdate struct {
 	Action  string       `json:"action"`
 }
 
-const announcementColumns = "id,number,title,body,revision,locale,published,pinned,starts,ends,updated,round,policy"
+const announcementColumns = "id,number,title,body,title_en,body_en,revision,locale,published,pinned,starts,ends,updated,round,policy"
 const announcementOpen = "published AND starts<=$1 AND (ends=0 OR ends>$1)"
 
 func (s *Server) announcementRoutes(m *http.ServeMux) {
@@ -58,14 +61,14 @@ func (s *Server) announcementRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/admin/announcements", s.wrap(s.writeAnnouncement, "admin"))
 }
 func (s *Server) allAnnouncements(q *request) (any, error) {
-	rows, err := s.DB.Query(q, "SELECT "+announcementColumns+" FROM announcement_list ORDER BY pinned DESC,updated DESC,number DESC")
+	rows, err := s.DB.Query(q, "SELECT "+announcementColumns+" FROM localized_announcements ORDER BY pinned DESC,updated DESC,number DESC")
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[announcement])
 }
 func loadAnnouncement(ctx context.Context, db channelReader, id string) (a announcement, err error) {
-	err = db.QueryRow(ctx, "SELECT "+announcementColumns+" FROM announcement_list WHERE id=$1", id).Scan(&a.ID, &a.Number, &a.Title, &a.Body, &a.Revision, &a.Locale, &a.Published, &a.Pinned, &a.Starts, &a.Ends, &a.Updated, &a.Round, &a.Policy)
+	err = db.QueryRow(ctx, "SELECT "+announcementColumns+" FROM localized_announcements WHERE id=$1", id).Scan(&a.ID, &a.Number, &a.Title, &a.Body, &a.TitleEN, &a.BodyEN, &a.Revision, &a.Locale, &a.Published, &a.Pinned, &a.Starts, &a.Ends, &a.Updated, &a.Round, &a.Policy)
 	return
 }
 func (a announcement) live(now int64) bool {
@@ -74,6 +77,8 @@ func (a announcement) live(now int64) bool {
 func (a *announcement) normalize() bool {
 	a.Title = strings.TrimSpace(a.Title)
 	a.Body = strings.TrimSpace(a.Body)
+	a.TitleEN = strings.TrimSpace(a.TitleEN)
+	a.BodyEN = strings.TrimSpace(a.BodyEN)
 	if a.Locale == "" {
 		a.Locale = "zh"
 	}
@@ -93,7 +98,7 @@ func (a *announcement) normalize() bool {
 			return false
 		}
 	}
-	return shortName.MatchString(a.ID) && a.Revision >= 0 && a.Title != "" && a.Body != "" && len(a.Title) <= 180 && len(a.Body) <= 4800 && (a.Locale == "zh" || a.Locale == "en") && a.Starts >= 0 && a.Starts <= 253402300799 && a.Ends >= 0 && a.Ends <= 253402300799 && (a.Ends == 0 || a.Ends > a.Starts)
+	return shortName.MatchString(a.ID) && a.Revision >= 0 && a.Title != "" && a.Body != "" && len(a.Title) <= 180 && len(a.Body) <= 4800 && len(a.TitleEN) <= 180 && len(a.BodyEN) <= 4800 && (a.Locale == "zh" || a.Locale == "en") && a.Starts >= 0 && a.Starts <= 253402300799 && a.Ends >= 0 && a.Ends <= 253402300799 && (a.Ends == 0 || a.Ends > a.Starts)
 }
 func (s *Server) writeAnnouncement(q *request) (any, error) {
 	var edit announcementUpdate
@@ -170,8 +175,8 @@ func (s *Server) writeAnnouncement(q *request) (any, error) {
 			audience = "app"
 		}
 		if prev.Revision == 0 {
-			err := tx.QueryRow(q, `INSERT INTO articles(id,kind,title,body,published,revision,updated,locale,audience,starts,ann_live,ann_pinned,ann_ends,ann_policy,ann_round)
-   VALUES($1,'notice',$2,$3,false,1,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING RETURNING ann_no`, a.ID, a.Title, a.Body, now, a.Locale, audience, a.Starts, a.Published, a.Pinned, a.Ends, p, a.Round).Scan(&a.Number)
+			err := tx.QueryRow(q, `INSERT INTO articles(id,kind,title,body,published,revision,updated,locale,audience,starts,ann_live,ann_pinned,ann_ends,ann_policy,ann_round,ann_title_en,ann_body_en)
+   VALUES($1,'notice',$2,$3,false,1,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING RETURNING ann_no`, a.ID, a.Title, a.Body, now, a.Locale, audience, a.Starts, a.Published, a.Pinned, a.Ends, p, a.Round, a.TitleEN, a.BodyEN).Scan(&a.Number)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return conflict
 			}
@@ -182,7 +187,7 @@ func (s *Server) writeAnnouncement(q *request) (any, error) {
 			if _, err := tx.Exec(q, "SET LOCAL fastcat.announcement_editor='active'"); err != nil {
 				return err
 			}
-			if tag, err := tx.Exec(q, `UPDATE articles SET title=$2,body=$3,published=false,updated=$4,locale=$5,audience=$6,starts=$7,ann_live=$8,ann_pinned=$9,ann_ends=$10,ann_policy=$11,ann_round=$12,revision=$13,ann_deleted=$14 WHERE id=$1`, a.ID, a.Title, a.Body, now, a.Locale, audience, a.Starts, a.Published, a.Pinned, a.Ends, p, a.Round, a.Revision, edit.Action == "remove"); err != nil {
+			if tag, err := tx.Exec(q, `UPDATE articles SET title=$2,body=$3,published=false,updated=$4,locale=$5,audience=$6,starts=$7,ann_live=$8,ann_pinned=$9,ann_ends=$10,ann_policy=$11,ann_round=$12,revision=$13,ann_deleted=$14,ann_title_en=$15,ann_body_en=$16 WHERE id=$1`, a.ID, a.Title, a.Body, now, a.Locale, audience, a.Starts, a.Published, a.Pinned, a.Ends, p, a.Round, a.Revision, edit.Action == "remove", a.TitleEN, a.BodyEN); err != nil {
 				return err
 			} else if tag.RowsAffected() != 1 {
 				return conflict

@@ -239,3 +239,20 @@
   opacity: 0.78;
   overflow-wrap: anywhere;
 }
+
+.copyLanguage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.copyLanguage .annKinds,
+.annEdit .copyLanguage .annKinds {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  flex-wrap: wrap;
+}
+.copyLanguage .annKinds button {
+  min-width: 78px;
+}

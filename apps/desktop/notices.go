@@ -11,42 +11,43 @@ import (
 )
 
 type deskMessage struct {
+	TitleEN                                  string `json:"title_en"`
+	BodyEN                                   string `json:"body_en"`
 	ID, Created, Read, Received              int64
 	Kind, Title, Body, Destination, Resource string
 }
-type noticeTabs struct{ Store, Invite, Profile int }
 type badgeCounts struct {
-	noticeTabs
-	home, chat int
+	home, chat, coupons int
 }
 
 func (a *app) badgeCounts() badgeCounts {
 	if !a.status.Logged {
 		return badgeCounts{}
 	}
-	b := badgeCounts{noticeTabs: a.alerts.tabs, home: a.alerts.unread}
+	b := badgeCounts{home: a.alerts.unread}
 	if !a.alerts.unified {
 		b.home += a.overview.Marketing.Unread
 	}
 	if a.status.Remote.Features.Support {
 		b.chat = int(a.unread)
 	}
+	for _, c := range a.overview.Coupons {
+		if c.State == "available" && c.Blocked == "" {
+			b.coupons++
+		}
+	}
 	return b
 }
 func (b badgeCounts) count(id string) int {
 	switch id {
 	case "home":
-		return max(0, b.home-b.Store-b.Invite-b.Profile)
+		return b.home + b.chat
 	case "inbox":
 		return b.home
-	case "store":
-		return b.Store
-	case "invite":
-		return b.Invite
-	case "profile":
-		return b.Profile + b.chat
 	case "support":
 		return b.chat
+	case "coupons":
+		return b.coupons
 	}
 	return 0
 }
@@ -59,12 +60,52 @@ func badgeText(n int) string {
 	}
 	return strconv.Itoa(n)
 }
-func (r item) badged() bool {
-	return r.kind == "nav" || r.kind == "button" && (r.id == "inbox" && r.detail == "" || r.id == "support")
+func (p *page) noticeButton(unread bool, title, id string) {
+	if unread {
+		// Keep the marker in the native button name. Render its color
+		// separately without interpreting a symbol in a user-written title.
+		p.add("button", "● "+title, id, "unread")
+		return
+	}
+	p.button(title, id)
 }
 
+func (r item) noticeLabel() string {
+	if r.detail == "unread" {
+		return strings.TrimPrefix(r.text, "● ")
+	}
+	return r.text
+}
+
+func (r item) badged() bool {
+	return r.kind == "nav" || r.toolbar && r.detail != "back" && (r.id == "support" || r.id == "coupons" || r.id == "inbox")
+}
+
+type noticeSound struct {
+	Cursor, Message, Support int64
+}
+
+type soundHistory struct {
+	started bool
+	cursor  int64
+}
+
+func (h *soundHistory) advance(s noticeSound, reading bool) bool {
+	fresh := h.started && (s.Message > h.cursor || !reading && s.Support > h.cursor)
+	h.started = true
+	h.cursor = max(h.cursor, s.Cursor)
+	return fresh
+}
+
+func soundEnabled(v *bool) bool { return v == nil || *v }
+
 type desktopNotices struct {
-	tabs           noticeTabs
+	sounds         soundHistory
+	articleParent  string
+	awaiting       *desktopArticle
+	cards          []desktopAnnouncement
+	position       int
+	previews       map[string]homePreview
 	retry          time.Time
 	lastID         string
 	shown          int64
@@ -82,13 +123,15 @@ type desktopNotices struct {
 type noticeProfile struct {
 	Revision int64 `json:"revision"`
 	Prefs    struct {
-		Marketing  bool     `json:"announcementMarketing"`
-		Language   string   `json:"language"`
-		Disabled   []string `json:"disabled"`
-		Muted      []string `json:"muted"`
-		QuietStart int      `json:"quietStart"`
-		QuietEnd   int      `json:"quietEnd"`
-		Offset     int      `json:"offset"`
+		MessageSound *bool    `json:"messageSound,omitempty"`
+		SupportSound *bool    `json:"supportSound,omitempty"`
+		Marketing    bool     `json:"announcementMarketing"`
+		Language     string   `json:"language"`
+		Disabled     []string `json:"disabled"`
+		Muted        []string `json:"muted"`
+		QuietStart   int      `json:"quietStart"`
+		QuietEnd     int      `json:"quietEnd"`
+		Offset       int      `json:"offset"`
 	} `json:"preferences"`
 }
 
@@ -98,14 +141,16 @@ func (a *app) noticeTick(p page) (page, error) {
 	}
 	a.alerts.next = time.Now().Add(15 * time.Second)
 	var r struct {
-		UnreadByTab         noticeTabs
-		Unread              int
-		Rewards             bool
-		Latest              int64
-		Alerts              []int64
-		AnnouncementVersion string
-		StoreAnnouncement   desktopAnnouncement
-		Announcement        desktopAnnouncement
+		Unread                      int
+		Rewards                     bool
+		Latest                      int64
+		Sound                       noticeSound
+		SilentAlerts, SupportAlerts []int64
+		Alerts                      []int64
+		AnnouncementVersion         string
+		Announcements               []desktopAnnouncement
+		StoreAnnouncement           desktopAnnouncement
+		Announcement                desktopAnnouncement
 	}
 	if err := a.call("noticeSync", map[string]any{"platform": a.target.Platform, "local": true}, &r); err != nil {
 		if !a.status.Logged {
@@ -121,18 +166,27 @@ func (a *app) noticeTick(p page) (page, error) {
 	default:
 		r.Announcement = desktopAnnouncement{}
 	}
-	changed := a.alerts.tabs != r.UnreadByTab || a.alerts.stamp != r.AnnouncementVersion || a.alerts.unified != r.Rewards || a.alerts.unread != r.Unread || a.alerts.latest != r.Latest
+	feedChanged := a.alerts.unified != r.Rewards || a.alerts.unread != r.Unread || a.alerts.latest != r.Latest
+	contentChanged := a.alerts.stamp != r.AnnouncementVersion
 	if r.Announcement != a.alerts.banner || r.StoreAnnouncement != a.alerts.storeBanner {
-		changed = true
+		contentChanged = true
 		a.alerts.retry = time.Time{}
 	}
+	if a.alerts.stamp != r.AnnouncementVersion {
+		a.alerts.position = 0
+		a.alerts.previews = nil
+	}
+	a.alerts.cards = r.Announcements
 	a.alerts.stamp = r.AnnouncementVersion
 	a.alerts.storeBanner = r.StoreAnnouncement
 	a.alerts.banner = r.Announcement
-	a.alerts.tabs = r.UnreadByTab
 	a.alerts.unified = r.Rewards
 	a.alerts.unread, a.alerts.latest = r.Unread, r.Latest
-	if changed && p.keep {
+	reading := a.page == "support" || a.page == "chat-image"
+	fresh := a.alerts.sounds.advance(r.Sound, reading)
+	// A new unread count updates the sidebar, toolbar and launcher in place.
+	// Only rebuild a root when the announcement content changes.
+	if p.keep && (contentChanged || feedChanged && (a.page == "inbox" || a.page == "noticeAnnouncements")) {
 		switch a.page {
 		case "home":
 			fresh, err := a.home()
@@ -145,6 +199,8 @@ func (a *app) noticeTick(p page) (page, error) {
 			fresh := a.store()
 			fresh.notice = p.notice
 			p = fresh
+		case "invite":
+			a.patchRoots(&p, "home", "store")
 		case "profile":
 			fresh := a.profile()
 			fresh.notice = p.notice
@@ -161,26 +217,39 @@ func (a *app) noticeTick(p page) (page, error) {
 			}
 		}
 	}
-	if len(r.Alerts) > 0 && a.page != "inbox" && a.page != "notice" {
-		p.alert = true
-		if len(r.Alerts) == 1 {
-			p.alertID = r.Alerts[0]
+	p.sound = fresh
+	if a.page != "inbox" && a.page != "notice" {
+		for _, id := range r.Alerts {
+			if reading && slices.Contains(r.SupportAlerts, id) {
+				continue
+			}
+			if p.alert {
+				p.alertID = 0
+			} else {
+				p.alertID = id
+			}
+			p.alert = true
+			if !slices.Contains(r.SilentAlerts, id) {
+				p.sound = true
+			}
 		}
-		if p.notice == "" {
+		if p.alert && p.notice == "" {
 			p.notice = tr("消息中心") + " · " + tr("消息已更新")
 		}
 	}
 	return p, nil
 }
 func (a *app) noticesButton(p *page) {
-	p.shortcut = item{kind: "button", text: tr(fcInbox), id: "inbox"}
+	p.shortcut = shortcut("inbox", tr(fcInbox))
+	if a.status.Remote.Features.Support {
+		p.support = shortcut("support", tr(fcSupport))
+	}
 }
 func (a *app) deskMessages(before, id int64, read, messagesOnly bool) ([]deskMessage, error) {
 	var feed struct {
-		UnreadByTab noticeTabs
-		Items       []deskMessage
-		Unread      int
-		Rewards     bool
+		Items   []deskMessage
+		Unread  int
+		Rewards bool
 	}
 	if err := a.call("noticePage", map[string]any{"before": before, "message": id, "messagesOnly": messagesOnly}, &feed); err != nil {
 		return nil, err
@@ -202,23 +271,8 @@ func (a *app) deskMessages(before, id int64, read, messagesOnly bool) ([]deskMes
 		}
 		if read {
 			feed.Unread = max(0, feed.Unread-len(ids))
-			for _, m := range feed.Items {
-				if m.Read != 0 || !slices.Contains(ids, m.ID) {
-					continue
-				}
-				b := &feed.UnreadByTab
-				switch m.Destination {
-				case "store", "coupons":
-					b.Store = max(0, b.Store-1)
-				case "invite":
-					b.Invite = max(0, b.Invite-1)
-				case "orders", "devices", "gifts", "wallet", "releases":
-					b.Profile = max(0, b.Profile-1)
-				}
-			}
 		}
 	}
-	a.alerts.tabs = feed.UnreadByTab
 	a.alerts.unified = feed.Rewards
 	a.alerts.unread = feed.Unread
 	return feed.Items, nil
@@ -261,12 +315,12 @@ func (a *app) inbox(before int64, messagesOnly bool) (page, error) {
 		p.note(tr("暂无记录"))
 	}
 	for _, m := range items {
-		p.button(yn(m.Read == 0, "● ", "")+yn(m.Destination == "announcement", tr("公告")+" · ", "")+m.Title+" · "+date(m.Created), "notice:"+strconv.FormatInt(m.ID, 10))
+		p.noticeEntry(m.Read == 0, yn(m.Destination == "announcement", tr("公告")+" · ", "")+localized(m.Title, m.TitleEN), date(m.Created), "notice:"+strconv.FormatInt(m.ID, 10))
 	}
 	if len(items) == 50 {
 		p.button(tr("下一页"), "noticeNext:"+strconv.FormatInt(items[len(items)-1].ID, 10))
 	}
-	p.button(tr("返回"), "profile")
+	p.backTo("home")
 	return p, nil
 }
 func (a *app) noticeTarget(dest string) string {
@@ -301,6 +355,9 @@ func (a *app) viewNotice(id int64, alert bool) (page, error) {
 		return a.open("support")
 	}
 	if alert {
+		if m.Destination == "announcement" && m.Resource != "" {
+			return a.openArticle(m.Resource, "inbox")
+		}
 		return a.inbox(0, false)
 	}
 	if m.Kind == "client.update" {
@@ -311,13 +368,14 @@ func (a *app) viewNotice(id int64, alert bool) (page, error) {
 	}
 	a.page = "notice"
 	p := a.frame(tr("消息中心"))
-	p.heading(m.Title)
+	p.heading(localized(m.Title, m.TitleEN))
 	p.note(time.Unix(m.Created, 0).Format("2006-01-02 15:04"))
-	p.label(m.Body)
+	p.label(localized(m.Body, m.BodyEN))
+	p.groupServiceRows(0)
 	if target := a.noticeTarget(m.Destination); target != "" {
 		p.primary(tr(map[string]string{"orders": "订单记录", "devices": "设备管理", "coupons": "优惠券", "home": "首页", "store": "商店", "invite": "邀请", "support": "在线客服", "giftHistory": "礼品卡记录"}[target]), target)
 	}
-	p.button(tr("返回消息中心"), "noticeBack")
+	p.backTo("noticeBack")
 	return p, nil
 }
 
@@ -331,7 +389,7 @@ var noticeOptions = []noticeOption{
 	{"客户端推送", []string{"push"}, true}, {"邮件通知", []string{"mail"}, true}, {"Telegram 私聊", []string{"telegram"}, true},
 	{"账号与安全", []string{"account.security", "account.device", "account.revoked", "account.welcome", "account.rights"}, false},
 	{"套餐与流量", []string{"plan.expiring", "plan.expired", "plan.changed", "traffic.low", "traffic.empty", "traffic.reset"}, false},
-	{"订单与支付", []string{"order.paid", "order.refund"}, false}, {"在线客服", []string{"support.reply"}, false},
+	{"订单与支付", []string{"order.paid", "order.refund"}, false},
 	{"系统与公告", []string{"announcement.normal", "announcement.important", "announcement.maintenance", "announcement.urgent", "account.broadcast", "client.update"}, false},
 	{"营销推广", []string{"marketing.promotion"}, false},
 	{"奖励与权益", []string{"marketing.coupon", "marketing.gift", "marketing.referral", "marketing.expiry", "marketing.update"}, false},
@@ -379,29 +437,41 @@ func (a *app) noticeSettings() (page, error) {
 	a.alerts.prefs = v
 	a.page = "noticeSettings"
 	p := a.frame(tr("通知偏好"))
+	p.heading(tr("提示音"))
+	start := len(p.rows)
+	p.preference(tr("消息提示音"), soundEnabled(v.Prefs.MessageSound), "noticeMessageSound")
+	p.preference(tr("客服消息提示音"), soundEnabled(v.Prefs.SupportSound), "noticeSupportSound")
+	p.note(tr("关闭声音后仍会收到消息和未读提醒。"))
 	for i, o := range noticeOptions {
 		if i == 0 {
+			p.groupServiceRows(start)
 			p.heading(tr("接收通知"))
+			start = len(p.rows)
 		}
 		if i == 3 {
+			p.groupServiceRows(start)
 			p.heading(tr("消息类型"))
+			start = len(p.rows)
 		}
-		status := yn(o.on(&v), tr("已开启"), tr("已关闭"))
-		if !o.channel && o.on(&v) && slices.ContainsFunc(o.values, func(k string) bool { return slices.Contains(v.Prefs.Muted, k) }) {
-			status = tr("部分开启")
+		enabled := o.on(&v)
+		action := "noticeToggle:" + strconv.Itoa(i)
+		if !o.channel && enabled && slices.ContainsFunc(o.values, func(k string) bool { return slices.Contains(v.Prefs.Muted, k) }) {
+			p.menu(tr(o.label), tr("部分开启"), action)
+		} else {
+			p.preference(tr(o.label), enabled, action)
 		}
-		p.button(tr(o.label)+" · "+status, "noticeToggle:"+strconv.Itoa(i))
 	}
 	z := v.Prefs
-	p.button(tr("接收营销公告提醒")+" · "+yn(z.Marketing, tr("已开启"), tr("已关闭")), "noticeCampaign")
-	p.button(tr("通知语言")+" · "+yn(z.Language == "en", "English", "简体中文"), "noticeLang")
-	p.button(tr("免打扰")+" · "+noticeHM(z.QuietStart)+" – "+noticeHM(z.QuietEnd)+" UTC"+fmt.Sprintf("%+.2f", float64(z.Offset)/60), "noticeQuiet")
+	p.preference(tr("接收营销公告提醒"), z.Marketing, "noticeCampaign")
+	p.menu(tr("通知语言"), yn(z.Language == "en", "English", "简体中文"), "noticeLang")
+	p.menu(tr("免打扰"), noticeHM(z.QuietStart)+" – "+noticeHM(z.QuietEnd)+" UTC"+fmt.Sprintf("%+.2f", float64(z.Offset)/60), "noticeQuiet")
 	if bot.Linked {
 		p.button(tr("解除 Telegram 绑定"), "noticeDisconnect")
 	} else if bot.Enabled {
 		p.button(tr("绑定 Telegram"), "noticeLink")
 	}
-	p.button(tr("返回"), "tools")
+	p.groupServiceRows(start)
+	p.backTo("tools")
 	return p, nil
 }
 func (a *app) noticeAction(op, arg string, f map[string]string) (page, error) {
@@ -414,6 +484,11 @@ func (a *app) noticeAction(op, arg string, f map[string]string) (page, error) {
 	switch op {
 	case "inbox", "noticeMessages":
 		return a.inbox(0, op == "noticeMessages")
+	case "noticeRotate":
+		if a.page != "home" || !validSlideAction(arg) {
+			return page{}, bad
+		}
+		return a.rotateHome(arg)
 	case "noticeAnnouncements":
 		return a.announcements("")
 	case "noticeDismiss":
@@ -433,6 +508,8 @@ func (a *app) noticeAction(op, arg string, f map[string]string) (page, error) {
 			return a.store(), nil
 		}
 		return a.home()
+	case "noticeOpened":
+		return a.acknowledgeArticle(arg)
 	case "noticeArticle":
 		if arg == "" {
 			return page{}, bad
@@ -474,8 +551,14 @@ func (a *app) noticeAction(op, arg string, f map[string]string) (page, error) {
 		p.field(tr("结束时间")+" · "+noticeHM(z.QuietEnd)+" (HH:MM)", "end")
 		p.primary(tr("保存设置"), "noticeSave")
 		p.button(tr("使用本机时区"), "noticeSave:local")
-		p.button(tr("返回"), "noticeSettings")
+		p.backTo("noticeSettings")
 		return p, nil
+	case "noticeMessageSound":
+		value := !soundEnabled(z.MessageSound)
+		z.MessageSound = &value
+	case "noticeSupportSound":
+		value := !soundEnabled(z.SupportSound)
+		z.SupportSound = &value
 	case "noticeCampaign":
 		z.Marketing = !z.Marketing
 	case "noticeToggle":
@@ -505,7 +588,7 @@ func (a *app) noticeAction(op, arg string, f map[string]string) (page, error) {
 		a.page = op
 		p := a.frame(tr("解除 Telegram 绑定"))
 		p.primary(tr("确认解绑"), "noticeUnlink")
-		p.button(tr("返回"), "noticeSettings")
+		p.backTo("noticeSettings")
 		return p, nil
 	case "noticeLink", "noticeUnlink":
 		if op == "noticeUnlink" && a.page != "noticeDisconnect" {

@@ -6,7 +6,31 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS all_orders boolean NOT NULL DEFAUL
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS inviter text REFERENCES accounts;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS invite_code text;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS reset_at bigint NOT NULL DEFAULT 0;
-ALTER TABLE accounts ALTER COLUMN invite_code SET DEFAULT substr(replace(gen_random_uuid()::text,'-',''),1,12);
+-- The first six bytes of a v4 UUID contain no version or variant bits.
+-- Reject the last eight byte values to give all 62 characters equal weight.
+CREATE OR REPLACE FUNCTION next_invite_code() RETURNS text LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+ alphabet CONSTANT text := 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+ candidate text; entropy bytea; b int;
+BEGIN
+ LOOP
+  candidate := '';
+  WHILE length(candidate)<8 LOOP
+   entropy := uuid_send(gen_random_uuid());
+   FOR i IN 0..5 LOOP
+    b := get_byte(entropy,i);
+    IF b<248 THEN
+     candidate := candidate || substr(alphabet,1+b%62,1);
+     EXIT WHEN length(candidate)=8;
+    END IF;
+   END LOOP;
+  END LOOP;
+  IF NOT EXISTS (SELECT FROM accounts WHERE invite_code=candidate) THEN
+   RETURN candidate;
+  END IF;
+ END LOOP;
+END $$;
+ALTER TABLE accounts ALTER COLUMN invite_code SET DEFAULT next_invite_code();
 UPDATE accounts SET invite_code=DEFAULT WHERE invite_code IS NULL;
 ALTER TABLE accounts ALTER COLUMN invite_code SET NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS account_invite ON accounts(invite_code);
@@ -147,6 +171,10 @@ CREATE TABLE IF NOT EXISTS registration_settings (
  enabled boolean NOT NULL, invite boolean NOT NULL, verify boolean NOT NULL,
  plan text REFERENCES plans, days integer NOT NULL CHECK(days BETWEEN 0 AND 3650)
 );
+ALTER TABLE registration_settings
+ ADD COLUMN IF NOT EXISTS block_aliases boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS whitelist_enabled boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS email_domains text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS registration_codes (
  email text PRIMARY KEY, nonce text NOT NULL, expires bigint NOT NULL, attempts integer NOT NULL DEFAULT 0
 );
@@ -175,3 +203,27 @@ CREATE TABLE IF NOT EXISTS rule_releases(
 CREATE TABLE IF NOT EXISTS rule_receipts(
  device text PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
  desired bigint NOT NULL,revision bigint NOT NULL,state text NOT NULL,seen bigint NOT NULL);
+
+-- Billing continuity survives removal of legacy APIs and credentials.
+CREATE TABLE IF NOT EXISTS subscription_calendars (
+ account_id text PRIMARY KEY REFERENCES accounts ON DELETE CASCADE,
+ method smallint NOT NULL CHECK(method BETWEEN 0 AND 4),
+ not_before bigint NOT NULL CHECK(not_before>=0)
+);
+CREATE OR REPLACE FUNCTION retire_subscription_calendar() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ DELETE FROM subscription_calendars WHERE account_id=NEW.id;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER retire_subscription_calendar AFTER UPDATE OF plan_id ON accounts
+ FOR EACH ROW WHEN (OLD.plan_id IS DISTINCT FROM NEW.plan_id) EXECUTE FUNCTION retire_subscription_calendar();
+
+-- Account traffic history remains queryable after the old adapter retires.
+-- Aggregates are presentation only and must never be charged a second time.
+CREATE TABLE IF NOT EXISTS imported_daily_usage(
+ account_id text NOT NULL REFERENCES accounts,day date NOT NULL,
+ rate_bp bigint NOT NULL CHECK(rate_bp BETWEEN 0 AND 1000000),
+ up bigint NOT NULL CHECK(up>=0),down bigint NOT NULL CHECK(down>=0),
+ billed bigint NOT NULL CHECK(billed>=0),snapshot boolean NOT NULL,
+ PRIMARY KEY(account_id,day,rate_bp,snapshot)
+);

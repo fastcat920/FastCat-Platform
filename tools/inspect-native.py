@@ -103,7 +103,7 @@ if key == "android":
             names = sorted(p.split("/")[1] for p in z.namelist() if p.endswith("/libgojni.so"))
             require(names == (sorted(abi.values()) if arch=="universal" else [suffix]), "Android architectures")
         first = output(tool, "dump", "badging", apk).splitlines()[0]
-        require(first.startswith(f"package: name='com.fastcat.platform.fastcat' versionCode='{build}' "
+        require(first.startswith(f"package: name='com.fastcat.app' versionCode='{build}' "
                                  f"versionName='{version}'"), "Android metadata")
         hashes[arch] = hashlib.sha256(apk.read_bytes()).hexdigest()
     record["abi"] = sorted(abi.values())

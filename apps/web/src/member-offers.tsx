@@ -1,3 +1,5 @@
+import { webText, localized } from './web-language'
+import { destination } from './member-navigation'
 import { useEffect, useState } from 'react'
 import { Bell } from 'lucide-react'
 import { at, Card, cycle, Empty, Line, Modal, money, bytes, useLoad, useTask, useApp } from './ui'
@@ -63,21 +65,25 @@ export function Inbox({ feed, go }: { feed?: MarketingInbox; go: (n: number) => 
       }
       if (target) {
         show(false)
-        const pages: Record<string, number> = { store: 1, coupons: 3, invite: 5, gifts: 4 }
-        go(pages[target] || 0)
+        go(Object.hasOwn(destination, target) ? destination[target] : 0)
       }
     })
   return (
     <>
-      <Line icon={Bell} label="权益消息" onClick={() => show(true)}>
-        查看记录
+      <Line icon={Bell} label={webText('权益消息', 'Benefit updates')} onClick={() => show(true)}>
+        {webText('查看记录', 'View history')}
       </Line>
       {open && (
-        <Modal title="权益消息" close={() => show(false)} drawer locked={busy}>
+        <Modal
+          title={webText('权益消息', 'Benefit updates')}
+          close={() => show(false)}
+          drawer
+          locked={busy}
+        >
           <div className="stack">
             {feed.unread > 0 && (
               <button disabled={busy} onClick={() => read(feed.items)}>
-                本页标为已读
+                {webText('本页标为已读', 'Mark this page as read')}
               </button>
             )}
             {feed.items.map((x) => (
@@ -88,7 +94,8 @@ export function Inbox({ feed, go }: { feed?: MarketingInbox; go: (n: number) => 
                 disabled={busy}
               >
                 <span>
-                  {!x.read && <small className="pill">未读</small>} <strong>{x.title}</strong>
+                  {!x.read && <small className="pill">{webText('未读', 'Unread')}</small>}{' '}
+                  <strong>{x.title}</strong>
                 </span>
                 {x.body && <span>{x.body}</span>}
                 <small>{new Date(x.time * 1000).toLocaleString()}</small>
@@ -113,7 +120,7 @@ export function CouponChoices({
 }) {
   const options = item.options?.filter((o) => o.months > 0) || []
   return (
-    <Modal title="选择适用套餐" drawer close={close}>
+    <Modal title={webText('选择适用套餐', 'Select an eligible plan')} drawer close={close}>
       <div className="stack">
         <strong>{item.title}</strong>
         {items.flatMap((p) =>
@@ -127,7 +134,7 @@ export function CouponChoices({
                   select({ product: p, months: o.months, coupon: item.id })
                 }}
               >
-                {p.name} · {cycle(o.months)}
+                {localized(p.name, p.name_en)} · {cycle(o.months)}
               </button>
             )),
         )}
@@ -136,34 +143,70 @@ export function CouponChoices({
   )
 }
 function perk(b?: Bonus) {
-  return [b?.months && b.months + ' 个月', b?.days && b.days + ' 天', b?.bytes && bytes(b.bytes)]
+  return [
+    b?.months && b.months + webText(' 个月', ' months'),
+    b?.days && b.days + webText(' 天', ' days'),
+    b?.bytes && bytes(b.bytes),
+  ]
     .filter(Boolean)
     .join('、')
 }
-const kinds: Record<string, string> = { first: '首购', new: '新购', renew: '续费', change: '变更' }
+const kinds: Record<string, string> = {
+  first: webText('首购', 'First purchase'),
+  new: webText('新购', 'New purchase'),
+  renew: webText('续费', 'Renewal'),
+  change: webText('变更', 'Plan change'),
+}
 export function ReferralTerms({ w }: { w: Wallet }) {
   const o = w.invitation
   if (!o || w.invite_disabled) return null
   return (
     <>
-      <Line label="计佣范围">
+      <Line label={webText('计佣范围', 'Qualifying orders')}>
         {o.kinds?.length
           ? o.kinds.map((x) => kinds[x]).join('、')
           : w.all_orders
-            ? '每次付费购买'
-            : '首次付费'}
+            ? webText('每次付费购买', 'All paid purchases')
+            : webText('首次付费', 'First paid purchase')}
       </Line>
-      <Line label="结算时间">{o.delay_days ? o.delay_days + ' 天后' : '即时结算'}</Line>
-      {perk(o.inviter) && <Line label="好友首次付费，你获得">{perk(o.inviter)}</Line>}
-      {perk(o.invitee) && <Line label="好友首次付费，好友获得">{perk(o.invitee)}</Line>}
+      <Line label={webText('结算时间', 'Settlement')}>
+        {o.delay_days
+          ? o.delay_days + webText(' 天后', ' days later')
+          : webText('即时结算', 'Immediate settlement')}
+      </Line>
+      {perk(o.inviter) && (
+        <Line label={webText('好友首次付费，你获得', 'Your bonus on a friend’s first purchase')}>
+          {perk(o.inviter)}
+        </Line>
+      )}
+      {perk(o.invitee) && (
+        <Line label={webText('好友首次付费，好友获得', 'Your friend’s first purchase bonus')}>
+          {perk(o.invitee)}
+        </Line>
+      )}
       <details className="moreOptions">
-        <summary>查看奖励条件</summary>
-        {!!o.minimum && <Line label="最低计佣金额">{money(o.minimum)}</Line>}
-        {!!o.monthly_cap && <Line label="月度上限（UTC）">{money(o.monthly_cap)}</Line>}
-        {!!o.months && <Line label="计佣期限">好友注册后 {o.months} 个月</Line>}
-        {!!o.max_orders && <Line label="每位好友计佣上限">{o.max_orders} 笔</Line>}
+        <summary>{webText('查看奖励条件', 'View reward terms')}</summary>
+        {!!o.minimum && (
+          <Line label={webText('最低计佣金额', 'Minimum eligible amount')}>{money(o.minimum)}</Line>
+        )}
+        {!!o.monthly_cap && (
+          <Line label={webText('月度上限（UTC）', 'Monthly limit (UTC)')}>{money(o.monthly_cap)}</Line>
+        )}
+        {!!o.months && (
+          <Line label={webText('计佣期限', 'Referral period')}>
+            {webText('好友注册后', 'After signup')} {o.months} {webText('个月', ' months')}
+          </Line>
+        )}
+        {!!o.max_orders && (
+          <Line label={webText('每位好友计佣上限', 'Commissionable orders per friend')}>
+            {o.max_orders} {webText('笔', ' orders')}
+          </Line>
+        )}
         <p>
-          按套餐新增消费计佣，不含充值、流量重置、已抵扣的套餐价值及重复计佣的余额。退款会冲减奖励。赠送时长及流量在套餐有效时生效。
+          {webText(
+            '按套餐新增消费计佣，不含充值、流量重置、已抵扣的套餐价值及重复计佣的余额。退款会冲减奖励。赠送时长及流量在套餐有效时生效。',
+            'Commission is based on new plan spending. Top-ups, data resets, existing plan credit and previously rewarded balances are excluded. Refunds reduce rewards. Bonus time and data require an active plan.',
+          )}
         </p>
       </details>
     </>
@@ -172,30 +215,36 @@ export function ReferralTerms({ w }: { w: Wallet }) {
 export function ReferralHistory() {
   const { data, message } = useLoad<RewardRecord[]>('/v1/wallet/rewards')
   const labels: Record<string, string> = {
-    pending: '待结算',
-    settled: '已结算',
-    adjusted: '已调整',
-    cancelled: '已撤销',
+    pending: webText('待结算', 'Pending'),
+    settled: webText('已结算', 'Settled'),
+    adjusted: webText('已调整', 'Adjusted'),
+    cancelled: webText('已撤销', 'Reversed'),
   }
   return (
-    <Card title="邀请奖励">
+    <Card title={webText('邀请奖励', 'Referral rewards')}>
       {message ??
         (data?.length ? (
           data.map((x, i) => (
             <div key={i} className="rewardRow">
-              <Line label={x.invited + ' · ' + (kinds[x.kind] || '套餐订单')}>
+              <Line label={x.invited + ' · ' + (kinds[x.kind] || webText('套餐订单', 'Plan order'))}>
                 {money(x.net)} · {labels[x.state]}
               </Line>
               <small>
                 {at(x.created)}
-                {x.state === 'pending' ? ' · 预计 ' + at(x.due) + ' 结算' : ''}
-                {x.state !== 'cancelled' && perk(x.bonus) ? ' · 赠 ' + perk(x.bonus) : ''}
-                {x.original > x.net ? ' · 已冲减 ' + money(x.original - x.net) : ''}
+                {x.state === 'pending'
+                  ? webText(' · 预计 ', ' · Expected ') + at(x.due) + webText(' 结算', ' settlement')
+                  : ''}
+                {x.state !== 'cancelled' && perk(x.bonus)
+                  ? webText(' · 赠 ', ' · Bonus ') + perk(x.bonus)
+                  : ''}
+                {x.original > x.net
+                  ? webText(' · 已冲减 ', ' · Reversed ') + money(x.original - x.net)
+                  : ''}
               </small>
             </div>
           ))
         ) : (
-          <Empty>暂无邀请奖励</Empty>
+          <Empty>{webText('暂无邀请奖励', 'No referral rewards yet')}</Empty>
         ))}
     </Card>
   )

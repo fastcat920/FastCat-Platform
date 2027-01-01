@@ -374,11 +374,11 @@ func (s *Server) RunDiscovery(ctx context.Context) {
 	for {
 		if time.Now().After(next) {
 			next = time.Now().Add(time.Hour)
-			if s.RenewDiscovery(ctx) != nil {
+			if s.TrackJob(ctx, "客户端配置续签", 3600, func() error { return s.RenewDiscovery(ctx) }) != nil {
 				log.Print("client configuration renewal failed")
 			}
 		}
-		if s.SyncDiscovery(ctx) != nil && ctx.Err() == nil {
+		if s.TrackJob(ctx, "客户端配置同步", 15, func() error { return s.SyncDiscovery(ctx) }) != nil && ctx.Err() == nil {
 			log.Print("client configuration delivery failed")
 		}
 		select {

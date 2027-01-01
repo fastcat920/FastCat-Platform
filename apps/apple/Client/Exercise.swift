@@ -23,7 +23,12 @@
         #endif
       }
       guard local else {
-        write("FAIL startup check_keychain_or_configuration")
+        do {
+          let state = try await api.call("status")
+          write(state["lab"].flag ? "FAIL startup not_ready" : "FAIL startup non_lab")
+        } catch {
+          write("FAIL startup \((error as? Failure)?.code ?? "unexpected")")
+        }
         return
       }
       write("running")
@@ -52,8 +57,13 @@
           _ = try await api.call("login", credentials)
           signedIn = true
           step = "overview"
+          // Deliver a foreground event while the first account request is in flight.
+          // Capture the caller's snapshot before waiting for any background work.
+          let activation = Task { await self.resumeAccount() }
           try await refresh()
           prePurchaseVersion = snapshot["marketing"]["version"]
+          await activation.value
+          guard !prePurchaseVersion.string.isEmpty else { throw Failure("missing_initial_snapshot") }
           guard profile["expires"].int == 0 else { throw Failure("signup_entitlement") }
           step = "avatar"
           _ = try await api.call("avatar", ["image":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="])
@@ -100,9 +110,14 @@
           plan["offer"]["lowest"]["monthly"].int == 1330,
           snapshot["invite_url"].string.hasPrefix("https://"), invitePage["items"].items.isEmpty
         else { throw Failure("membership") }
+        step = "traffic"
+        let usage = try await api.call("traffic")
+        guard usage["quota"].int == profile["quota"].int, usage["used"].int == profile["used"].int,
+          usage["quota"].int > 0, usage["days"].items.count <= 30
+        else { throw Failure("traffic_summary") }
         step = "notifications"
         var notifications = try await api.call("noticeFeed")
-        for _ in 0..<12 where notifications["items"].items.isEmpty {
+        for _ in 0..<12 where notifications["items"].items.allSatisfy({ $0["kind"].string.hasPrefix("marketing.") }) {
           try await Task.sleep(nanoseconds: 300_000_000)
           notifications = try await api.call("noticeFeed")
         }
@@ -117,12 +132,30 @@
         let savedChoices = try await api.call("noticePreferences")
         guard savedChoices["revision"].int == choices["revision"].int + 1 else { throw Failure("notice_save") }
         await syncNotices()
-        guard !unreadByTab.fields.isEmpty, tabUnread(0) + tabUnread(1) + tabUnread(2) + unreadByTab["profile"].int == noticeUnread + offerUnread,
-          tabUnread(1) == unreadByTab["store"].int, tabUnread(2) == unreadByTab["invite"].int,
-          tabUnread(3) == unreadByTab["profile"].int + unread else { throw Failure("tab_unread") }
+        let supportCount = supportEnabled ? unread : 0
+        let counts = (0...3).map { tabUnread($0) }
+        guard counts == [noticeUnread + offerUnread + supportCount, 0, 0, 0] else { throw Failure("tab_unread") }
         followNotice("orders")
         guard sheet == .orders else { throw Failure("notice_route") }
         sheet = nil
+        step = "member navigation"
+        let previousTab = tab
+        tab = 3
+        sheet = .account
+        sheet = .emailChange
+        guard memberPath == [.screen(.account), .screen(.emailChange)] else {
+          throw Failure("account_path")
+        }
+        back(from: .screen(.emailChange))
+        guard sheet == .account else { throw Failure("account_back") }
+        sheet = nil
+        visit(.tool(.menu))
+        visit(.tool(.noticeSettings))
+        visit(.tool(.menu))
+        guard memberPath == [.tool(.menu)] else { throw Failure("tool_back") }
+        tab = 0
+        guard memberPath.isEmpty && loginSheet == nil else { throw Failure("root_path") }
+        tab = previousTab
         step = "chat presence"
         let conversation = try await api.call("supportOpen")
         for visible in [true, false] {
@@ -160,7 +193,10 @@
             let inbox = snapshot["marketing"]
             guard inbox["unread"].int >= 2 else { throw Failure("marketing_count") }
             var combined = try await api.call("noticeFeed")
-            for _ in 0..<15 where !combined["items"].items.contains(where: { $0["kind"].string == "marketing.coupon" }) {
+            // The notification worker materialises both events independently.
+            let expected: Set<String> = ["marketing.coupon", "marketing.promotion"]
+            for _ in 0..<15 {
+              if expected.isSubset(of: combined["items"].items.map { $0["kind"].string }) { break }
               try await Task.sleep(nanoseconds: 300_000_000)
               combined = try await api.call("noticeFeed")
             }
@@ -174,7 +210,8 @@
           let q = try await api.call("quote", ["plan": "pair", "months": 3, "action": "purchase"])
           guard snapshot["marketing"]["unread"].int == 0,
             let c = snapshot["coupons"].items.first(where: { $0["title"].string == "Lab Coupon" }),
-            c.fits(plan: "pair", months: 3), !c.fits(plan: "pair", months: 1),
+            c.isAvailableCoupon, c.fits(plan: "pair", months: 3), !c.fits(plan: "pair", months: 1),
+            !Value.object(["state": "available", "blocked": "no_matching_plan"]).isAvailableCoupon,
             let values = plan["offer"]["periods"].items.first(where: { $0["months"].int == 3 }),
             values["total"].int == 4730, values["show_home"].flag, values["bonus"]["days"].int == 7,
             q["final"].int == 4730, q["coupon_id"].string == c.id, q["bonus"]["days"].int == 7
@@ -197,7 +234,9 @@
         }
         if let automatic = sections.first(where: { !$0.id.isEmpty && !$0["lines"].items.isEmpty }) {
           await choose("", group: automatic.id)
-          guard group == automatic.id, selected.isEmpty else { throw Failure("choose_group") }
+          guard group == automatic.id, selected.isEmpty, chosen.hasPrefix(tr(FCBrand.group)) else {
+            throw Failure("choose_group")
+          }
           await choose(line)
         }
         step = "latency"
@@ -215,11 +254,25 @@
         else {
           throw Failure("no_probe")
         }
+        step = "standalone-probe"
+        let diagnostic = try await api.call("mediaCheck")
+        guard diagnostic["probePath"].string == "临时连接", diagnostic["checkedAt"].int > 0,
+          diagnostic["items"].items.contains(where: { $0["http"].int == 204 }),
+          chosen.hasPrefix(tr(FCBrand.fixed)), !connected,
+          try await api.call("status")["preferred_line"].string == line else {
+          throw Failure("standalone_probe")
+        }
         step = "connect"
         let result = try await api.call("connect", ["mode": .string(mode), "line": .string(selected)])
         connected = result["connected"].flag
         let state = try await api.call("health")
         guard connected, state["connected"].flag else { throw Failure("no_connection") }
+        let liveDiagnostic = try await api.call("mediaCheck")
+        guard liveDiagnostic["probePath"].string == "当前隧道",
+          liveDiagnostic["items"].items.contains(where: { $0["http"].int == 204 }),
+          liveDiagnostic["checkedAt"].int >= diagnostic["checkedAt"].int else {
+          throw Failure("live_probe")
+        }
         step = "routing-mode"
         for value in ["global", "rule"] {
           await setRoutingMode(value)
@@ -229,9 +282,11 @@
         }
         step = "switch"
         await choose("")
-        guard connected, selected.isEmpty, group.isEmpty else { throw Failure("auto_switch") }
+        guard connected, selected.isEmpty, group.isEmpty, chosen == tr(FCBrand.auto) else { throw Failure("auto_switch") }
         await choose(line)
-        guard connected, selected == line, actualID == line, !actualName.isEmpty else { throw Failure("fixed_switch") }
+        guard connected, selected == line, actualID == line, !actualName.isEmpty,
+          connectedRouteName == actualName, chosen.hasPrefix(tr(FCBrand.fixed))
+        else { throw Failure("fixed_switch") }
         await choose("", group: "missing")
         guard connected, selected == line, group.isEmpty else { throw Failure("invalid_selection") }
         message = nil

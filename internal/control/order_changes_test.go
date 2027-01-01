@@ -352,3 +352,37 @@ func TestLegacyTrialFollowedByPaidMonth(t *testing.T) {
 		expect(t, q.Credit == 3000 && q.Change.Future == 3000 && q.Change.Current == 0 && q.Change.FutureMonths == 1, "trial included in valuation %+v", q.Change)
 	}
 }
+func TestMemberOrderCursor(t *testing.T) {
+	x := sale(t)
+	ctx := t.Context()
+	order := x.purchase("silver", 1, "initial")
+	expect(t, order.Quote.PlanQuota == 300, "missing saved quota")
+	_, e := x.db.Exec(ctx, `INSERT INTO orders(id,account_id,op_key,request_hash,quote,status,created,expires)
+ SELECT 'earlier-'||i,id,'history-'||i,'hash','{}','paid',123,124 FROM accounts CROSS JOIN generate_series(1,102) i WHERE email=$1`, mail)
+	must(t, e)
+	load := func(cursor string) []api.Order {
+		t.Helper()
+		path := "/v1/orders"
+		if cursor != "" {
+			path += "/" + cursor + "/older"
+		}
+		var rows []api.Order
+		must(t, x.user.Do(ctx, "GET", path, nil, &rows))
+		return rows
+	}
+	first := load("")
+	expect(t, len(first) == 100 && first[0].ID == order.ID, "wrong first page")
+	next := load(first[len(first)-1].ID)
+	expect(t, len(next) == 3, "older order count %d", len(next))
+	all := append(first, next...)
+	for i := 2; i < len(all); i++ {
+		expect(t, all[i-1].ID < all[i].ID, "cursor copied or skipped a tied row")
+	}
+	expect(t, len(load(next[2].ID)) == 0 && len(load("missing")) == 0, "invalid/end cursor leaked data")
+	const other = "other@example.test"
+	x.adminPost("accounts", api.NewAccount{Email: other, Password: pass, Plan: "test", Expires: time.Now().Add(time.Hour).Unix()})
+	_, e = x.db.Exec(ctx, `INSERT INTO orders(id,account_id,op_key,request_hash,quote,status,created,expires)
+ SELECT 'foreign-id',id,'foreign','hash','{}','paid',124,125 FROM accounts WHERE email=$1`, other)
+	must(t, e)
+	expect(t, len(load("foreign-id")) == 0, "cross-account cursor accepted")
+}

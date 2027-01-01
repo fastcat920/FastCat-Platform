@@ -30,9 +30,10 @@ class Tunnel : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (current != null) return START_NOT_STICKY
         current = this
+        InterfaceLanguage.load(this)
         val notices = getSystemService(NotificationManager::class.java)
         notices.createNotificationChannel(
-            NotificationChannel("fcp", "VPN", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel("fcp", "VPN", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
         )
         val open =
             PendingIntent.getActivity(
@@ -45,7 +46,7 @@ class Tunnel : VpnService() {
             7254,
             Notification.Builder(this, "fcp")
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
-                .setContentTitle("FastCat")
+                .setContentTitle(tr("快猫"))
                 .setContentText(if (Core.lab) tr("本地 VPN 演练") else tr("VPN 服务运行中"))
                 .setOngoing(true)
                 .setContentIntent(open)
@@ -68,7 +69,7 @@ class Tunnel : VpnService() {
         if (JSONObject(result).has("error")) return result
         val builder =
             Builder()
-                .setSession("FastCat")
+                .setSession(tr("快猫"))
                 .setMtu(1400)
                 .addAddress("100.69.0.1", 32)
                 .addAddress("fd52:fc::1", 128)

@@ -1,129 +1,250 @@
 package com.fastcat.platform.fastcat
 
 import android.content.Intent
-import android.content.res.ColorStateList
-import android.widget.ImageView
+import android.view.View
 import android.widget.LinearLayout
-import android.widget.ProgressBar
-import java.text.DateFormat
-import java.util.Date
 import org.json.JSONObject
 
-private fun JSONObject.deviceTitle() = optString("name").ifBlank { tr("未知设备") }
+private fun JSONObject.deviceTitle(): String {
+    val name = optString("name").trim()
+    if (optString("platform").equals("ios", true) && (name.isEmpty() || name.equals("ios", true)))
+        return tr("苹果移动设备")
+    return name.ifEmpty { tr("未知设备") }
+}
 
-private fun JSONObject.deviceSoftware(): String {
-    val platform = when (optString("platform")) {
+private fun JSONObject.platformName() =
+    when (val id = optString("platform")) {
         "ios" -> "iOS"
         "tvos" -> "tvOS"
         "android" -> "Android"
         "macos" -> "macOS"
         "windows" -> "Windows"
         "linux" -> "Linux"
-        else -> tr("未知平台")
+        else -> id.ifBlank { tr("未知") }
     }
-    val version = optString("version")
-    val build = optLong("build")
-    if (version.isBlank()) return platform
-    return "$platform · FastCat $version" + if (build > 0) " ($build)" else ""
+
+private fun JSONObject.isRemovedDevice() =
+    optString("state") == "removed" || optString("session_state") in listOf("expired", "signed_out")
+
+private fun JSONObject.isOnlineDevice() =
+    optString("state") == "online" || optString("vpn_state") == "online"
+
+private fun JSONObject.lastContact() =
+    optLong("last_online").takeIf { it > 0 } ?: optLong("last_seen")
+
+private fun JSONObject.removalSource() =
+    when (optString("removed_by")) {
+        "idle" -> tr("自动移除")
+        "expired" -> tr("登录过期")
+        "logout" -> tr("退出登录")
+        "member" -> tr("用户移除")
+        "admin" -> tr("管理员移除")
+        "account" -> tr("账号变更")
+        else -> ""
+    }
+
+internal fun sortedRoster(records: List<JSONObject>): Pair<List<JSONObject>, List<JSONObject>> {
+    val (removed, all) = records.partition { it.isRemovedDevice() }
+    val active =
+        all.sortedWith(
+            compareByDescending<JSONObject> { it.optBoolean("current") }
+                .thenByDescending { it.isOnlineDevice() }
+                .thenByDescending { it.lastContact() }
+                .thenBy { it.optString("id") }
+        )
+    return active to removed.sortedByDescending { it.optLong("removed_at") }
 }
 
 fun MainActivity.devices() {
-    call("devices") { response -> showDevices(response.list()) }
-}
-
-private fun MainActivity.showDevices(all: List<JSONObject>) {
-    val limit = account.optInt("devices")
-    val others = all.filterNot { it.optBoolean("current") }.sortedWith(
-        compareByDescending<JSONObject> { it.optString("session_state") == "active" }
-            .thenByDescending { it.optLong("last_seen") },
-    )
-    sheet(tr("设备管理")) {
-        panel {
-            row {
-                slot(context.label(tr("设备名额"), 17, bold = true), 0, AUTO, 1f)
-                val count = if (limit > 0) "${all.size} / $limit" else all.size.toString()
-                slot(context.label(count, 17, accent, true), AUTO)
+    val scan =
+        serviceControl("qr_code_scanner", tr("扫一扫登录设备")) {
+            startActivityForResult(Intent(this, ScanActivity::class.java), 813)
+        }
+    serviceForm(tr("设备管理"), action = scan, refresh = { devices() }) {
+        menuContent(this, "devices", refresh = true) { response ->
+            val records = response.list()
+            val (active, removed) = sortedRoster(records)
+            val limit = account.optInt("devices")
+            serviceCard(0) {
+                row {
+                    slot(
+                        serviceIcon("devices_outlined", 24, serviceInk, 44).apply {
+                            background = box(serviceInk and 0x00FFFFFF or 0x1A000000, 12)
+                        },
+                        dp(44),
+                        dp(44),
+                    )
+                    gap(12)
+                    slot(
+                        stack().apply {
+                            txt(serviceText("当前设备"), 16, bold = true)
+                            txt(
+                                tr(
+                                    "活跃 {0} 台 · 限额 {1}",
+                                    active.size,
+                                    if (limit > 0) limit.toString() else tr("无限制"),
+                                ),
+                                12,
+                                top = 4,
+                            )
+                            txt(tr("离线超过30天的设备会被自动移除"), 12, hint, 6)
+                        },
+                        0,
+                        AUTO,
+                        1f,
+                    )
+                }
             }
-            if (limit > 0) {
-                slot(ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
-                    max = limit
-                    progress = all.size.coerceAtMost(limit)
-                    progressTintList = ColorStateList.valueOf(accent)
-                    contentDescription = tr("设备名额已用 {0} / {1}", all.size, limit)
-                }, top = 10)
-            }
-            txt(tr("退出登录仍占用名额，移除设备后释放。"), 13, hint, 8)
-            btn(tr("扫码登录")) {
-                startActivityForResult(Intent(this@showDevices, ScanActivity::class.java), 813)
-            }
-        }
-        all.firstOrNull { it.optBoolean("current") }?.let {
-            txt(tr("本机"), 14, hint, 18, true)
-            devicePanel(this, it)
-        }
-        if (others.isNotEmpty()) {
-            txt(tr("其他设备"), 14, hint, 18, true)
-            others.forEach { devicePanel(this, it) }
-        }
-        if (all.isEmpty()) txt(tr("暂无已登记设备"), 15, hint, 20, center = true)
-    }
-}
-
-private fun MainActivity.devicePanel(parent: LinearLayout, device: JSONObject) {
-    val local = device.optBoolean("current")
-    val id = device.optString("id")
-    val title = device.deviceTitle()
-    val state = device.optString("session_state")
-    val status = when (state) {
-        "active" -> tr("登录有效")
-        "expired" -> tr("登录已过期")
-        "signed_out" -> tr("未登录")
-        else -> if (local) tr("登录有效") else tr("已登记")
-    }
-    val seen = device.optLong("last_seen")
-    val time = if (seen > 0) DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-        .format(Date(seen * 1000)) else tr("暂无记录")
-    parent.panel {
-        row {
-            slot(ImageView(context).apply {
-                setImageResource(when (device.optString("platform")) {
-                    "android", "ios" -> R.drawable.device_phone
-                    "tvos" -> R.drawable.device_tv
-                    else -> R.drawable.device_monitor
-                })
-                setColorFilter(accent)
-                background = context.box(tint, 12)
-                pad(9)
-            }, dp(42), dp(42))
-            slot(context.stack().apply {
-                txt(title, 17, bold = true)
-                txt(device.deviceSoftware(), 14, hint, 4)
-                setPaddingRelative(dp(12), 0, 0, 0)
-            }, 0, AUTO, 1f)
-        }
-        txt(tr("最近活跃") + "  " + time, 14, hint, 12)
-        row(top = 8) {
-            slot(context.stack().apply {
-                txt(status, 14, if (state == "active" || local) good else hint, bold = true)
-                txt("#" + id.takeLast(8), 13, hint, 3)
-            }, 0, AUTO, 1f)
-            slot(context.action(tr("移除"), danger = true) {
-                val prompt = if (local) tr("移除本机？") else tr("移除设备？")
-                val detail = if (local) tr("移除本机后，将退出登录并断开连接。")
-                    else tr("移除后，{0} 将退出登录并失去连接权限。", title + " · #" + id.takeLast(8))
-                confirm(prompt, detail) {
-                    call("revoke", obj("id" to id)) {
-                        if (local) closeAccount()
-                        else {
-                            modal?.dismiss()
-                            refresh { showDevices(snapshot.list("devices")) }
+            if (records.isEmpty())
+                serviceEmpty("devices_other_outlined", tr("暂无设备记录"), tr("登录过的设备会显示在这里，方便你随时移除。"))
+            active.forEachIndexed { i, device -> deviceCard(this, device, if (i == 0) 16 else 10) }
+            if (removed.isNotEmpty())
+                serviceCard(if (active.isEmpty()) 8 else 18, 14) {
+                    val toggle = row {
+                        minimumHeight = dp(44)
+                        slot(
+                            stack().apply {
+                                row {
+                                    glyph("history_outlined", 20, hint)
+                                    gap(8)
+                                    slot(label(tr("历史设备"), 16, ink, true), AUTO)
+                                    gap(8)
+                                    slot(
+                                        label(removed.size.toString(), 12, ink).apply {
+                                            pad(8, 3)
+                                            background =
+                                                box(context.hint and 0xFFFFFF or 0x1F000000, 24)
+                                        },
+                                        AUTO,
+                                    )
+                                }
+                                txt(tr("仅保留 90 天内的移除记录，超期设备将自动清理"), 12, hint, 4)
+                            },
+                            0,
+                            AUTO,
+                            1f,
+                        )
+                    }
+                    val arrow = toggle.glyph("chevron_right", 24, hint)
+                    val history = slot(stack().apply { visibility = View.GONE }, top = 12)
+                    toggle.serviceTap(12) {
+                        val expand = history.visibility != View.VISIBLE
+                        if (expand && history.childCount == 0) {
+                            history.menuRows(removed) { device ->
+                                deviceCard(this, device, if (childCount == 0) 0 else 10)
+                            }
                         }
+                        history.visibility = if (expand) View.VISIBLE else View.GONE
+                        arrow.rotation = if (expand) 90f else 0f
+                        if (android.os.Build.VERSION.SDK_INT >= 30)
+                            toggle.stateDescription = if (expand) tr("已展开") else tr("已收起")
                     }
                 }
-            }.apply {
-                isEnabled = id.isNotEmpty()
-                contentDescription = tr("移除 {0}", title)
-            }, AUTO)
+            if (records.any { it.optLong("located_at") > 0 })
+                txt("IP by DB-IP", 12, hint, 12, center = true)
         }
     }
 }
+
+private fun LinearLayout.deviceChip(icon: String, value: String) {
+    slot(
+        context.stack(true).apply {
+            background = context.box(context.hint and 0xFFFFFF or 0x17000000, 10)
+            pad(10, 8)
+            glyph(icon, 14, context.hint)
+            gap(6)
+            slot(context.label(value, 12), AUTO)
+        },
+        AUTO,
+    )
+}
+
+private fun MainActivity.deviceCard(parent: LinearLayout, d: JSONObject, top: Int) {
+    val current = d.optBoolean("current")
+    val id = d.optString("id")
+    val title = d.deviceTitle()
+    val removed = d.isRemovedDevice()
+    val expired =
+        d.optString("session_state") == "expired" || d.optString("removed_by") == "expired"
+    val (status, tint) =
+        when {
+            removed && expired -> tr("已过期") to serviceInk
+            removed -> tr("已移除") to serviceError
+            d.isOnlineDevice() -> tr("在线") to serviceSuccess
+            else -> tr("离线占用") to serviceWarning
+        }
+    parent.serviceCard(top, 14) {
+        row {
+            slot(label(title, 16, ink, true), 0, AUTO, 1f)
+            gap(8)
+            servicePill(status, tint, 4)
+            if (!removed) {
+                gap(8)
+                slot(
+                    serviceIcon("delete_outline", 24, serviceError, 44).apply {
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                        contentDescription = tr("移除 {0}", title)
+                        serviceTap(22) {
+                            val message =
+                                if (current) tr("这台设备是当前登录设备，移除后会立即退出登录。")
+                                else tr("移除 \"{0}\"?", title)
+                            val page = modal
+                            val session = alertSession
+                            confirm(tr("移除设备"), message, tr("移除")) {
+                                if (
+                                    page !== modal ||
+                                        page?.isShowing != true ||
+                                        session != alertSession
+                                )
+                                    return@confirm
+                                call("revoke", obj("id" to id)) {
+                                    if (session == alertSession) {
+                                        if (current) closeAccount()
+                                        else
+                                            refresh {
+                                                if (page === modal && page.isShowing && !mandatory)
+                                                    devices()
+                                                success(tr("设备已移除"))
+                                            }
+                                    }
+                                }
+                            }
+                        }
+                        isEnabled = id.isNotEmpty()
+                    },
+                    dp(44),
+                    dp(44),
+                )
+            }
+        }
+        val version = d.optString("version")
+        val build = d.optLong("build")
+        row(10) {
+            deviceChip("phone_android_outlined", d.platformName())
+            gap(8)
+            deviceChip(
+                "monitor_heart_outlined",
+                if (version.isBlank()) tr("未知版本") else version + if (build > 0) " ($build)" else "",
+            )
+        }
+        row(8) { deviceChip("schedule_outlined", tr("最后在线") + " " + serviceDate(d.lastContact())) }
+        fun info(key: String, value: String) {
+            if (value.isNotBlank()) txt("$key: $value", 12, hint, 4).setTextIsSelectable(true)
+        }
+        info(tr("设备标识"), id)
+        info(tr("系统版本"), d.optString("os_version"))
+        info(
+            tr("归属地"),
+            listOf(d.localized("location"), d.localized("isp"))
+                .filter { it.isNotBlank() }
+                .joinToString(" · "),
+        )
+        if (d.optLong("removed_at") > 0)
+            info(serviceText("移除时间"), serviceDate(d.optLong("removed_at")))
+        info(tr("移除来源"), d.removalSource())
+        if (current) txt(serviceText("当前设备"), 12, serviceInk, 8, true)
+    }
+}
+
+internal fun deviceCountText(count: Int, limit: Int) =
+    "$count / " + if (limit == 0) tr("不限设备") else limit.toString()

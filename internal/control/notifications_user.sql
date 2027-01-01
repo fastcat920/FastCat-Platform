@@ -45,7 +45,7 @@ BEGIN
   PERFORM notify_enqueue('plan.changed',txid_current()::text,NEW.id,jsonb_build_object(
    'purchase_tx',txid_current()::text,'plan_name',display_name,'expire_date',to_char(to_timestamp(NEW.expires) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI')));
  ELSIF NEW.period>OLD.period AND NEW.used=0 AND NEW.expires>0 THEN
-  SELECT quota+NEW.bonus_bytes INTO remaining FROM plans WHERE id=NEW.plan_id;
+  SELECT coalesce(NEW.custom_quota,NEW.held_quota,quota)+NEW.bonus_bytes INTO remaining FROM plans WHERE id=NEW.plan_id;
   PERFORM notify_enqueue('traffic.reset',NEW.period::text,NEW.id,jsonb_build_object('purchase_tx',txid_current()::text,'remaining_traffic',notice_data_size(remaining),'period',NEW.period::text));
  END IF;
  RETURN NEW;

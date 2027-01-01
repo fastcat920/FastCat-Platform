@@ -304,6 +304,57 @@ export function RouteList({
           : live.degraded(j)
             ? '部分异常'
             : '可用'
+  function clientGroup(j: RouteJob) {
+    if (!folders.data) return '分组信息待确认'
+    const id = j.plan.line
+    const published = folders.data.find((g) => g.published?.lines.includes(id))
+    if (published?.published) {
+      return published.version === published.published.version ? '已发布到分组' : '分组变更待发布'
+    }
+    return memberOf(id).some((g) => g.client_name) ? '分组待发布' : '独立节点'
+  }
+  function permissionText(j: RouteJob) {
+    const line = current(j)
+    if (!can('permissions')) return '无查看权限'
+    if (!access.data) return access.loading ? '正在读取' : '读取失败'
+    const names = access.data.groups
+      .filter((g) =>
+        j.state === 'pending' && j.plan.input.access_groups
+          ? j.plan.input.access_groups.includes(g.id)
+          : g.lines.includes(j.plan.line),
+      )
+      .map((g) => g.name)
+    if (names.length) return names.join('、')
+    if (line?.plans?.length) return '原套餐授权'
+    return line?.inherited?.length ? '继承授权' : '未配置权限组'
+  }
+  function availability(j: RouteJob) {
+    const line = current(j)
+    if (j.state === 'pending') return '正在验证新路径，部署完成前保留原有生效配置。'
+    if (!line) return '节点信息待刷新。'
+    if (!line.enabled) return '已停用，客户端不会收到此节点。'
+    if (line.available)
+      return live.degraded(j)
+        ? '当前仍可连接，部分服务或备用路径异常。'
+        : '链路可用，用户还需具备相应权限和有效权益。'
+    const watch = live.byJob.get(j.id)?.reason
+    if (watch === 'cooldown' || watch === 'no_backup')
+      return watch === 'cooldown' ? '路径切换冷却中，暂不下发。' : '没有可用的备用路径，暂不下发。'
+    const bad = (n: RouteNode) => live.status(n.machine, n.id) !== 'ok'
+    const endpoint = j.plan.nodes.find((n) => ['exit', 'outlet'].includes(n.role) && bad(n))
+    if (endpoint)
+      return (
+        (endpoint.role === 'exit' ? '落地' : '出口') +
+        ' ' +
+        endpoint.name +
+        ' · ' +
+        stateLabel(live.status(endpoint.machine, endpoint.id)) +
+        '，暂不下发。'
+      )
+    const entries = j.plan.nodes.filter((n) => n.role === 'front')
+    if (entries.length && entries.every(bad)) return '无健康入口，暂不下发。请检查入口服务器和转发服务。'
+    return '链路尚未就绪，暂不下发。请查看各段状态或诊断线路。'
+  }
   const matches = list.filter(
     (j) =>
       (!mode || j.plan.input.mode === mode) &&
@@ -554,7 +605,7 @@ export function RouteList({
                           access.data &&
                           !access.data.groups.some((g) => g.lines.includes(l.id))
                         ) {
-                          notify('请先在「调整路径」中为节点选择权限组', true)
+                          notify('请先点击节点名称，在编辑界面选择权限组', true)
                           return
                         }
                         run(async () => {
@@ -580,19 +631,19 @@ export function RouteList({
                   <>
                     <button
                       className="itemName chainName"
-                      onClick={() => expand(j.state === 'active' ? j.plan.line : j.id)}
+                      disabled={
+                        !current(j) ||
+                        list.some((o) => o.plan.line === j.plan.line && o.state === 'pending')
+                      }
+                      title={j.state === 'pending' ? '部署完成后可编辑' : '编辑节点'}
+                      onClick={() => {
+                        clone(false)
+                        open(j)
+                      }}
                     >
                       {j.state === 'pending' ? j.plan.input.name : current(j)?.name || j.plan.input.name}
                     </button>
-                    {j.state === 'active' && folders.data && (
-                      <small>
-                        {folders.data.some((g) => g.published?.lines.includes(j.plan.line))
-                          ? '已发布到分组'
-                          : memberOf(j.plan.line).some((g) => g.client_name)
-                            ? '分组待发布'
-                            : '独立节点'}
-                      </small>
-                    )}
+                    {j.state === 'active' && <small>{clientGroup(j)}</small>}
                     {memberOf(j.plan.line).length > 1 && (
                       <small
                         title={memberOf(j.plan.line)
@@ -609,9 +660,17 @@ export function RouteList({
                 '状态',
                 (j) => (
                   <>
-                    <span className={'recordBadge ' + (stateOf(j) === '可用' ? 'good' : 'warn')}>
+                    <button
+                      type="button"
+                      onClick={() => expand(j.state === 'active' ? j.plan.line : j.id)}
+                      className={
+                        'recordBadge ' +
+                        (stateOf(j) === '可用' ? 'good' : stateOf(j) === '已停用' ? '' : 'warn')
+                      }
+                      title={'查看节点详情 · ' + availability(j)}
+                    >
                       {stateOf(j)}
-                    </span>
+                    </button>
                     <small>{labels[j.plan.input.mode]}</small>
                   </>
                 ),
@@ -663,14 +722,7 @@ export function RouteList({
                   (j.state === 'pending' ? j.plan.input.rate_bp : (current(j)?.rate_bp ?? 10000)) /
                   10000,
               ],
-              [
-                '权限组',
-                (j) =>
-                  access.data?.groups
-                    .filter((g) => g.lines.includes(j.plan.line))
-                    .map((g) => g.name)
-                    .join('、') || '—',
-              ],
+              ['权限组', permissionText],
               [
                 '路由',
                 (j) =>
@@ -709,12 +761,6 @@ export function RouteList({
                             onClick={() => toggleGroups({ kind: 'move', lines: [j.plan.line] })}
                           >
                             移动分组
-                          </button>
-                          <button
-                            disabled={!l || changing || (!l.enabled && j.state !== 'active')}
-                            onClick={() => open(j)}
-                          >
-                            调整路径
                           </button>
                           {l && !l.enabled && (
                             <button
@@ -810,6 +856,23 @@ export function RouteList({
                     </small>
                   )}
                   <div className="pathText">{via}</div>
+                  <div className="nodeChecks">
+                    <span>
+                      <b>连接状态</b>
+                      {availability(j)}
+                    </span>
+                    <span>
+                      <b>权限组</b>
+                      {permissionText(j)}
+                    </span>
+                    {!pending && (
+                      <span>
+                        <b>客户端</b>
+                        {clientGroup(j)}
+                        {clientGroup(j).includes('待发布') ? '，发布后更新分组展示。' : ''}
+                      </span>
+                    )}
+                  </div>
                   {!pending && l?.enabled && !!j.plan.alternates?.length && (
                     <PathStatus watch={live.byJob.get(j.id)} />
                   )}
@@ -907,7 +970,7 @@ export function RouteList({
                         ? labels[j.reason] || '等待服务就绪'
                         : Array.from(new Set([...(l?.plans || []), ...(l?.inherited || [])]))
                             .map((id) => data.plans.find((p) => p.id === id)?.name ?? id)
-                            .join('、')}
+                            .join('、') || '未关联套餐'}
                     </small>
                   </div>
                 </article>
@@ -1369,7 +1432,7 @@ function RouteForm({
             : copy
               ? '复制节点'
               : job
-                ? '调整路径'
+                ? '编辑节点'
                 : batch
                   ? '批量创建节点'
                   : '新建节点'

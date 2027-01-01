@@ -1,0 +1,6 @@
+<resources>
+    <style name="MemberMotion" parent="@android:style/Animation">
+        <item name="android:windowEnterAnimation">@anim/member_enter</item>
+        <item name="android:windowExitAnimation">@anim/member_exit</item>
+    </style>
+</resources>

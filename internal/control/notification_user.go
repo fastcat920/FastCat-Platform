@@ -12,7 +12,7 @@ import (
 func (s *Server) scanUserNotices(ctx context.Context, now int64) error {
 	_, err := s.DB.Exec(ctx, `WITH members AS (
  SELECT a.id,a.expires,a.period,a.used,p.quota+a.bonus_bytes AS total,p.name
- FROM accounts a JOIN plans p ON p.id=a.plan_id
+ FROM accounts a JOIN account_plans p ON p.account_id=a.id
  WHERE a.closed_at=0 AND NOT a.suspended AND a.expires>0 AND a.expires>$1::bigint-86400
  AND (a.expires<=$1+604800 OR a.used::numeric*100 >= (p.quota+a.bonus_bytes)::numeric*80)
  ), due AS (
@@ -44,7 +44,7 @@ func userNoticeFresh(ctx context.Context, db channelReader, kind, uid string, da
 		return ok, err
 	case "traffic.low", "traffic.empty", "traffic.reset", "plan.expiring", "plan.expired":
 		var ok bool
-		err := db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM accounts a JOIN plans p ON a.plan_id=p.id WHERE a.id=$1 AND
+		err := db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM accounts a JOIN account_plans p ON p.account_id=a.id WHERE a.id=$1 AND
  CASE $2::text WHEN 'plan.expiring' THEN a.expires::text=$3 AND a.expires>$5 AND ($6<>'yes' OR a.expires>$5+259200)
  WHEN 'plan.expired' THEN a.expires::text=$3 AND a.expires<=$5
  WHEN 'traffic.low' THEN a.period::text=$4 AND a.expires>$5 AND a.used<p.quota+a.bonus_bytes AND a.used::numeric*100>=(p.quota+a.bonus_bytes)::numeric*CASE WHEN $6='yes' THEN 80 ELSE 90 END AND ($6<>'yes' OR a.used::numeric*100<(p.quota+a.bonus_bytes)::numeric*90)
@@ -83,7 +83,7 @@ func (s *Server) notificationSchedule(ctx context.Context, key string, now, inte
 	result, err := s.DB.Exec(ctx, `INSERT INTO notification_schedules(name,next_at) VALUES($1,$2)
  ON CONFLICT(name) DO UPDATE SET next_at=excluded.next_at WHERE notification_schedules.next_at<=$3`, key, now+interval, now)
 	if err == nil && result.RowsAffected() > 0 {
-		err = scan(ctx, now)
+		err = s.TrackJob(ctx, "通知/"+key, interval, func() error { return scan(ctx, now) })
 	}
 	if err != nil && ctx.Err() == nil {
 		log.Printf("notification %s schedule unavailable (%T)", key, err)

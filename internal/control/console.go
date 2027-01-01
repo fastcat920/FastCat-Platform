@@ -77,6 +77,9 @@ func (s *Server) webRoutes(m *http.ServeMux) {
 		}
 		fields := map[string]any{"client_features": f, "signup": cfg.Enabled, "invite_required": cfg.Invite, "verify_email": cfg.Verify, "payments": enabled || s.BeginPayment != nil || s.Gateway != nil, "simulation": s.Simulation}
 		if r.Header.Get("X-FCP-Platform") != "" {
+			if s.FCBoard.enabled() {
+				fields["legacy_login_until"] = s.FCBoard.Until
+			}
 			c, err := panelCatalog(r.Context(), s.DB)
 			if err != nil {
 				sendError(w, err)
@@ -110,15 +113,15 @@ type Summary struct {
 func (s *Server) summary(q *request) (any, error) {
 	var v Summary
 	err := s.DB.QueryRow(q, `SELECT (SELECT coalesce(sum(amount),0) FROM refunds),count(*),count(*) filter(where expires>$1 and not suspended),
- (SELECT count(*) FROM devices WHERE NOT revoked),
+ (SELECT count(*) FROM active_devices),
  (SELECT count(*) FROM orders WHERE status='paid'),
  (SELECT coalesce(sum((quote->>'payable')::bigint),0) FROM orders WHERE status='paid'),
  (SELECT count(*) FROM orders WHERE status='pending'),
- (SELECT count(*) FROM withdrawals WHERE status='requested') FROM accounts`, time.Now().Unix()).Scan(&v.Refunds, &v.Accounts, &v.Active, &v.Devices, &v.Paid, &v.Receipts, &v.Pending, &v.Withdrawals)
+ (SELECT count(*) FROM withdrawals WHERE status='requested') FROM accounts WHERE deleted_at=0`, time.Now().Unix()).Scan(&v.Refunds, &v.Accounts, &v.Active, &v.Devices, &v.Paid, &v.Receipts, &v.Pending, &v.Withdrawals)
 	return v, err
 }
 func (s *Server) inventory(q *request) (any, error) {
-	rows, e := s.DB.Query(q, `SELECT coalesce(p.config,jsonb_build_object('plan',l.id,'prices','[]'::jsonb)),l.name,l.device_limit,l.quota,
+	rows, e := s.DB.Query(q, `SELECT coalesce(p.config,jsonb_build_object('plan',l.id,'prices','[]'::jsonb)),l.name,l.device_limit,l.quota,l.bandwidth_mbps,
  coalesce(u.total,0),coalesce(u.active,0),
  (SELECT count(*) FROM effective_plan_lines b WHERE b.plan_id=l.id),
  (SELECT count(*) FROM effective_plan_lines b JOIN lines t ON t.id=b.line_id WHERE b.plan_id=l.id AND t.enabled AND t.retired_at IS NULL),
@@ -142,7 +145,7 @@ func (s *Server) inventory(q *request) (any, error) {
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (inventoryItem, error) {
 		var p inventoryItem
-		err := r.Scan(&p.Product, &p.Name, &p.Devices, &p.Quota, &p.Users, &p.ActiveUsers, &p.LineCount, &p.EnabledLines, &p.Signup, &p.Groups, &p.Version)
+		err := r.Scan(&p.Product, &p.Name, &p.Devices, &p.Quota, &p.Bandwidth, &p.Users, &p.ActiveUsers, &p.LineCount, &p.EnabledLines, &p.Signup, &p.Groups, &p.Version)
 		subscriptionPrices(&p.Product)
 		return p, err
 	})
@@ -155,7 +158,7 @@ func subscriptionPrices(p *api.Product) {
 
 func catalogRow(r pgx.CollectableRow) (api.CatalogItem, error) {
 	var p api.CatalogItem
-	e := r.Scan(&p.Product, &p.Name, &p.Devices, &p.Quota)
+	e := r.Scan(&p.Product, &p.Name, &p.Devices, &p.Quota, &p.Bandwidth)
 	subscriptionPrices(&p.Product)
 	return p, e
 }
@@ -167,9 +170,9 @@ func (s *Server) lookup(q *request) (any, error) {
 		return nil, bad
 	}
 	var result api.AccountLookup
-	err := s.DB.QueryRow(q, `SELECT a.id,a.email,a.plan_id,a.expires,a.used,(p.quota+a.bonus_bytes),p.device_limit,a.period,a.reset_at,
-  (SELECT COUNT(*) FROM devices WHERE account_id=a.id AND NOT revoked),a.balance,a.commission,a.member_bp,CASE WHEN a.referral_override THEN a.referral_bp ELSE r.bp END,CASE WHEN a.referral_override THEN a.all_orders ELSE r.all_orders END,NOT a.referral_override
- FROM accounts a JOIN plans p ON p.id=a.plan_id CROSS JOIN referral_policy r WHERE a.email=$1`, email(v.Email)).Scan(&result.ID, &result.Email, &result.Plan, &result.Expires, &result.Used, &result.Quota, &result.Devices, &result.Period, &result.ResetAt, &result.Registered, &result.Balance, &result.Commission, &result.MemberBP, &result.ReferralBP, &result.AllOrders, &result.UseDefault)
+	err := s.DB.QueryRow(q, `SELECT a.id,a.email,a.plan_id,a.expires,a.used,(p.quota+a.bonus_bytes),p.device_limit,p.bandwidth_mbps,a.period,a.reset_at,
+  (SELECT COUNT(*) FROM active_devices WHERE account_id=a.id),a.balance,a.commission,a.member_bp,CASE WHEN a.referral_override THEN a.referral_bp ELSE r.bp END,CASE WHEN a.referral_override THEN a.all_orders ELSE r.all_orders END,NOT a.referral_override
+ FROM accounts a JOIN account_plans p ON p.account_id=a.id CROSS JOIN referral_policy r WHERE a.email=$1 AND a.deleted_at=0`, email(v.Email)).Scan(&result.ID, &result.Email, &result.Plan, &result.Expires, &result.Used, &result.Quota, &result.Devices, &result.Bandwidth, &result.Period, &result.ResetAt, &result.Registered, &result.Balance, &result.Commission, &result.MemberBP, &result.ReferralBP, &result.AllOrders, &result.UseDefault)
 	if err == pgx.ErrNoRows {
 		return nil, api.Error{Code: "unknown_account"}
 	}

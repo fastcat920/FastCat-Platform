@@ -77,7 +77,7 @@ func openLocalInstaller(path string, u remote.Update) (*localInstaller, map[stri
 	host := l.Addr().String()
 	base := "http://" + host
 	file := dir + "FastCat.dmg"
-	xml := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?><rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><title>FastCat</title><sparkle:bundleIdentifier>com.fastcat.platform.mac</sparkle:bundleIdentifier><item><title>FastCat %s</title><sparkle:version>%d</sparkle:version><sparkle:shortVersionString>%s</sparkle:shortVersionString><enclosure url="%s" length="%d" type="application/octet-stream" sparkle:edSignature="%s"/></item></channel></rss>`, u.Version, u.Build, u.Version, base+file, st.Size(), u.Proof.Sparkle)
+	xml := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?><rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><title>FastCat</title><sparkle:bundleIdentifier>com.fastcat.app</sparkle:bundleIdentifier><item><title>FastCat %s</title><sparkle:version>%d</sparkle:version><sparkle:shortVersionString>%s</sparkle:shortVersionString><enclosure url="%s" length="%d" type="application/octet-stream" sparkle:edSignature="%s"/></item></channel></rss>`, u.Version, u.Build, u.Version, base+file, st.Size(), u.Proof.Sparkle)
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Host != host || r.URL.RawQuery != "" || r.Method != "GET" && r.Method != "HEAD" {

@@ -139,12 +139,22 @@ type CloseAccount struct {
 }
 
 type Registration struct {
+	VPNState     string `json:"vpn_state,omitempty"`
+	OSVersion    string `json:"os_version,omitempty"`
+	Version      string `json:"version,omitempty"`
+	Build        int64  `json:"build,omitempty"`
+	Location     string `json:"location,omitempty"`
+	ISP          string `json:"isp,omitempty"`
+	LocatedAt    int64  `json:"located_at,omitempty"`
 	ID           string `json:"id"`
 	Name         string `json:"name"`
 	SessionUntil int64  `json:"session_until"`
 	Revoked      bool   `json:"revoked"`
 	Platform     string `json:"platform,omitempty"`
 	LastSeen     int64  `json:"last_seen,omitempty"`
+	State        string `json:"state,omitempty"`
+	RemovedAt    int64  `json:"removed_at,omitempty"`
+	LastOnline   int64  `json:"last_online,omitempty"`
 }
 type RecentOrder struct {
 	Kind    string `json:"kind,omitempty"`

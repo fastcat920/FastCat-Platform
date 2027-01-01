@@ -84,7 +84,7 @@ func permitted(role, pattern string) bool {
 		"GET /v1/admin/support/push/status", "POST /v1/admin/support/push/register", "POST /v1/admin/support/push/presence", "POST /v1/admin/support/push/unregister",
 		"GET /v1/admin/support/ai/knowledge", "GET /v1/admin/support/ai/documents/{id}", "POST /v1/admin/support/ai/retrieve", "GET /v1/admin/support/ai/options", "POST /v1/admin/support/ai/draft",
 		"GET /v1/admin/support/reply-categories", "POST /v1/admin/support/reply-categories", "GET /v1/admin/support/replies", "POST /v1/admin/support/replies/search", "POST /v1/admin/support/snippets", "POST /v1/admin/support/replies", "POST /v1/admin/support/draft", "GET /v1/admin/support", "POST /v1/admin/support/{id}/claim", "POST /v1/admin/support/{id}/close", "POST /v1/admin/support/{id}/release",
-		"POST /v1/admin/support/{id}/diagnose", "POST /v1/admin/support/{id}/refresh", "POST /v1/admin/support/messages",
+		"POST /v1/admin/support/{id}/assist", "POST /v1/admin/support/{id}/diagnose", "POST /v1/admin/support/{id}/refresh", "POST /v1/admin/support/messages",
 		"POST /v1/admin/support/send", "POST /v1/admin/support/read", "GET /v1/admin/support/files/{id}", "POST /v1/admin/support/suggest":
 		return role == "support"
 	}
@@ -149,7 +149,7 @@ func (q *request) seatPermitted() bool {
 		if !q.seatCan("ai") {
 			return false
 		}
-	case "POST /v1/admin/support/{id}/diagnose", "POST /v1/admin/support/{id}/refresh":
+	case "POST /v1/admin/support/{id}/assist", "POST /v1/admin/support/{id}/diagnose", "POST /v1/admin/support/{id}/refresh":
 		if !q.seatCan("diagnose") {
 			return false
 		}
@@ -376,11 +376,15 @@ func (s *Server) renewStaff(q *request) (any, error) {
  WHERE digest=$1 AND expires>$2 AND staff_id=$3 RETURNING expires`, q.token, now, q.staff.ID).Scan(&expires)
 	return map[string]int64{"expires": expires}, err
 }
+
+const deskSessionTTL = 30 * 24 * time.Hour
+
 func (s *Server) staffLogin(q *request) (any, error) {
 	var v struct {
 		api.Login
 		Remember bool `json:"remember"`
 		Browser  bool `json:"browser"`
+		DeskApp  bool `json:"desk_app"`
 	}
 	if q.decode(&v) != nil || email(v.Email) == "" || len(v.Password) > 72 {
 		return nil, bad
@@ -406,7 +410,15 @@ func (s *Server) staffLogin(q *request) (any, error) {
 	now := time.Now()
 	r.Expires = now.Add(2 * time.Hour).Unix()
 	var limit int64
-	if v.Browser {
+	if v.DeskApp {
+		if v.Browser || v.Remember {
+			return nil, bad
+		}
+		if !u.HasRole("support") {
+			return nil, forbidden
+		}
+		r.Expires = now.Add(deskSessionTTL).Unix()
+	} else if v.Browser {
 		limit = now.Add(7 * 24 * time.Hour).Unix()
 		r.Expires = now.Add(24 * time.Hour).Unix()
 		if v.Remember {
@@ -414,8 +426,8 @@ func (s *Server) staffLogin(q *request) (any, error) {
 		}
 	}
 	e = pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
-		tag, e := tx.Exec(q, `INSERT INTO staff_sessions(digest,staff_id,public_key,expires,renew_until)
-    SELECT $1,id,$2,$3,$7 FROM staff WHERE id=$4 AND enabled AND secret=$5 AND revision=$6 FOR SHARE`, api.Hash([]byte(r.Token)), v.Public, r.Expires, u.ID, hash, u.Revision, limit)
+		tag, e := tx.Exec(q, `INSERT INTO staff_sessions(digest,staff_id,public_key,expires,renew_until,desk_app)
+    SELECT $1,id,$2,$3,$7,$8 FROM staff WHERE id=$4 AND enabled AND secret=$5 AND revision=$6 FOR SHARE`, api.Hash([]byte(r.Token)), v.Public, r.Expires, u.ID, hash, u.Revision, limit, v.DeskApp)
 		if e != nil {
 			return e
 		}

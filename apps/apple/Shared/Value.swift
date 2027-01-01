@@ -84,6 +84,10 @@ typealias Fields = [String: Value]
 struct Failure: LocalizedError, Sendable {
   let code: String
   init(_ code: String) { self.code = code }
+  func deskMessage(submittingCredentials: Bool) -> String {
+    guard code == "unauthorized" else { return localizedDescription }
+    return submittingCredentials ? tr("账号或密码错误") : tr("登录已过期，请重新登录")
+  }
   var errorDescription: String? {
     [
       "update_permission": tr("安装目录不可写，请确认权限或手动安装。"),
@@ -102,6 +106,9 @@ struct Failure: LocalizedError, Sendable {
       "withdrawal_minimum": tr("未达到最低提现金额"),
       "transfer_disabled": tr("当前不可划转佣金"),
       "withdrawal_disabled": tr("当前不可提现"),
+      "email_alias_blocked": tr("请使用不含加号或英文句点的邮箱前缀"),
+      "email_domain_blocked": tr("该邮箱后缀暂不支持注册"),
+      "payment_method_required": tr("选择支付方式"),
       "invalid_code": tr("验证码无效或已过期"), "mail_disabled": tr("邮件验证暂未开放，请联系客服"),
       "wrong_password": tr("当前密码不正确"), "unsettled": tr("请先结清余额、佣金和待处理的订单或提现。"),
       "no_reply": tr("没有匹配的已发布回复"), "forbidden": tr("当前没有此操作权限或授权已失效"),
@@ -127,10 +134,31 @@ struct Failure: LocalizedError, Sendable {
       "config_expired": tr("服务配置已过期，请联网重试。"), "config_invalid": tr("服务配置验签未通过。"),
       "config_rollback": tr("服务配置版本过旧，已忽略。"), "config_conflict": tr("多个来源的配置版本冲突。"),
       "update_changed": tr("更新信息已变更，请重新检查。"),
-      "update_required": tr("请更新应用后继续。"), "proxy_conflict": tr("系统代理已有设置，未作修改。可关闭自动设置后使用本地代理。"),
+      "update_required": tr("请更新应用后继续。"), "proxy_conflict": tr("无法启用系统代理。请检查已有代理设置和系统权限后重试。"),
       "disabled": tr("此功能未开放"), "coupon_ineligible": tr("优惠券不适用于当前订单"), "conflict": tr("状态已变化，请刷新"),
       "payments_disabled": tr("暂未开放在线支付"), "simulator": tr("当前模拟器仅支持受控的连接演练"),
       "remove_devices_first": tr("请先移除超过新套餐上限的设备"),
     ][code] ?? tr("操作未完成，请稍后再试。")
+  }
+}
+
+// The first sync establishes a baseline. A silent or already viewed item
+// still advances it, so changing preferences cannot replay earlier sounds.
+struct NoticeSounds {
+  private var cursor: Int?
+  private var delivered: [String] = []
+
+  mutating func advance(_ delta: Value, reading: Bool) -> Bool {
+    guard case .number(let next) = delta["cursor"] else { return false }
+    defer { cursor = max(cursor ?? 0, next) }
+    guard let cursor else { return false }
+    return delta["message"].int > cursor || (!reading && delta["support"].int > cursor)
+  }
+
+  mutating func accept(_ id: String) -> Bool {
+    guard !delivered.contains(id) else { return false }
+    if delivered.count >= 64 { delivered.removeFirst() }
+    delivered.append(id)
+    return true
   }
 }

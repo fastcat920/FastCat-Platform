@@ -1,38 +1,39 @@
 package api
 
 type Thread struct {
-	Note          string `json:"note,omitempty"`
-	Preview       string `json:"preview,omitempty"`
-	Awaiting      bool   `json:"awaiting,omitempty"`
-	Overdue       bool   `json:"overdue,omitempty"`
-	Subject       string `json:"subject,omitempty"`
-	Progress      string `json:"progress,omitempty"`
-	Priority      int    `json:"priority"`
-	Due           int64  `json:"due,omitempty"`
-	DeskRevision  int64  `json:"desk_revision,omitempty"`
-	Rating        int    `json:"rating,omitempty"`
-	CanRate       bool   `json:"can_rate,omitempty"`
-	State         string `json:"state"`
-	Channel       string `json:"channel"`
-	Round         int64  `json:"round"`
-	WaitingSince  int64  `json:"waiting_since,omitempty"`
-	ID            string `json:"id"`
-	Member        bool   `json:"member"`
-	Avatar        []byte `json:"avatar,omitempty"`
-	Label         string `json:"label"`
-	OwnerAvatar   []byte `json:"owner_avatar,omitempty"`
-	OwnerID       string `json:"owner_id,omitempty"`
-	Owner         string `json:"owner"`
-	Assigned      bool   `json:"assigned"`
-	Mine          bool   `json:"mine"`
-	Closed        bool   `json:"closed"`
-	Latest        int64  `json:"latest"`
-	Unread        int64  `json:"unread"`
-	Seen          int64  `json:"seen"`
-	PeerSeen      int64  `json:"peer_seen"`
-	DiagnoseUntil int64  `json:"diagnose_until"`
-	RefreshUntil  int64  `json:"refresh_until"`
-	RefreshID     string `json:"refresh_id,omitempty"`
+	AssistRevision int64  `json:"assist_revision,omitempty"`
+	Note           string `json:"note,omitempty"`
+	Preview        string `json:"preview,omitempty"`
+	Awaiting       bool   `json:"awaiting,omitempty"`
+	Overdue        bool   `json:"overdue,omitempty"`
+	Subject        string `json:"subject,omitempty"`
+	Progress       string `json:"progress,omitempty"`
+	Priority       int    `json:"priority"`
+	Due            int64  `json:"due,omitempty"`
+	DeskRevision   int64  `json:"desk_revision,omitempty"`
+	Rating         int    `json:"rating,omitempty"`
+	CanRate        bool   `json:"can_rate,omitempty"`
+	State          string `json:"state"`
+	Channel        string `json:"channel"`
+	Round          int64  `json:"round"`
+	WaitingSince   int64  `json:"waiting_since,omitempty"`
+	ID             string `json:"id"`
+	Member         bool   `json:"member"`
+	Avatar         []byte `json:"avatar,omitempty"`
+	Label          string `json:"label"`
+	OwnerAvatar    []byte `json:"owner_avatar,omitempty"`
+	OwnerID        string `json:"owner_id,omitempty"`
+	Owner          string `json:"owner"`
+	Assigned       bool   `json:"assigned"`
+	Mine           bool   `json:"mine"`
+	Closed         bool   `json:"closed"`
+	Latest         int64  `json:"latest"`
+	Unread         int64  `json:"unread"`
+	Seen           int64  `json:"seen"`
+	PeerSeen       int64  `json:"peer_seen"`
+	DiagnoseUntil  int64  `json:"diagnose_until"`
+	RefreshUntil   int64  `json:"refresh_until"`
+	RefreshID      string `json:"refresh_id,omitempty"`
 }
 type ChatPost struct {
 	ReplyTo int64  `json:"reply_to,omitempty"`
@@ -63,6 +64,7 @@ type ChatCursor struct {
 	After  int64  `json:"after,omitempty"`
 }
 type ChatPage struct {
+	Remote        *AssistState           `json:"remote,omitempty"`
 	Quotes        map[string]ChatMessage `json:"quotes,omitempty"`
 	Assistance    string                 `json:"assistance,omitempty"`
 	AssistanceSeq int64                  `json:"assistance_seq,omitempty"`

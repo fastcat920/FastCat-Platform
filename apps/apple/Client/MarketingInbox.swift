@@ -8,7 +8,7 @@ struct MarketingInbox: View {
     let items = model.snapshot["marketing"]["items"].items
     if items.isEmpty { Text(tr("暂无记录")).foregroundStyle(.secondary) }
     if items.contains(where: { !$0["read"].flag }) {
-      Button(tr("本页标为已读")) { Task { await read(items) } }.disabled(saving)
+      Button(tr("本页标为已读")) { Task { await read(items) } }.fcAction(.secondary, size: .medium, loading: saving).disabled(saving)
     }
     ForEach(items, id: \.messageID) { item in
       Block {
@@ -65,9 +65,14 @@ struct OfferRecords<Row: View>: View {
       }
       if let records {
         if records.isEmpty { Text(tr("暂无记录")).foregroundStyle(.secondary) }
-        ForEach(records.indices, id: \.self) { index in row(records[index]) }
+        ForEach(records.indices, id: \.self) { index in
+          row(records[index])
+            #if os(tvOS)
+              .tvReadingFocus()
+            #endif
+        }
       } else if failed {
-        Button(tr("重试")) { Task { await load() } }
+        Button(tr("重试")) { Task { await load() } }.fcAction(.secondary, size: .small)
       } else {
         ProgressView()
       }

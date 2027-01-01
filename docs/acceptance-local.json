@@ -1,0 +1,117 @@
+{
+  "scope": "local-only",
+  "packages": {
+    "version": "0.1.0",
+    "build": 32,
+    "bootstrap_sha256": "4267172e666060344ad9a380aede1a60c9b19344236601cb70e3bd8f8d6c2beb",
+    "targets": [
+      "android",
+      "desk",
+      "ios",
+      "linux-amd64",
+      "linux-arm64",
+      "macos-amd64",
+      "macos-arm64",
+      "tvos",
+      "windows-amd64",
+      "windows-arm64"
+    ],
+    "android_abi": [
+      "arm64-v8a",
+      "armeabi-v7a",
+      "x86_64"
+    ],
+    "extensions": [
+      "ios",
+      "tvos"
+    ]
+  },
+  "clients": {
+    "build": 29,
+    "document_digests": {
+      "fresh": "9815428f6f3b1ce35955cb9119ab0f84095cfa7e4633654e2afc98dca434c3bc",
+      "resume": "c94313526d6a31bfd7200e781c5f4d5aa3014bf219641cce979dbcdff3d105c7"
+    },
+    "latency": [
+      "number",
+      "icon"
+    ],
+    "coverage": [
+      "android-app",
+      "ios-simulator",
+      "tvos-simulator",
+      "macos-app",
+      "linux-gtk-container",
+      "windows-controller"
+    ]
+  },
+  "android_vpn": {
+    "build": 30,
+    "environment": "emulator-test-routes",
+    "probes": [
+      "DNS",
+      "A",
+      "AAAA",
+      "TCP4",
+      "UDP4",
+      "TCP6",
+      "UDP6"
+    ],
+    "background_change_seconds": 293,
+    "disconnected": true
+  },
+  "desk": {
+    "build": 31,
+    "environment": "ios-simulator",
+    "steps": [
+      "ask",
+      "claim",
+      "allow",
+      "inspect",
+      "apply",
+      "finish"
+    ]
+  },
+  "regression": {
+    "integration_tests": [
+      "TwoDevices",
+      "ManagedPaths",
+      "Publication",
+      "StaffRoles"
+    ],
+    "runs_per_test": 2,
+    "web": "chrome",
+    "cutovers": [
+      {
+        "scenario": "rollback",
+        "accounts": 5000,
+        "waves": [
+          500,
+          2500,
+          5000
+        ],
+        "restored_tables": 49,
+        "rebound_devices": 3,
+        "balance_change_cents": -5040,
+        "commission_change_cents": -360,
+        "additional_bytes": 9216,
+        "returned_accounts": 5000
+      },
+      {
+        "scenario": "release",
+        "accounts": 5000,
+        "waves": [
+          500,
+          2500,
+          5000
+        ],
+        "restored_tables": 49,
+        "rebound_devices": 3,
+        "balance_change_cents": -5040,
+        "commission_change_cents": -360,
+        "additional_bytes": 9216,
+        "archived_accounts": 5000
+      }
+    ]
+  }
+}

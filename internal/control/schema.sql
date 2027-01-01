@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS plans (
  device_limit smallint NOT NULL CHECK (device_limit BETWEEN 1 AND 200),
  quota bigint NOT NULL CHECK (quota > 0)
 );
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS bandwidth_mbps integer NOT NULL DEFAULT 0 CHECK (bandwidth_mbps BETWEEN 0 AND 100000);
 CREATE TABLE IF NOT EXISTS accounts (
  id text PRIMARY KEY, email text UNIQUE NOT NULL, secret bytea NOT NULL,
  plan_id text NOT NULL REFERENCES plans, expires bigint NOT NULL,
@@ -11,6 +12,22 @@ CREATE TABLE IF NOT EXISTS accounts (
  period bigint NOT NULL DEFAULT 1
 );
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS rekey boolean NOT NULL DEFAULT false;
+-- Held values belong to a subscription. Personal overrides take precedence.
+ALTER TABLE accounts
+ ADD COLUMN IF NOT EXISTS held_groups text[],
+ ADD COLUMN IF NOT EXISTS held_quota bigint,
+ ADD COLUMN IF NOT EXISTS held_devices smallint,
+ ADD COLUMN IF NOT EXISTS held_bandwidth integer,
+ ADD COLUMN IF NOT EXISTS custom_quota bigint CHECK(custom_quota BETWEEN 1 AND 9007199254740991),
+ ADD COLUMN IF NOT EXISTS custom_devices smallint CHECK(custom_devices BETWEEN 1 AND 200),
+ ADD COLUMN IF NOT EXISTS custom_bandwidth integer CHECK(custom_bandwidth BETWEEN 0 AND 100000);
+CREATE OR REPLACE VIEW account_plans AS
+ SELECT a.id account_id,p.id,p.name,
+ coalesce(a.custom_quota,a.held_quota,p.quota) quota,
+ coalesce(a.custom_devices,a.held_devices,p.device_limit) device_limit,
+ coalesce(a.custom_bandwidth,a.held_bandwidth,p.bandwidth_mbps) bandwidth_mbps,
+ p.quota base_quota,p.device_limit base_devices,p.bandwidth_mbps base_bandwidth
+ FROM accounts a JOIN plans p ON p.id=a.plan_id;
 CREATE TABLE IF NOT EXISTS devices (
  id text PRIMARY KEY, account_id text NOT NULL REFERENCES accounts,
  name text NOT NULL, public_key bytea NOT NULL, revoked boolean NOT NULL DEFAULT false
@@ -77,10 +94,16 @@ CREATE TABLE IF NOT EXISTS account_access (
  account_id text PRIMARY KEY REFERENCES accounts, group_id text NOT NULL REFERENCES access_groups
 );
 CREATE INDEX IF NOT EXISTS access_member_count ON account_access(group_id);
+-- NULL follows the catalog; an empty snapshot intentionally has no inherited groups.
+CREATE OR REPLACE VIEW account_plan_groups AS
+ SELECT a.id AS account_id,ap.group_id FROM accounts a JOIN access_plans ap ON ap.plan_id=a.plan_id WHERE a.held_groups IS NULL
+ UNION ALL SELECT id,unnest(held_groups) FROM accounts WHERE held_groups IS NOT NULL;
 CREATE OR REPLACE VIEW authorized_account_lines AS
- SELECT a.id account_id,b.line_id FROM accounts a JOIN effective_plan_lines b ON b.plan_id=a.plan_id
+ SELECT a.id account_id,b.line_id FROM accounts a JOIN plan_lines b ON b.plan_id=a.plan_id
  WHERE NOT EXISTS(SELECT FROM account_access u WHERE u.account_id=a.id)
- UNION ALL SELECT u.account_id,l.line_id FROM account_access u JOIN access_lines l USING(group_id);
+ UNION SELECT ap.account_id,l.line_id FROM account_plan_groups ap JOIN access_lines l USING(group_id)
+ WHERE NOT EXISTS(SELECT FROM account_access u WHERE u.account_id=ap.account_id)
+ UNION SELECT u.account_id,l.line_id FROM account_access u JOIN access_lines l USING(group_id);
 CREATE TABLE IF NOT EXISTS member_messages(
  id text PRIMARY KEY,account_id text NOT NULL REFERENCES accounts,
  subject text NOT NULL, body text NOT NULL, attempts int NOT NULL DEFAULT 0,

@@ -1,7 +1,17 @@
 import { createPortal } from 'react-dom'
 import { FilterSlot, InsideOptions } from './ui'
 import { dismissOnBackdrop } from './dialog-backdrop'
-import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import {
+  Children,
+  Fragment,
+  isValidElement,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { ChevronDown, Filter, X } from 'lucide-react'
 import './list-tools.css'
 
@@ -27,19 +37,49 @@ export function SecondaryActions({ children }: { children: ReactNode }) {
   )
 }
 
-export function RowActions({
-  inline = false,
-  secondary = false,
-  children,
-  label,
-  width = 176,
-}: {
+// Count visible controls, not layout wrappers, disabled state, or the contents
+// of a button. Components such as RemovePlan each own one trigger and a dialog.
+export function rowActionCount(children: ReactNode): number {
+  let count = 0
+  Children.forEach(children, (child) => {
+    if (!isValidElement<{ children?: ReactNode; hidden?: boolean }>(child) || child.props.hidden) return
+    if (
+      child.type === Fragment ||
+      (typeof child.type === 'string' && child.type !== 'button' && child.type !== 'a')
+    ) {
+      count += rowActionCount(child.props.children)
+    } else {
+      count++
+    }
+  })
+  return count
+}
+
+type RowActionProps = {
   children: ReactNode
   label?: string
   width?: number
   inline?: boolean
   secondary?: boolean
-}) {
+}
+
+export function RowActions({ count, ...props }: RowActionProps & { count?: number }) {
+  // Named creation menus and responsive toolbars have their own layout.
+  if (!props.label) {
+    count ??= rowActionCount(props.children)
+    if (!count) return null
+    if (count <= 2) return <div className="rowButtons">{props.children}</div>
+  }
+  return <ActionMenu {...props} />
+}
+
+function ActionMenu({
+  inline = false,
+  secondary = false,
+  children,
+  label,
+  width = 176,
+}: RowActionProps) {
   const id = useId()
   const anchor = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
@@ -90,8 +130,10 @@ export function RowActions({
           })
         }}
         onClick={(e) => {
-          if ((e.target as Element).closest('button') && e.currentTarget.matches(':popover-open'))
+          if ((e.target as Element).closest('button') && e.currentTarget.matches(':popover-open')) {
             e.currentTarget.hidePopover()
+            anchor.current?.focus({ preventScroll: true })
+          }
         }}
       >
         <InsideOptions.Provider value={true}>{children}</InsideOptions.Provider>

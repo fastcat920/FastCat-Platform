@@ -43,6 +43,19 @@ func (inbox *identityInbox) Send(_ context.Context, _ string, value any) error {
 	return nil
 }
 
+func TestQuoteFooterExpiry(t *testing.T) {
+	now := time.Unix(100, 0)
+	q := api.Quote{Payable: 1900, ValidUntil: now.Unix() + 1}
+	row := quoteAction(q, now)
+	if row.id != "checkout" || !strings.Contains(row.text, money(q.Payable)) || row.quoteExpired(now) {
+		t.Fatalf("valid quote label: %q", row.text)
+	}
+	expiry := now.Add(time.Second)
+	if !row.quoteExpired(expiry) || quoteAction(q, expiry).text != tr("刷新报价") || (item{id: "pay"}).quoteExpired(expiry) {
+		t.Fatal("the checkout action alone should change on expiry")
+	}
+}
+
 func TestNativeDesktop(t *testing.T) {
 	dsn := os.Getenv("FCP_TEST_DB")
 	if dsn == "" {
@@ -90,6 +103,23 @@ func TestNativeDesktop(t *testing.T) {
 				}
 				return inbox.message.Code
 			}
+			if login := step("login", nil); login.support.id != "support" {
+				t.Fatal("login missing guest support")
+			}
+			guest := step("support", nil)
+			if guest.chat.Thread == "" || a.chatSnapshot.Member || a.status.Logged {
+				t.Fatal("guest chat did not open independently")
+			}
+			sent := step("send", map[string]string{"text": "Question before signing in"})
+			step("@tick", nil)
+			if sent.chat.Thread != guest.chat.Thread || a.visibleSeq == 0 || a.unread != 0 {
+				t.Fatal("visitor lost the thread or gained a member badge")
+			}
+			step("login", nil)
+			if a.chatSnapshot.ID != "" || a.visibleSeq != 0 || v.value.Session != "" {
+				t.Fatal("visitor state carried over to login")
+			}
+			credentials["agree"] = "yes"
 			step("signup", credentials)
 			deadline := time.Now().Add(7 * time.Second)
 			for {
@@ -124,6 +154,10 @@ func TestNativeDesktop(t *testing.T) {
 				}
 				return false
 			}
+			hasBack := func(p page, id string) bool {
+				return p.shortcut.toolbar && p.shortcut.kind == "button" &&
+					p.shortcut.detail == "back" && p.shortcut.id == id
+			}
 			inboxPage := step("inbox", nil)
 			if !hasButton(inboxPage, "noticeMessages") || !hasButton(inboxPage, "noticeAnnouncements") || hasButton(inboxPage, "noticeSettings") {
 				t.Fatal("unexpected inbox actions")
@@ -138,8 +172,17 @@ func TestNativeDesktop(t *testing.T) {
 			if !hasButton(step("profile", nil), "content") {
 				t.Fatal("documentation missing from profile")
 			}
+			if !hasButton(step("profile", nil), "traffic") || !hasBack(step("traffic", nil), "profile") {
+				t.Fatal("traffic navigation")
+			}
+			if !hasButton(step("profile", nil), "version") || !hasBack(step("version", nil), "profile") {
+				t.Fatal("version navigation")
+			}
 			docs := step("content", nil)
-			if hasButton(docs, "noticeAnnouncements") || !hasButton(docs, "profile") || hasButton(docs, "tools") {
+			if hasButton(docs, "guide-search") || docs.support.id != "content" {
+				t.Fatal("guide directory must open directly and allow refresh")
+			}
+			if hasButton(docs, "noticeAnnouncements") || !hasBack(docs, "profile") || hasButton(docs, "tools") {
 				t.Fatal("unexpected document actions")
 			}
 			step("profile", nil)
@@ -147,11 +190,16 @@ func TestNativeDesktop(t *testing.T) {
 			if !hasButton(menu, "noticeSettings") || hasButton(menu, "content") {
 				t.Fatal("unexpected tools menu")
 			}
-			if !hasButton(step("noticeSettings", nil), "tools") {
+			if !hasBack(step("noticeSettings", nil), "tools") {
 				t.Fatal("preferences must return to tools")
 			}
-			step("noticeToggle:1", nil)
-			if noticeOptions[1].on(&a.alerts.prefs) {
+			var off bool
+			for _, row := range step("noticeToggle:1", nil).rows {
+				if row.id == "noticeToggle:1" {
+					off = row.toggle != nil && !*row.toggle && row.menuIndicator() == ""
+				}
+			}
+			if !off || noticeOptions[1].on(&a.alerts.prefs) {
 				t.Fatal("mail still enabled")
 			}
 			step("noticeToggle:1", nil)
@@ -202,13 +250,33 @@ func TestNativeDesktop(t *testing.T) {
 			if a.checkout.Quote.Payable != 1900 {
 				t.Fatal("unexpected price")
 			}
-			step("checkout", nil)
+			key := a.checkout.Key
+			a.checkout.Quote.ValidUntil = time.Now().Unix() - 1
+			renewed := step("checkout", nil)
+			if !hasButton(renewed, "checkout") || a.checkout == nil || a.checkout.Key != key || a.checkout.Quote.ValidUntil <= time.Now().Unix() {
+				t.Fatal("expired quote should refresh and wait for confirmation")
+			}
 			var orders []api.Order
+			must(t, a.call("orders", nil, &orders))
+			if len(orders) != 0 {
+				t.Fatal("refresh submitted an order without confirmation")
+			}
+			step("checkout", nil)
 			must(t, a.call("orders", nil, &orders))
 			if len(orders) != 1 {
 				t.Fatal("order")
 			}
-			step("pay:"+orders[0].ID, nil)
+			step("receipt:"+orders[0].ID, nil)
+			paidPage := step("receiptPay", nil)
+			if a.orderList.current.State != "paid" || hasButton(paidPage, "receiptPay") || !strings.Contains(pageText(paidPage), tr("已完成")) {
+				t.Fatal("paid receipt did not update")
+			}
+			if !strings.Contains(pageText(step("orderList", nil)), tr("已完成")) {
+				t.Fatal("receipt list stale")
+			}
+			if receipt := step("receipt:"+orders[0].ID, nil); hasButton(receipt, "receiptPay") || a.orderList.current.State != "paid" {
+				t.Fatal("duplicate payment after re-opening paid order")
+			}
 			template := api.CouponTemplate{Trigger: "manual", Enabled: true, Days: 30, PerUser: 1, Offer: api.Coupon{Title: "Native renewal", Discount: api.Discount{Type: "amount", Value: 50}, Kinds: []string{"renew"}}}
 			must(t, s.Admin.Do(t.Context(), "POST", "/v1/admin/coupon-templates", template, &template))
 			batch := api.CouponBatch{Key: nonce(), TemplateID: template.ID, Revision: template.Revision, Scope: "emails", Emails: []string{credentials["email"]}, Offer: template.Offer}
@@ -268,8 +336,28 @@ func TestNativeDesktop(t *testing.T) {
 			step("tool:up:1", nil)
 			step("tool:flip:0", nil)
 			step("tool:dns", nil)
-			step("tool:save", map[string]string{"resolver": "https://dns.example.org/dns-query,tls://1.1.1.1"})
-			if len(a.tools.Rules) != 2 || !a.tools.Rules[0].Direct || a.tools.DNS == "" || a.theme != "dark" || !a.tools.Auto {
+			step("tool:dnsToggle:override", nil)
+			step("tool:dnsToggle:mode", nil)
+			step("tool:dnsMode:redir-host", nil)
+			step("tool:dnsGroup:dns", nil)
+			step("tool:saveGroup:dns", map[string]string{"addresses": "https://dns.example.org/dns-query\ntls://1.1.1.1"})
+			step("tool:dnsGroup:proxyDNS", nil)
+			invalid := step("tool:saveGroup:proxyDNS", map[string]string{"addresses": "9.9.9.9\nnot://valid"})
+			if !invalid.keep || !strings.Contains(invalid.notice, "2") {
+				t.Fatal("invalid second resolver accepted", invalid.notice)
+			}
+			step("tool:saveGroup:proxyDNS", map[string]string{"addresses": "9.9.9.9"})
+			didApply := step("tool:applyDNS", nil)
+			if a.status.Connected {
+				step("tool:confirmDNS", nil)
+			} else if didApply.notice == "" {
+				t.Fatal("missing confirmation")
+			}
+			step("tool:dns", nil)
+			if a.dns.saved.ProxyDNS != "9.9.9.9" || a.dns.saved.DNSMode != "redir-host" {
+				t.Fatalf("DNS editor lost state %+v", a.dns.saved)
+			}
+			if len(a.tools.Rules) != 2 || !a.tools.Rules[0].Direct || a.tools.DNS == "" || a.tools.DNSDisabled || a.tools.NoIPv6 || a.tools.NoAAAA || a.theme != "dark" || !a.tools.Auto {
 				t.Fatal("tools not applied")
 			}
 			step("tool:edit:0", nil)
@@ -278,17 +366,31 @@ func TestNativeDesktop(t *testing.T) {
 			if a.tools.Rules[1].Host != "changed.example.org" || a.tools.Rules[1].Direct {
 				t.Fatal("edit or move")
 			}
+			step("tool:dns", nil)
 			step("tool:defaults", nil)
+			step("tool:confirmDNSReset", nil)
+			if a.tools.DNS == "" {
+				t.Fatal("DNS reset took effect before saving")
+			}
+			step("tool:applyDNS", nil)
+			if a.status.Connected {
+				step("tool:confirmDNS", nil)
+			}
+			if len(a.tools.Rules) != 2 || !a.tools.Auto || !a.tools.DNSDisabled || a.dns.saved.DNSMode != "fake-ip" || a.tools.NoIPv6 || a.tools.NoAAAA {
+				t.Fatal("reset changed unrelated settings or retained old resolvers")
+			}
 			step("tool:remove:0", nil)
 			step("tool:remove:0", nil)
 			step("tool:auto", nil)
 			step("tool:appearance:", nil)
-			diagnostics := step("tool:network", nil)
-			var report string
-			for _, row := range diagnostics.rows {
-				if row.id == "copy:report" {
-					report = row.detail
-				}
+			initial := step("tool:network", nil)
+			if !strings.Contains(pageText(initial), serviceText("尚未检测")) {
+				t.Fatal("automatic diagnosis on page open")
+			}
+			diagnostics := step("tool:runStatus", nil)
+			report := diagnostics.support.detail
+			if diagnostics.support.id != "copy:report" || step("tool:network", nil).support.detail != report {
+				t.Fatal("report reuse")
 			}
 			if report == "" || strings.Contains(report, credentials["email"]) {
 				t.Fatal("missing or unsafe report")
@@ -358,6 +460,14 @@ func TestNativeDesktop(t *testing.T) {
 				t.Fatal("missing in-place retest")
 			}
 			waitLatency()
+			selected, group, run := a.selected, a.group, a.latency.Run
+			if !step("latency:choose:"+preferred, nil).keep || a.latency.Run == run {
+				t.Fatal("missing individual latency action")
+			}
+			waitLatency()
+			if a.selected != selected || a.group != group || a.page != "lines" {
+				t.Fatal("latency action changed route")
+			}
 			if countGrants() != before || a.status.Connected {
 				t.Fatal("probe created a session")
 			}
@@ -378,7 +488,7 @@ func TestNativeDesktop(t *testing.T) {
 				t.Fatal("measurement still running after selection")
 			}
 			chat := step("support", nil)
-			if chat.chat.Thread == "" {
+			if chat.chat.Thread == "" || chat.chat.Thread == guest.chat.Thread || !a.chatSnapshot.Member {
 				t.Fatal("chat page missing visibility data")
 			}
 			step("@presence", map[string]string{"thread": chat.chat.Thread, "visible": "true"})
@@ -449,6 +559,29 @@ func TestNativeDesktop(t *testing.T) {
 			if step("@tick", nil).keep || a.status.Line != preferred || a.status.Name != "renamed-"+platform || a.status.Proxy != proxy {
 				t.Fatal("health did not repaint the recovered line in place")
 			}
+			// A connected route can be renamed while the user reads another
+			// tab. Keep that view intact and publish the new home presentation.
+			freshUntil := a.refreshAt
+			if p := step("@tab:profile", nil); !p.root || p.section != "profile" || a.refreshAt != freshUntil {
+				t.Fatal("sidebar selection reloaded the account")
+			}
+			name := "hidden-" + platform
+			_, e = s.API.DB.Exec(t.Context(), "UPDATE lines SET name=$1,revision=revision+1 WHERE id=$2", name, preferred)
+			must(t, e)
+			patch := step("@networkSync", map[string]string{"force": "true"})
+			if !patch.keep || patch.roots == nil || a.page != "profile" || a.status.Proxy != proxy {
+				t.Fatal("background route change interrupted profile or connection")
+			}
+			found := false
+			for _, row := range patch.roots.views["home"].rows {
+				if row.id == "lines" && row.value == name {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("new line name missing from cached home")
+			}
+			step("@tab:home", nil)
 			step("disconnect", nil)
 			session := v.value
 			a.close()
@@ -460,6 +593,24 @@ func TestNativeDesktop(t *testing.T) {
 			step("home", nil)
 			if len(a.overview.Devices) != 1 || a.overview.Account.Plan != "pair" {
 				t.Fatal("upgrade")
+			}
+			current := a.overview.Devices[0].ID
+			devicePage := step("devices", nil)
+			if !hasButton(devicePage, "remove:"+current) {
+				t.Fatal("current device has no remove button")
+			}
+			warning := step("remove:"+current, nil)
+			if !strings.Contains(pageText(warning), tr("这台设备是当前登录设备，移除后会立即退出登录。")) {
+				t.Fatal("missing self-removal warning")
+			}
+			step("yes", nil)
+			if a.status.Logged || a.page != "login" || v.value.Session != "" || v.value.Device == nil || len(a.orderList.rows) != 0 {
+				t.Fatal("self removal left a live session or account data")
+			}
+			step("signin", credentials)
+			step("devices", nil)
+			if !a.status.Logged || len(a.overview.Devices) != 1 || !a.overview.Devices[0].Current || a.overview.Devices[0].RemovedBy != "" {
+				t.Fatal("self-removal did not allow a clean re-login")
 			}
 			step("logout", nil)
 			step("yes", nil)
@@ -646,6 +797,26 @@ func TestDesktopPersonalPeriodsAndLabels(t *testing.T) {
 	}
 }
 
+func TestDesktopPeriodRows(t *testing.T) {
+	q := api.Quote{Final: 1410, Credit: 300, Original: 1900, DiscountBP: 1000, Monthly: 1710}
+	row := periodRow(1, 1, q)
+	if row.id != "period:1" || row.period == nil || !row.period.selected || !row.period.original ||
+		row.period.caption != money(q.Original) || row.period.total != money(1710) || row.period.discount != "−10%" {
+		t.Fatalf("incorrect discounted month: %+v", row.period)
+	}
+	q.DiscountBP = 1702
+	q.Final, q.Credit, q.Monthly = 4730, 0, 1577
+	row = periodRow(3, 1, q)
+	if row.period.selected || row.period.original || row.period.discount != "−17.02%" ||
+		!strings.Contains(row.period.caption, money(q.Monthly)) || row.period.total != money(q.Final) {
+		t.Fatalf("incorrect quarter: %+v", row.period)
+	}
+	q.DiscountBP = 0
+	if plain := periodRow(1, 3, q).period; plain.original || plain.discount != "" {
+		t.Fatal("invented discount")
+	}
+}
+
 func TestMarketingCouponHeadings(t *testing.T) {
 	a := &app{}
 	a.overview.Coupons = []api.WalletCoupon{
@@ -727,19 +898,29 @@ func TestPowerCaption(t *testing.T) {
 
 func TestTunnelPreference(t *testing.T) {
 	a := &app{}
-	for _, value := range []string{"tun", "system", "adapter", "proxy"} {
+	for _, value := range []string{"", "tun", "system", "adapter", "proxy"} {
 		a.restoreTransport(value)
 		want := value
-		if value == "system" {
+		if value == "" || value == "system" {
 			want = "proxy"
 		}
-		if a.transportMode() != want || a.system != (value == "system") {
-			t.Fatal(value)
+		args := a.connectionArgs()
+		if args["mode"] != want || args["system"] != (want == "proxy") {
+			t.Fatalf("preference %q produced %v", value, args)
+		}
+		p, err := a.home()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range p.rows {
+			if row.id == "system" {
+				t.Fatal("obsolete system proxy switch")
+			}
 		}
 	}
 	a.restoreTransport("tun")
 	a.lab = true
-	if a.transportMode() != "proxy" {
+	if a.transportMode() != "proxy" || a.connectionArgs()["system"] != false {
 		t.Fatal("lab changed routes")
 	}
 }

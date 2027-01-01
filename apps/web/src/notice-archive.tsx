@@ -86,12 +86,7 @@ export function NoticeHistoryPanel({ children }: { children: ReactNode }) {
       extra={
         <>
           <div className="noticeChannels noticeLogChoice" role="group" aria-label="记录来源">
-            <button aria-pressed={!archive} onClick={() => select(false)}>
-              通知中心
-            </button>
-            <button aria-pressed={archive} onClick={() => select(true)}>
-              原渠道记录
-            </button>
+            <button onClick={() => select(!archive)}>{archive ? '返回通知中心' : '原渠道记录'}</button>
           </div>
           <button onClick={reload}>
             <RefreshCw />

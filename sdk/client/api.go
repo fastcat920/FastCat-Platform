@@ -21,16 +21,19 @@ import (
 )
 
 type Client struct {
-	Rules    *RuleCache
-	Origins  *Origins
-	Version  string
-	Build    int64
-	Platform string
-	Base     string
-	Token    string
-	Agent    string
-	Key      protocol.Signer
-	HTTP     *http.Client
+	EntryDNS       protocol.EntryLookup `json:"-"`
+	LiveAssistance bool
+	OSVersion      string
+	Rules          *RuleCache
+	Origins        *Origins
+	Version        string
+	Build          int64
+	Platform       string
+	Base           string
+	Token          string
+	Agent          string
+	Key            protocol.Signer
+	HTTP           *http.Client
 }
 
 func (c Client) Request(ctx context.Context, method, path string, input any) (*http.Request, error) {
@@ -52,6 +55,9 @@ func (c Client) Request(ctx context.Context, method, path string, input any) (*h
 		return nil, e
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.LiveAssistance && (path == "/v1/support/status" || path == "/v1/support/messages" || path == "/v1/support/send") {
+		req.Header.Set("X-FCP-Assist", "1")
+	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
@@ -69,7 +75,10 @@ func (c Client) Request(ctx context.Context, method, path string, input any) (*h
 	if path == "/v1/support/send" && c.Version != "" {
 		req.Header.Set("X-FCP-Version", c.Version)
 	}
-	if path == "/v1/account/notifications/sync" && c.Version != "" && c.Build > 0 {
+	if c.Token != "" && c.Agent == "" && c.Platform != "" && c.OSVersion != "" {
+		req.Header.Set("X-FCP-OS-Version", c.OSVersion)
+	}
+	if (path == "/v1/account/notifications/sync" || c.Token != "" && c.Platform != "" && c.Agent == "") && c.Version != "" && c.Build > 0 {
 		req.Header.Set("X-FCP-Version", c.Version)
 		req.Header.Set("X-FCP-Build", fmt.Sprint(c.Build))
 	}
@@ -127,6 +136,7 @@ func (c Client) AgentConfig(ctx context.Context, cached api.Deployment) (api.Dep
 	var d api.Deployment
 	err := c.do(ctx, "GET", "/v1/agent/config", nil, &d, version)
 	if errors.Is(err, notModified) {
+		cached.DevicePresence = d.DevicePresence
 		return cached, nil
 	}
 	return d, err
@@ -161,6 +171,9 @@ func (c Client) single(ctx context.Context, method, path string, input, out any,
 	defer resp.Body.Close()
 	if c.Origins != nil && resp.StatusCode >= 502 && resp.StatusCode <= 504 {
 		return originError{fmt.Errorf("HTTP %d", resp.StatusCode)}
+	}
+	if cfg, ok := out.(*api.Deployment); ok && path == "/v1/agent/config" {
+		cfg.DevicePresence = resp.Header.Get("X-FCP-Device-Presence") == "1"
 	}
 	if resp.StatusCode == http.StatusNotModified && version != "" && resp.Header.Get("ETag") == r.Header.Get("If-None-Match") {
 		return notModified

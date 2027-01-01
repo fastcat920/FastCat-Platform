@@ -24,7 +24,7 @@ fun LinearLayout.showCampaign(value: JSONObject) {
     }
 }
 
-fun MainActivity.featuredOffer(view: LinearLayout) {
+internal fun MainActivity.featuredOffer(view: LinearLayout): Long {
     for (product in snapshot.list("store")) {
         val offer = product.part("offer").list("periods").firstOrNull {
             it.optBoolean("show_home") && it.optString("campaign").isNotBlank() &&
@@ -32,16 +32,20 @@ fun MainActivity.featuredOffer(view: LinearLayout) {
         } ?: continue
         view.panel {
             showCampaign(offer)
-            menu(product.optString("name") + " · " + cycle(offer.optInt("months")), money(offer.optLong("total"))) {
+            menu(product.localized("name") + " · " + cycle(offer.optInt("months")), money(offer.optLong("total"))) {
                 purchase(product, offer.optInt("months"))
             }
         }
-        break
+        return offer.optLong("until")
     }
+    return Long.MAX_VALUE
 }
 
+fun JSONObject.isAvailableCoupon(): Boolean =
+    optString("state") == "available" && optString("blocked").isEmpty()
+
 fun JSONObject.fits(plan: String, months: Int): Boolean {
-    if (optString("state") != "available" || optString("blocked").isNotBlank()) return false
+    if (!isAvailableCoupon()) return false
     // Older servers omit the computed options and still validate prices on checkout.
     if (!has("options")) return optString("plan").let { it.isBlank() || it == plan }
     return list("options").any { it.optString("plan") == plan && it.optInt("months") == months }
@@ -57,7 +61,7 @@ private fun MainActivity.useCoupon(c: JSONObject) {
         } else options.filter { it.optString("plan") == id && it.optInt("months") > 0 }.map { product to it.optInt("months") }
     }
     val select: (Int) -> Unit = { i ->
-        purchase(choices[i].first, choices[i].second, c.optString("id"))
+        purchase(choices[i].first, choices[i].second, c.optString("id"), parentPage = ::couponSheet)
     }
     when (choices.size) {
         0 -> notice(tr("当前没有适用套餐或周期"))
@@ -65,7 +69,7 @@ private fun MainActivity.useCoupon(c: JSONObject) {
         else -> AlertDialog.Builder(this)
             .setTitle(tr("选择套餐"))
             .setItems(choices.map { (product, n) ->
-                product.optString("name") + if (n < 0) "" else " · " + cycle(n)
+                product.localized("name") + if (n < 0) "" else " · " + cycle(n)
             }.toTypedArray()) { _, index -> select(index) }.show()
     }
 }
@@ -98,7 +102,8 @@ private fun MainActivity.couponSheet() {
 
 private fun JSONObject.giftValue(): String {
     val offer = part("offer")
-    return if (offer.optString("kind") == "balance") money(offer.optLong("amount"))
+    return if (offer.optString("kind") == "legacy_reset") tr("历史流量重置")
+        else if (offer.optString("kind") == "balance") money(offer.optLong("amount"))
         else offer.part("benefit").bonusText()
 }
 
@@ -117,7 +122,7 @@ fun MainActivity.previewGift(code: String) {
         }
         val body = buildString {
             append(v.optString("name") + " · ••••" + v.optString("suffix"))
-            append("\n" + title + " " + v.optString("plan_name") + " · " + v.giftValue())
+            append("\n" + title + " " + v.localized("plan_name") + " · " + v.giftValue())
             if (mode == "defer")
                 append("\n" + tr("原套餐到期后切换，续费将顺延。当前到期日 ") + day(v.optLong("previous")))
             if (v.optLong("until") > 0)
@@ -128,7 +133,7 @@ fun MainActivity.previewGift(code: String) {
                 "expires" to v.optLong("expires"), "defer" to (mode == "defer"))
             call("redeem", payload) {
                 modal?.dismiss()
-                notice(tr("礼品卡已兑换"))
+                success(tr("礼品卡已兑换"))
                 refresh { giftHistory() }
             }
         }
@@ -136,11 +141,12 @@ fun MainActivity.previewGift(code: String) {
 }
 
 fun MainActivity.giftHistory() {
-    call("giftHistory") { response ->
-        sheet(tr("礼品卡记录")) {
+    memberForm(tr("礼品卡记录"), { form("redeem") }) {
+        menuContent(this, "giftHistory") { response ->
             btn(tr("兑换礼品卡")) { form("redeem") }
-            if (response.list().isEmpty()) txt(tr("暂无记录"), 15, hint, 20)
-            response.list().forEach { v ->
+            val items = response.list()
+            if (items.isEmpty()) txt(tr("暂无记录"), 15, hint, 20)
+            menuRows(items) { v ->
                 panel {
                     pair(v.optString("name") + " · ••••" + v.optString("suffix"), v.giftValue())
                     val status = if (v.optString("state") == "waiting")
@@ -177,10 +183,11 @@ fun MainActivity.referralTerms(view: LinearLayout) {
 }
 
 fun MainActivity.rewards() {
-    call("rewards") { r ->
-        sheet(tr("邀请奖励")) {
-            if (r.list().isEmpty()) txt(tr("暂无记录"), 15, hint, 20)
-            r.list().forEach { v ->
+    sheet(tr("邀请奖励")) {
+        menuContent(this, "rewards") { r ->
+            val items = r.list()
+            if (items.isEmpty()) txt(tr("暂无记录"), 15, hint, 20)
+            menuRows(items) { v ->
                 panel {
                     val state = v.optString("state")
                     val name = when (state) {
@@ -230,8 +237,7 @@ fun MainActivity.marketingInbox() {
         if (messages.isEmpty()) txt(tr("暂无记录"), 15, hint, 20)
         messages.forEach { v ->
             panel {
-                val marker = if (v.optBoolean("read")) "" else "● "
-                menu(marker + tr(v.optString("title")), day(v.optLong("time"))) {
+                menu(tr(v.optString("title")), day(v.optLong("time")), unread = !v.optBoolean("read")) {
                     read(listOf(v), v.optString("target"))
                 }
                 if (v.optString("body").isNotBlank()) txt(tr(v.optString("body")), 14, hint, 5)

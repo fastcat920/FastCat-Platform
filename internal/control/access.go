@@ -41,10 +41,11 @@ func (s *Server) password(q *request) (any, error) {
 		return nil, bad
 	}
 	var old []byte
-	if e := s.DB.QueryRow(q, "SELECT secret FROM accounts WHERE id=$1", q.account).Scan(&old); e != nil {
+	var rekey bool
+	if e := s.DB.QueryRow(q, "SELECT secret,rekey FROM accounts WHERE id=$1", q.account).Scan(&old, &rekey); e != nil {
 		return nil, e
 	}
-	if bcrypt.CompareHashAndPassword(old, []byte(v.Old)) != nil {
+	if _, ok := s.FCBoard.checkPassword(q.account, old, v.Old, rekey); !ok {
 		return nil, unauthorized
 	}
 	next, e := bcrypt.GenerateFromPassword([]byte(v.New), bcrypt.DefaultCost)
@@ -59,7 +60,7 @@ func (s *Server) password(q *request) (any, error) {
 		if tag.RowsAffected() != 1 {
 			return conflict
 		}
-		return invalidateIdentity(q, tx, q.account, false)
+		return invalidateIdentity(q, tx, q.account)
 	})
 	return api.Result{OK: true}, e
 }

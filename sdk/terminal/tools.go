@@ -22,12 +22,15 @@ import (
 
 // Per signed-in device. New flows observe the current immutable policy.
 type toolSettings struct {
+	MediaFull   bool       `json:"mediaFull,omitempty"`
 	Transport   string     `json:"transport,omitempty"`
 	Mode        string     `json:"mode,omitempty"`
 	Media       []string   `json:"media,omitempty"`
 	Auto        bool       `json:"auto"`
 	NoIPv6      bool       `json:"noIPv6"`
 	NoAAAA      bool       `json:"noAAAA"`
+	DNSMode     string     `json:"dnsMode,omitempty"`
+	ProxyDNS    string     `json:"proxyDNS,omitempty"`
 	DNSDisabled bool       `json:"dnsDisabled,omitempty"`
 	Fallback    string     `json:"fallback,omitempty"`
 	Bootstrap   string     `json:"bootstrap,omitempty"`
@@ -126,9 +129,9 @@ func (m *Engine) rulesHint() string {
 }
 func (m *Engine) changeTools(b json.RawMessage) (any, error) {
 	var x struct {
-		Action, Transport, Mode, Host, Previous, DNS, Fallback, Bootstrap string
-		Index                                                             int
-		Auto, Direct, NoIPv6, NoAAAA, DNSDisabled                         bool
+		Action, Transport, Mode, Host, Previous, DNS, Fallback, Bootstrap, DNSMode, ProxyDNS string
+		Index                                                                                int
+		Auto, Direct, NoIPv6, NoAAAA, DNSDisabled                                            bool
 	}
 	if json.Unmarshal(b, &x) != nil {
 		return nil, invalid
@@ -163,24 +166,11 @@ func (m *Engine) changeTools(b json.RawMessage) (any, error) {
 	case "auto":
 		t.Auto = x.Auto
 	case "dns":
-		var e error
-		t.DNS, e = resolverList(x.DNS, x.NoIPv6, false)
-		if e != nil {
-			return nil, e
+		t.DNS, t.Bootstrap, t.Fallback, t.ProxyDNS = x.DNS, x.Bootstrap, x.Fallback, x.ProxyDNS
+		t.NoIPv6, t.NoAAAA, t.DNSDisabled, t.DNSMode = x.NoIPv6, x.NoAAAA, x.DNSDisabled, x.DNSMode
+		if err := t.normalizeDNS(); err != nil {
+			return nil, err
 		}
-		t.Fallback, e = resolverList(x.Fallback, x.NoIPv6, false)
-		if e != nil {
-			return nil, e
-		}
-		t.Bootstrap, e = resolverList(x.Bootstrap, x.NoIPv6, true)
-		if e != nil {
-			return nil, e
-		}
-		if t.DNS == "" && (t.Fallback != "" || t.Bootstrap != "") {
-			return nil, invalid
-		}
-		t.DNSDisabled = x.DNSDisabled && t.DNS != ""
-		t.NoIPv6, t.NoAAAA = x.NoIPv6, x.NoAAAA
 	case "add", "edit":
 		edit := x.Action == "edit"
 		if edit && (i < 0 || i >= len(t.Rules) || t.Rules[i].Host != x.Previous) {
@@ -228,7 +218,16 @@ func (m *Engine) changeTools(b json.RawMessage) (any, error) {
 	return m.installTools(t), nil
 }
 func (m *Engine) installTools(t toolSettings) toolSettings {
+	if !m.sess.Tools.sameDNS(t) {
+		m.cancelLatency()
+		m.c.EntryDNS = t.entryLookup()
+		if m.active != nil {
+			m.active.SetEntryDNS(m.c.EntryDNS)
+		}
+	}
 	m.applyTools(t)
+	m.reports = nil
+	m.lastMedia = mediaHistory{}
 	m.sess.Tools = t
 	if m.profiles != nil && m.sess.Session.Device != "" {
 		m.profiles[m.sess.toolKey()] = t
@@ -246,7 +245,7 @@ func (t toolSettings) snapshot(live *client.Connection, group *directGroup, cfg 
 	return t.snapshotWithRules(live, group, cfg, nil)
 }
 func (t toolSettings) snapshotWithRules(live *client.Connection, group *directGroup, cfg split.Config, cache *client.RuleCache) packet.Dial {
-	direct := t.dynamicMatcher(cfg, cache.Library)
+	direct := t.routeMatcher(cfg, cache.Library)
 	var pending singleflight.Group
 	return func(ctx context.Context, network, target string) (packet.Pipe, error) {
 		host, port, err := net.SplitHostPort(target)
@@ -257,7 +256,8 @@ func (t toolSettings) snapshotWithRules(live *client.Connection, group *directGr
 		if t.NoIPv6 && ip.Is6() {
 			return nil, invalid
 		}
-		if direct(host) {
+		domain, resolved := packet.ResolvedDomain(ctx)
+		if (!resolved || domain != "") && direct(host, domain) {
 			if t.NoIPv6 {
 				network += "4"
 			}
@@ -306,13 +306,36 @@ func selectedChecks(all []api.DiagnosticTarget, names []string) ([]api.Diagnosti
 // Only retain a recent report for the same session, panel and routing
 // choice. It is explicitly labelled history and never replaces a new probe.
 type mediaHistory struct {
-	at                                         time.Time
-	base, version, line, group, region, actual string
-	checks                                     []api.DiagnosticTarget
-	results                                    []client.Result
+	at                                               time.Time
+	base, version, line, group, region, actual, path string
+	checks                                           []api.DiagnosticTarget
+	results                                          []client.Result
+}
+
+// Use the same decision as checkLink. A native VPN extension may own the
+// tunnel in a separate process. A check against that same node still uses
+// a temporary connection here, even when the system reports VPN connected.
+func (m *Engine) diagnosticPath(actual string, local bool) string {
+	if m.active != nil {
+		if local {
+			return "本机与当前隧道"
+		}
+		return "当前隧道"
+	}
+	if actual != "" {
+		if local {
+			return "本机与临时连接（当前节点）"
+		}
+		return "临时连接（当前节点）"
+	}
+	if local {
+		return "本机与临时连接"
+	}
+	return "临时连接"
 }
 
 func (m *Engine) toolCheck(ctx context.Context, op string, body json.RawMessage) (data any, err error) {
+	path := "节点探测"
 	defer func() {
 		if ctx.Err() != nil {
 			data = nil
@@ -320,7 +343,11 @@ func (m *Engine) toolCheck(ctx context.Context, op string, body json.RawMessage)
 			return
 		}
 		if report, ok := data.(map[string]any); ok && op != "mediaList" {
+			if rows, ok := report["items"].([]client.Result); ok && len(rows) > 0 {
+				report["probePath"] = path
+			}
 			finishReport(op, report)
+			m.rememberCheck(op, body, report)
 		}
 	}()
 	if op == "lineCheck" {
@@ -329,11 +356,13 @@ func (m *Engine) toolCheck(ctx context.Context, op string, body json.RawMessage)
 			return nil, invalid
 		}
 		if req.Full {
+			path = m.diagnosticPath(req.Actual, !req.Speed)
 			return m.networkReport(ctx, req)
 		}
 	}
 	m.step("account", 0, 2)
 	if op == "toolStatus" {
+		path = "账户与连接状态"
 		return m.serviceStatus(ctx, body)
 	}
 	n, e := m.c.Network(ctx)
@@ -366,12 +395,26 @@ func (m *Engine) toolCheck(ctx context.Context, op string, body json.RawMessage)
 			for _, d := range n.Checks {
 				names = append(names, d.Name)
 			}
-			list := map[string]any{"configured": true, "services": names, "selected": m.sess.Tools.Media}
+			m.mediaNames = names
+			list := m.mediaOptions(names)
 			old := m.lastMedia
 			if time.Since(old.at) < 10*time.Minute && old.actual == x.Actual && old.base == m.c.Base && old.version == n.Version && old.line == m.sess.PreferredLine && old.group == m.sess.PreferredGroup && slices.Equal(old.checks, n.Checks) {
-				list["recent"] = old.results
+				list["recent"] = serviceResults("mediaCheck", old.results)
+				if len(m.sess.Tools.Media) == 0 || m.sess.Tools.MediaFull {
+					if len(old.results) != len(names) {
+						delete(list, "recent")
+					}
+				} else if len(old.results) != len(m.sess.Tools.Media) || slices.ContainsFunc(old.results, func(row client.Result) bool { return !slices.Contains(m.sess.Tools.Media, row.Service) }) {
+					delete(list, "recent")
+				}
 				list["exitRegion"] = old.region
 				list["checkedAt"] = old.at.Unix()
+				list["probePath"] = old.path
+				if list["recent"] != nil {
+					prev := map[string]any{"items": old.results, "exitRegion": old.region, "probePath": old.path}
+					finishReportAt("mediaCheck", prev, old.at)
+					list["snapshot"] = prev
+				}
 			} else {
 				m.lastMedia = mediaHistory{}
 			}
@@ -383,14 +426,15 @@ func (m *Engine) toolCheck(ctx context.Context, op string, body json.RawMessage)
 			return nil, e
 		}
 		if x.Remember {
-			m.sess.Tools.Media = nil
-			if len(x.Services) < len(all) {
+			m.sess.Tools.MediaFull = len(x.Services) == len(all)
+			if !m.sess.Tools.MediaFull {
 				m.sess.Tools.Media = slices.Clone(x.Services)
 			}
 			if m.profiles != nil && m.sess.Session.Device != "" {
 				m.profiles[m.sess.toolKey()] = m.sess.Tools
 			}
 		}
+		path = m.diagnosticPath(x.Actual, false)
 		results, region := m.checkServices(ctx, n, x.Actual)
 		if len(results) == 0 {
 			return nil, invalid
@@ -398,7 +442,7 @@ func (m *Engine) toolCheck(ctx context.Context, op string, body json.RawMessage)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		m.lastMedia = mediaHistory{actual: x.Actual, at: time.Now(), base: m.c.Base, version: n.Version, line: m.sess.PreferredLine, group: m.sess.PreferredGroup, checks: all, results: slices.Clone(results), region: region}
+		m.lastMedia = mediaHistory{actual: x.Actual, path: path, at: time.Now(), base: m.c.Base, version: n.Version, line: m.sess.PreferredLine, group: m.sess.PreferredGroup, checks: all, results: slices.Clone(results), region: region}
 		if slices.ContainsFunc(results, func(r client.Result) bool { return r.Line != "" && x.Actual != "" && x.Actual != r.Line }) {
 			m.lastMedia = mediaHistory{}
 		}
@@ -495,8 +539,12 @@ func (t toolSettings) matcher(cfg split.Config) func(string) bool {
 	return t.dynamicMatcher(cfg, func() *split.Library { return nil })
 }
 func (t toolSettings) dynamicMatcher(cfg split.Config, load func() *split.Library) func(string) bool {
+	route := t.routeMatcher(cfg, load)
+	return func(host string) bool { return route(host, "") }
+}
+func (t toolSettings) routeMatcher(cfg split.Config, load func() *split.Library) func(string, string) bool {
 	if t.Mode != "" && t.Mode != "rule" {
-		return func(string) bool { return false }
+		return func(string, string) bool { return false }
 	}
 	rules := make([]split.Rule, 0, len(t.Rules)+len(cfg.Rules))
 	for _, r := range t.Rules {
@@ -509,12 +557,15 @@ func (t toolSettings) dynamicMatcher(cfg split.Config, load func() *split.Librar
 		p   *split.Policy
 	}
 	var active atomic.Pointer[binding]
-	return func(h string) bool {
+	return func(h, domain string) bool {
 		lib := load()
 		v := active.Load()
 		if v == nil || v.lib != lib {
 			v = &binding{lib, split.NewWithLibrary(cfg, lib)}
 			active.Store(v)
+		}
+		if domain != "" {
+			return v.p.DirectResolved(domain, h)
 		}
 		return v.p.Direct(h)
 	}

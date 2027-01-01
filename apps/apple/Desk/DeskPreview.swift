@@ -44,7 +44,7 @@ struct DeskPreview: View {
       if !failed && !thread.id.isEmpty && !thread["closed"].flag {
         if mayTransfer {
           Button(tr("转交会话")) { transferring = true }
-            .buttonStyle(.borderedProminent).padding()
+            .fcAction(.primary).padding()
         } else if !thread["assigned"].flag && model.dutyState["seat_enabled"].flag {
           Button {
             let current = thread
@@ -52,7 +52,7 @@ struct DeskPreview: View {
           } label: {
             Text(thread["state"].string == "ai" ? tr("人工接管") : tr("接单"))
               .frame(maxWidth: .infinity)
-          }.buttonStyle(.borderedProminent).disabled(model.busy).padding().background(
+          }.fcAction(.primary).disabled(model.busy).padding().background(
             .regularMaterial)
         }
       }

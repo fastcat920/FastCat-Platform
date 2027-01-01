@@ -1,0 +1,540 @@
+/* Account service pages share the native client's measures at the normal text size. */
+.fcService,
+.memberShell:has(.memberSurface[data-service], .fcOrderDetail, .articlePage) {
+  --service-bg: light-dark(#fafbfd, #121318);
+  --service-card: light-dark(#fff, #1a1b20);
+  --service-stroke: light-dark(#eef0f4, #8e909c2e);
+  --service-ink: light-dark(#1a1b20, #e3e2e9);
+  --service-muted: light-dark(#60636d, #c4c6d0);
+  --service-accent: light-dark(#2a4d94, #b0c6ff);
+  --service-amount: light-dark(#2a4d94, white);
+}
+.memberShell:has(.memberSurface[data-service], .fcOrderDetail, .articlePage) {
+  background: var(--service-bg);
+  min-height: 100dvh;
+}
+.memberShell[data-subpage]:has(.memberSurface[data-service], .fcOrderDetail, .articlePage)
+  > main
+  > .title {
+  max-width: 760px;
+  margin: 0 auto;
+  background: var(--service-bg, var(--bg));
+}
+@media (max-width: 700px) {
+  .memberShell:has(.memberSurface[data-service], .fcOrderDetail, .articlePage) .title .memberSub {
+    flex: 1;
+  }
+  .memberShell:has(.memberSurface[data-service], .fcOrderDetail, .articlePage) .title .memberSub h1 {
+    text-align: center;
+    flex: 1;
+    font-size: 1.0625rem;
+  }
+}
+.fcService:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 760px;
+  margin-inline: auto;
+  padding-block: 12px 24px;
+  min-width: 0;
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--service-ink);
+  overflow-wrap: anywhere;
+  text-align: start;
+  container-type: inline-size;
+}
+.fcService * {
+  min-width: 0;
+}
+.fcService .fcGroup {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+.fcService .fcGroup > h3 {
+  margin: 0;
+  color: var(--service-muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.fcService .fcCard {
+  background: var(--service-card, var(--surface));
+  border: 1px solid var(--service-stroke, var(--border));
+  color: inherit;
+  box-shadow: none;
+  padding: 14px;
+  border-radius: 24px;
+  margin: 0;
+  line-height: inherit;
+}
+.fcService .fcEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  text-align: center;
+  min-height: 240px;
+  color: var(--service-muted);
+  font-size: 1rem;
+}
+.fcService .fcFoot,
+.fcService .fcMore {
+  text-align: center;
+  color: var(--service-muted);
+  font-size: 0.75rem;
+  min-height: 1px;
+}
+.fcService .fcFoot {
+  margin-top: 4px;
+}
+.fcService .fcGlyph {
+  display: inline-block;
+  vertical-align: middle;
+  stroke: none;
+}
+.fcService .good {
+  color: light-dark(#4caf50, #66bb6a);
+}
+.fcService .warn {
+  color: light-dark(#ff9800, #ffb74d);
+}
+.fcService .bad,
+.fcService .fcRemove {
+  color: light-dark(#f44336, #ef5350);
+}
+.fcService .info {
+  color: var(--service-muted);
+}
+.fcService .fcPill {
+  flex: none;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-size: 0.75rem;
+  padding: 4px 8px;
+  font-weight: 500;
+  border-radius: 8px;
+}
+.fcService.fcDevices {
+  gap: 10px;
+}
+.fcService .fcDeviceIntro {
+  margin-bottom: 6px;
+  display: flex;
+  padding: 16px;
+  align-items: center;
+  gap: 12px;
+}
+.fcDeviceIntro > span {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  color: var(--service-accent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.fcDeviceIntro > div {
+  display: grid;
+  gap: 4px;
+}
+.fcService strong {
+  font-size: 1rem;
+  font-weight: 600;
+}
+.fcService small {
+  display: block;
+  font-size: 0.8125rem;
+  font-weight: 400;
+  color: var(--service-muted);
+  line-height: 1.4;
+}
+.fcService .memberDevice {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fcService .fcDeviceIntro small,
+.fcService .memberDeviceHistory small {
+  font-size: 0.75rem;
+}
+.fcService .fcDeviceIntro small:first-of-type {
+  color: var(--service-ink);
+}
+.fcService .memberDevice .fcChips {
+  margin-block: 4px;
+}
+.fcService .memberDeviceHeading + .fcChips {
+  margin-block: 6px 0;
+}
+.fcService .memberDeviceHeading .fcPill {
+  font-weight: 600;
+}
+.fcService .memberDeviceHeading .fcPill.info {
+  color: var(--service-accent);
+}
+.fcService .memberDevice small {
+  font-size: 0.75rem;
+}
+.memberDeviceHeading,
+.fcChips {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.memberDeviceHeading strong {
+  flex: auto;
+  max-width: 100%;
+}
+.fcService .memberDeviceHeading .fcRemove,
+.fcService .fcNumber button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  margin: 0;
+  height: 44px;
+  width: 44px;
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  border-radius: 50%;
+}
+.fcChips span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--service-muted) 9%, transparent);
+  border-radius: 10px;
+}
+.fcChips span svg {
+  color: var(--service-muted);
+}
+.fcService .fcCurrent {
+  font-size: 0.75rem;
+  color: var(--service-accent);
+}
+.fcService .memberDeviceHistory {
+  margin-top: 6px;
+  padding: 16px;
+}
+.fcService .memberDeviceHistory summary {
+  display: grid;
+  align-items: center;
+  gap: 6px;
+  grid-template-columns: 1fr 24px;
+  cursor: pointer;
+  list-style: none;
+}
+.fcService .memberDeviceHistory summary::-webkit-details-marker {
+  display: none;
+}
+.fcService .memberDeviceHistory summary span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 1rem;
+}
+.fcService .memberDeviceHistory summary span svg {
+  color: var(--service-accent);
+}
+.fcService .memberDeviceHistory summary b {
+  font-size: 0.75rem;
+  background: color-mix(in srgb, var(--service-muted) 12%, transparent);
+  padding: 3px 8px;
+  color: var(--service-ink);
+  border-radius: 999px;
+  font-weight: 400;
+}
+.fcService .memberDeviceHistory summary > svg {
+  grid-column: 2;
+  grid-row: 1/3;
+  color: var(--service-muted);
+}
+.fcService .memberDeviceHistory[open] summary > svg {
+  transform: rotate(90deg);
+}
+.fcService .memberDeviceHistory .memberDevice {
+  margin-top: 12px;
+}
+.fcService .fcDay h2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 12px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  letter-spacing: normal;
+  color: var(--service-accent);
+}
+.fcStats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.fcStats div {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 4px;
+  text-align: center;
+}
+.fcStats span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.75rem;
+  color: light-dark(#007aff, #0a84ff);
+}
+.fcStats div:nth-child(2) span {
+  color: light-dark(#4caf50, #66bb6a);
+}
+.fcStats div:last-child span {
+  color: light-dark(#af52de, #bf5af2);
+}
+.fcStats b {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.875rem;
+}
+.fcService .guideEntries {
+  display: grid;
+  gap: 4px;
+  padding: 6px 16px;
+}
+.fcService .guideLink {
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 62px;
+  padding: 6px 0;
+  border-radius: 12px;
+  text-align: start;
+  color: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.fcService .guideLink > svg:first-child {
+  color: var(--service-accent);
+}
+.fcService .guideLink > svg:last-child {
+  color: #bcc3ce;
+}
+.fcService .guideLink > span {
+  flex: 1;
+  display: grid;
+  gap: 4px;
+}
+.fcService .guideLink strong {
+  font-weight: 400;
+}
+.fcService.articlePage h2 {
+  margin: 0;
+  font-size: 1.125rem;
+}
+.fcService .viewOrder {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  height: auto;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-weight: 400;
+}
+.fcOrderText {
+  display: grid;
+  gap: 6px;
+  flex: 1;
+  color: var(--service-muted);
+  font-size: 0.75rem;
+}
+.fcOrderText span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.fcOrderText strong {
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--service-ink);
+}
+.fcOrderStatus {
+  display: grid;
+  justify-items: end;
+  gap: 5px;
+}
+.fcOrderStatus .fcPill {
+  padding-block: 3px;
+}
+.fcOrderStatus b {
+  color: var(--service-accent);
+  font-weight: 500;
+  font-size: 0.875rem;
+}
+.fcService .viewOrder > svg {
+  color: var(--service-muted);
+}
+.fcService.fcOrderDetail {
+  gap: 16px;
+}
+.fcOrderDetail .fcCard {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+.fcOrderDetail .fcCard .line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  min-height: 0;
+  border: 0;
+  padding: 0;
+  font-size: 0.75rem;
+  color: var(--service-ink);
+  font-weight: 500;
+}
+.fcOrderDetail .line > span:first-child {
+  flex-shrink: 0;
+  max-width: 47%;
+}
+.fcOrderDetail .line .right {
+  color: var(--service-muted);
+  text-align: end;
+  font-weight: 500;
+  white-space: normal;
+}
+.fcOrderDetail .line .fcRefund {
+  color: light-dark(#2196f3, #42a5f5);
+}
+.fcOrderDetail .line b:not(.good) {
+  font-size: 0.875rem;
+  color: var(--service-amount);
+}
+.fcNumber {
+  display: inline-flex;
+  align-items: center;
+  user-select: text;
+  color: inherit;
+}
+.fcService .fcNumber button {
+  flex: none;
+  margin: -10px -12px -10px 0;
+  color: var(--service-accent);
+}
+.fcOrderDetail .fcTotal {
+  border-top: 1px solid var(--service-stroke);
+  padding-top: 12px;
+}
+.fcOrderDetail .fcTotal .line {
+  font-size: 0.875rem;
+}
+.fcOrderDetail .fcTotal .line b:not(.good) {
+  font-size: 1.125rem;
+}
+.fcService .fcPayStatus {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+}
+.fcService .fcPayStatus.good svg {
+  fill: currentColor;
+}
+.fcService .fcPayStatus.good svg path {
+  stroke: var(--service-card);
+}
+.fcService .fcPayStatus svg {
+  width: 34px;
+  height: 34px;
+  flex: none;
+}
+.fcService .fcPayStatus span {
+  display: block;
+  color: var(--service-muted);
+  margin-top: 6px;
+}
+.fcService .fcPayMethod {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 52px;
+  padding: 4px 12px;
+  font-size: 1rem;
+  color: inherit;
+  border: 1px solid var(--service-stroke);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.fcService .fcPayMethod:has(:checked) {
+  border-color: var(--service-accent);
+  background: color-mix(in srgb, var(--service-accent) 8%, transparent);
+}
+.fcService .fcPayMethod input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--service-accent);
+}
+.fcPayActions {
+  display: grid;
+  gap: 10px;
+}
+.fcService .fcPayActions :is(button, a) {
+  min-height: 48px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: normal;
+  text-align: center;
+  padding: 8px 16px;
+}
+.fcService .fcPayActions :is(button, a).primary {
+  color: white;
+  background: #4566ae;
+  box-shadow: none;
+}
+@media (hover: hover) {
+  .fcService :is(.guideLink, .fcRemove, .fcNumber button, .viewOrder):hover {
+    background: color-mix(in srgb, var(--service-accent) 6%, var(--service-card));
+  }
+}
+@container (max-width:19rem) {
+  .fcService .viewOrder {
+    display: grid;
+    grid-template-columns: 1fr 24px;
+  }
+  .fcOrderStatus {
+    grid-row: 2;
+    grid-column: 1;
+    display: grid;
+    justify-self: start;
+    gap: 5px;
+  }
+  .fcService .viewOrder > svg {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .fcStats {
+    grid-template-columns: 1fr;
+  }
+  .fcStats div {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+}

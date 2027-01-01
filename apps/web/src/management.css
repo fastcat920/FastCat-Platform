@@ -1,3 +1,26 @@
+/* Keep server and route actions reachable on narrow screens. */
+.adminShell .sectionTools:has(:is(.fleetToolbar, .nodeTools)) {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.adminShell .sectionTools :is(.fleetToolbar, .nodeTools) {
+  max-width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.nodeChecks {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.nodeChecks > span {
+  display: grid;
+  grid-template-columns: 70px minmax(0,1fr);
+  gap: 8px;
+}
+.nodeChecks b { color: var(--quiet); font-weight: 500; }
 .operatorRow {
   display: grid;
   min-width: 0;
@@ -196,6 +219,7 @@
   font-weight: 550;
   line-height: 1.5;
 }
+.memberEntry > span > small { display: block; margin-top: 4px; }
 .memberEntry {
   display: grid;
   gap: 4px;

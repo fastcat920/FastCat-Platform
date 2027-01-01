@@ -76,6 +76,16 @@ func (c EPay) Link(number string, cents int64) string {
 }
 
 func (c EPay) Verify(v url.Values) (int64, bool) {
+	return c.verify(v, ValidMerchantNumber(v.Get("out_trade_no")))
+}
+
+// VerifyFCBoard only verifies the historical 25-digit numbers produced by
+// FC-Board Helper::generateOrderNo. It cannot settle a native checkout.
+func (c EPay) VerifyFCBoard(v url.Values) (int64, bool) {
+	number := v.Get("out_trade_no")
+	return c.verify(v, len(number) == 25 && pidPattern.MatchString(number))
+}
+func (c EPay) verify(v url.Values, numberOK bool) (int64, bool) {
 	for k, items := range v {
 		if len(items) != 1 || !refPattern.MatchString(k) || strings.ContainsAny(items[0], "&\\\x00\r\n") {
 			return 0, false
@@ -86,7 +96,7 @@ func (c EPay) Verify(v url.Values) (int64, bool) {
 	if err != nil || !hmac.Equal(expected, sig) || !strings.EqualFold(v.Get("sign_type"), "MD5") ||
 		v.Get("pid") != c.PID || v.Get("trade_status") != "TRADE_SUCCESS" ||
 		c.Type != "" && v.Get("type") != c.Type ||
-		!ValidMerchantNumber(v.Get("out_trade_no")) || !refPattern.MatchString(v.Get("trade_no")) ||
+		!numberOK || !refPattern.MatchString(v.Get("trade_no")) ||
 		strings.HasPrefix(v.Get("trade_no"), "internal-") ||
 		v.Has("currency") && v.Get("currency") != "CNY" || !amountPattern.MatchString(v.Get("money")) {
 		return 0, false

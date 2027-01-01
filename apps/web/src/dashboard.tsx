@@ -1,3 +1,4 @@
+import { JobSummary } from './backup-admin'
 import { CopyValue } from './detail'
 import { MonitorButton } from './notification-monitor'
 import { timestamp as at } from './operators'
@@ -105,10 +106,10 @@ export function Dashboard() {
     [end, until] = usePageState('until', dateInput(now()))
   const range = { from: dateValue(start), until: dateValue(end, true) }
   const good = range.from && range.until > range.from
-  const { data, message } = useQuery<Report>(
-    '/v1/admin/workbench',
-    good ? range : { from: dateValue(dateInput(now())), until: dateValue(dateInput(now()), true) },
-  )
+  const { data, message } = useQuery<Report>('/v1/admin/workbench', {
+    ...(good ? range : { from: dateValue(dateInput(now())), until: dateValue(dateInput(now()), true) }),
+    task_preview: true,
+  })
   const f = data?.finance?.[0],
     m = data?.operator?.[0],
     s = data?.support?.[0]
@@ -124,11 +125,7 @@ export function Dashboard() {
       ['新增会员', m.registered, 'members', 'registered'],
     )
   if (s) stats.push(['当前接待', s.active, 'desk', 'mine'])
-  if (data?.issues)
-    stats.push(
-      ['未恢复告警', data.issues[0]?.total ?? 0, 'alerts'],
-      ['近期操作', data.tasks?.[0]?.total ?? 0, 'tasks'],
-    )
+  if (data?.issues) stats.push(['近期操作', data.tasks?.[0]?.total ?? 0, 'tasks'])
   const pending: [string, number, PageKey, string?][] = []
   if (f)
     pending.push(
@@ -138,7 +135,10 @@ export function Dashboard() {
     )
   if (m) pending.push(['在售套餐缺少启用线路', m.missing, 'plans', 'unbound'])
   if (s)
-    pending.push(['未读会话', s.unread, 'desk', 'unread'], ['等待接待', s.waiting, 'desk', 'waiting'])
+    pending.push(
+      ['我负责的未读会话', s.unread, 'desk', 'unread'],
+      ['等待接待', s.waiting, 'desk', 'waiting'],
+    )
   const actionable = pending.filter(([, count]) => count > 0)
   const shortcuts: PageKey[] = [
     'members',
@@ -157,6 +157,7 @@ export function Dashboard() {
     <div className="stack">
       <div className="viewHeading">
         <h2>工作概览</h2>
+        <JobSummary />
         <div className="actions">
           <select
             aria-label="统计日期"
@@ -196,28 +197,22 @@ export function Dashboard() {
       {!good ? <p role="alert">请检查统计日期</p> : message}
       {data && !!good && (
         <>
-          <div className="statStrip">
-            {stats.map(([label, value, key, filter]) => (
-              <button
-                className="statCell"
-                key={label}
-                onClick={() =>
-                  visit(key, {
-                    filter,
-                    ...(filter === 'paid' || filter === 'registered' || key === 'tasks' ? range : {}),
-                  })
-                }
-              >
-                <span>
-                  {label}
-                  <ArrowUpRight />
-                </span>
-                <strong>{value}</strong>
-              </button>
-            ))}
-          </div>
           <div className="dashboardGrid">
-            <Card title="待办事项" extra={<ClipboardList />}>
+            <Card
+              title="待办事项"
+              extra={
+                data.issues ? (
+                  <button
+                    className={data.issues.length ? 'danger' : undefined}
+                    onClick={() => visit('alerts')}
+                  >
+                    业务告警 · 未恢复 {data.issues[0]?.total ?? 0}
+                  </button>
+                ) : (
+                  <ClipboardList />
+                )
+              }
+            >
               {actionable.map(([title, count, key, filter]) => (
                 <Line key={title} label={title} onClick={() => visit(key, { filter })}>
                   <strong>{count}</strong>
@@ -243,16 +238,32 @@ export function Dashboard() {
                     ))}
                 </div>
               )}
-              {!pending.length && !data.issues?.length && <p>暂无待办事项</p>}
+              {!actionable.length && !data.issues?.length && <small>暂无待办事项</small>}
             </Card>
-            <Card title={can('tasks') ? '最近任务' : '常用入口'} extra={<ShieldCheck />}>
+            <Card
+              title={can('tasks') ? '任务进度' : '常用入口'}
+              extra={
+                can('tasks') ? (
+                  <button className="itemName" onClick={() => visit('tasks', range)}>
+                    查看全部
+                  </button>
+                ) : (
+                  <ShieldCheck />
+                )
+              }
+            >
               {can('tasks') ? (
                 <>
                   {data.tasks?.slice(0, 5).map((x) => (
                     <Line key={x.id} label={name(x)} onClick={() => visit('tasks', { id: x.id })}>
-                      {['failed', 'partial', 'verify'].includes(x.result)
-                        ? taskResults[x.result]
-                        : at(x.created)}
+                      <span
+                        className={
+                          ['failed', 'partial', 'verify'].includes(x.result) ? 'danger' : undefined
+                        }
+                      >
+                        {taskResults[x.result] || x.result}
+                      </span>
+                      <small>{at(x.created)}</small>
                     </Line>
                   ))}
                   {!data.tasks?.length && <Empty>该时段暂无任务</Empty>}
@@ -263,6 +274,26 @@ export function Dashboard() {
                   .map((k) => <Line key={k} label={titles[k]} onClick={() => visit(k)} />)
               )}
             </Card>
+          </div>
+          <div className="statStrip">
+            {stats.map(([label, value, key, filter]) => (
+              <button
+                className="statCell"
+                key={label}
+                onClick={() =>
+                  visit(key, {
+                    filter,
+                    ...(filter === 'paid' || filter === 'registered' || key === 'tasks' ? range : {}),
+                  })
+                }
+              >
+                <span>
+                  {label}
+                  <ArrowUpRight />
+                </span>
+                <strong>{value}</strong>
+              </button>
+            ))}
           </div>
           {can('tasks') && (
             <Card title="常用入口">
@@ -594,7 +625,10 @@ export function Tasks() {
   return (
     <div className="stack">
       {can('servers') && <OperationalTasks />}
-      <Card title="任务记录">
+      <Card
+        title="任务记录"
+        extra={can('systemJobs') && <button onClick={() => visit('systemJobs')}>查看定时任务</button>}
+      >
         {list.filter}
         {list.message}
         {list.data &&

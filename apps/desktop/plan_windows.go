@@ -41,7 +41,9 @@ func (v *winUI) formatPlan(c *widget) {
 		setEventMask  = 0x445
 		setSelection  = 0xb1
 	)
-	if v.brush != 0 {
+	if c.r.inCard() {
+		send.Call(c.hwnd, setBackground, 0, v.colors.card)
+	} else if v.brush != 0 {
 		send.Call(c.hwnd, setBackground, 0, v.bg)
 	}
 	sizes := [...]int32{240, 480, 408, 348, 295, 257, 221} // twips
@@ -53,6 +55,7 @@ func (v *winUI) formatPlan(c *widget) {
 		if r.Heading > 0 && r.Heading < len(sizes) {
 			f.height = sizes[r.Heading]
 		}
+		f.height = (f.height*int32(textPercent(v.textScale)) + 50) / 100
 		if r.Bold {
 			f.effects |= 1
 		}
@@ -78,7 +81,13 @@ func (v *winUI) formatPlan(c *widget) {
 		}
 		send.Call(c.hwnd, setSelection, uintptr(start), uintptr(end))
 		send.Call(c.hwnd, setFormat, 1, uintptr(unsafe.Pointer(&f)))
-		para := paragraphFormat{mask: 8, alignment: 3} // PFM_ALIGNMENT, PFA_CENTER
+		para := paragraphFormat{mask: 8, alignment: 1} // PFM_ALIGNMENT, PFA_LEFT
+		switch r.Align {
+		case "right":
+			para.alignment = 2
+		case "center":
+			para.alignment = 3
+		}
 		para.size = uint32(unsafe.Sizeof(para))
 		send.Call(c.hwnd, setParagraph, 0, uintptr(unsafe.Pointer(&para)))
 		start = end
@@ -110,6 +119,9 @@ func (v *winUI) planNotification(id, ptr uintptr) {
 	}
 	switch notification.code {
 	case 0x701: // EN_REQUESTRESIZE
+		if w := int(notification.bounds.right - notification.bounds.left); c.planWidth == 0 && w > 0 {
+			c.planWidth = w + v.dp(4)
+		}
 		if h := int(notification.bounds.bottom); h > 0 && h < 1<<20 {
 			c.h = h + v.dp(4)
 		}

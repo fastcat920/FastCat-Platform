@@ -90,7 +90,7 @@ func (s *Server) RunCloudMonitoring(ctx context.Context) {
 				log.Printf("cloud upload cleanup failed (%T)", err)
 			}
 			run, cancel := context.WithTimeout(ctx, 45*time.Second)
-			err := clouddesk.Tick(run, s.DB, s.Key.Seed())
+			err := s.TrackJob(ctx, "云资源监控", 30, func() error { return clouddesk.Tick(run, s.DB, s.Key.Seed()) })
 			cancel()
 			if err != nil && ctx.Err() == nil {
 				log.Printf("cloud monitoring failed (%T)", err)

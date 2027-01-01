@@ -1,10 +1,10 @@
+import { webLocale } from './web-language'
 import { Categories, Handle, orderPath, type Group } from './guide-order'
 import { AdminTable } from './admin-table'
 import { GuidePreview, groupGuides } from './guide-preview'
 import { RichEditor } from './rich-editor'
 import { EditorBar } from './ui'
 import { DownloadLink } from './download-link'
-import { ListFilter } from './list-tools'
 import { useHistorySearch } from './history-search'
 import { usePageState } from './page-state'
 import { Snippets, LinkCheck, guideUrl, internalLink } from './content-links'
@@ -13,22 +13,18 @@ import { Plus, Pencil, ClipboardList, Copy } from 'lucide-react'
 import { Preview, RichText } from './site'
 import { key } from './api'
 import type { Article } from './contracts'
-import { useApp, useLoad, useTask, Card, Modal, Empty, field, at, now } from './ui'
+import { useApp, useLoad, useTask, Card, Modal, Empty, field, now } from './ui'
 
 const scopes: Record<string, string> = { app: '客户端', web: '网页', all: '全部终端' }
 function localDate(stamp: number) {
   const when = new Date(stamp * 1000)
   return new Date(+when - when.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 }
-export const timestamp = (v: number) => new Date(v * 1000).toLocaleString('zh-CN', { hour12: false })
+export const timestamp = (v: number) => new Date(v * 1000).toLocaleString(webLocale, { hour12: false })
 
-export function Library({ section }: { section?: 'notice' | 'guide' | 'reply' }) {
-  if (!section) return <PublicGuides />
-  return <LibraryEditor section={section} />
-}
 type Entry = Article & { uses: number; guide_no?: number }
 type Impact = { titles: string[]; active: number; total: number; revision: string }
-function LibraryEditor({ section }: { section: 'notice' | 'guide' | 'reply' }) {
+export function Library({ section }: { section: 'notice' | 'guide' | 'reply' }) {
   const guide = section === 'guide'
   const categoryPath = guide
     ? '/v1/admin/content/guide-categories'
@@ -38,6 +34,7 @@ function LibraryEditor({ section }: { section: 'notice' | 'guide' | 'reply' }) {
   const { api, notify, reload, features } = useApp()
   const [category, chooseCategory] = usePageState('category', '')
   const [creatingCategory, createCategory] = useState(false)
+  const [inlineCategory, setInlineCategory] = useState<string>()
   const [manage, manageGroups] = useState(false)
   const groups = useLoad<Group[]>(guide ? orderPath : null)
   const [deleting, remove] = useState<{ item: Entry; impact: Impact }>()
@@ -114,6 +111,30 @@ function LibraryEditor({ section }: { section: 'notice' | 'guide' | 'reply' }) {
     const { uses, guide_no, ...a } = x
     select(a)
   }
+  async function saveCategory(input: string, inline: boolean) {
+    const name = input.trim()
+    if (!name || ['未分类', '所有分类'].includes(name)) {
+      notify('请填写有效的分类名称', true)
+      return
+    }
+    if (stored?.includes(name)) {
+      notify('分类已存在，请直接选择该分类', true)
+      return
+    }
+    await api.request(categoryPath, { name })
+    if (inline) {
+      select((current) => current && { ...current, category: name })
+      setInlineCategory(undefined)
+    } else {
+      if (replies) classify(name)
+      createCategory(false)
+    }
+    reload()
+    notify('已创建分类「' + name + '」')
+  }
+  function addCategory() {
+    if (inlineCategory !== undefined) run(() => saveCategory(inlineCategory, true))
+  }
   async function save(value: Article, revision?: string) {
     await api.request(replies ? '/v1/admin/support/replies' : '/v1/admin/content', {
       ...value,
@@ -146,7 +167,7 @@ function LibraryEditor({ section }: { section: 'notice' | 'guide' | 'reply' }) {
               )}
               <button
                 className="primary"
-                disabled={guide && !stored?.length}
+                disabled={guide && !stored}
                 onClick={() =>
                   select({
                     id: key(),
@@ -172,7 +193,7 @@ function LibraryEditor({ section }: { section: 'notice' | 'guide' | 'reply' }) {
         {guide && (
           <>
             {categoryError}
-            {stored && !stored.length && <small>请先新建文档分类，再创建文档。</small>}
+            {stored && !stored.length && <small>可在新建文档时直接创建分类。</small>}
             {groups.message}
             {manage && (
               <Categories
@@ -402,21 +423,7 @@ function LibraryEditor({ section }: { section: 'notice' | 'guide' | 'reply' }) {
       )}
       {creatingCategory && (
         <Modal title="新建分类" close={() => createCategory(false)} locked={busy}>
-          <form
-            className="stack"
-            onSubmit={submit(async (f) => {
-              const name = field(f, 'name')
-              if (!name || ['未分类', '所有分类'].includes(name)) {
-                notify('请填写有效的分类名称', true)
-                return
-              }
-              await api.request(categoryPath, { name })
-              if (replies) classify(name)
-              createCategory(false)
-              reload()
-              notify('已创建分类「' + name + '」')
-            })}
-          >
+          <form className="stack" onSubmit={submit((f) => saveCategory(field(f, 'name'), false))}>
             <label>
               分类名称
               <input name="name" maxLength={30} required autoFocus />
@@ -433,13 +440,17 @@ function LibraryEditor({ section }: { section: 'notice' | 'guide' | 'reply' }) {
         <Modal
           wide
           title={(doc.revision ? '编辑' : '新建') + name}
-          close={() => select(undefined)}
+          close={() => {
+            setInlineCategory(undefined)
+            select(undefined)
+          }}
           locked={busy}
         >
           <div className="editSplit">
             <form
               className="stack"
               onSubmit={submit(async (f) => {
+                if (inlineCategory !== undefined) return
                 const value = {
                   ...doc,
                   locale: field(f, 'locale'),
@@ -476,41 +487,72 @@ function LibraryEditor({ section }: { section: 'notice' | 'guide' | 'reply' }) {
                 await save(value)
               })}
             >
-              {guide && (
-                <label>
-                  文档分类
-                  <select
-                    required
-                    value={doc.category || ''}
-                    onChange={(e) => select({ ...doc, category: e.target.value })}
-                  >
-                    <option value="" disabled>
-                      请选择分类
-                    </option>
-                    {(stored || []).map((c) => (
-                      <option key={c}>{c}</option>
-                    ))}
-                  </select>
-                </label>
+              {(guide || replies) && (
+                <>
+                  <div className="inlineCategory">
+                    <label>
+                      {guide ? '文档分类' : '回复分类'}
+                      <select
+                        required={guide}
+                        disabled={busy || inlineCategory !== undefined}
+                        value={doc.category || ''}
+                        onChange={(e) => select({ ...doc, category: e.target.value })}
+                      >
+                        <option value="" disabled={guide}>
+                          {guide ? '请选择分类' : '未分类'}
+                        </option>
+                        {Array.from(new Set([...(stored ?? []), doc.category]))
+                          .filter((c) => c && c !== '未分类')
+                          .map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                    {inlineCategory === undefined && (
+                      <button type="button" disabled={busy} onClick={() => setInlineCategory('')}>
+                        <Plus />
+                        新建分类
+                      </button>
+                    )}
+                  </div>
+                  {inlineCategory !== undefined && (
+                    <div className="inlineCategory">
+                      <label>
+                        分类名称
+                        <input
+                          autoFocus
+                          value={inlineCategory}
+                          disabled={busy}
+                          maxLength={30}
+                          onChange={(e) => setInlineCategory(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing) return
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              addCategory()
+                            }
+                          }}
+                        />
+                      </label>
+                      <button type="button" disabled={busy} onClick={() => setInlineCategory(undefined)}>
+                        取消新建
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || !inlineCategory.trim()}
+                        onClick={addCategory}
+                      >
+                        保存分类
+                      </button>
+                      {replies && <small>分类名称对所有坐席可见，个人回复仍仅自己可见。</small>}
+                    </div>
+                  )}
+                </>
               )}
               {replies && (
                 <>
-                  <label>
-                    回复分类
-                    <select
-                      value={doc.category || ''}
-                      onChange={(e) => select({ ...doc, category: e.target.value })}
-                    >
-                      <option value="">未分类</option>
-                      {categories
-                        .filter((c) => c !== '未分类')
-                        .map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
                   <label>
                     回复范围
                     <select
@@ -633,7 +675,7 @@ function LibraryEditor({ section }: { section: 'notice' | 'guide' | 'reply' }) {
                     : '按所选终端和时间公开，留空立即生效。取消勾选并保存可下线。'}
               </small>
               <EditorBar busy={busy}>
-                <button className="primary" disabled={busy}>
+                <button className="primary" disabled={busy || inlineCategory !== undefined}>
                   保存内容
                 </button>
               </EditorBar>
@@ -670,9 +712,7 @@ function LibraryEditor({ section }: { section: 'notice' | 'guide' | 'reply' }) {
               disabled={busy}
               onClick={() =>
                 run(async () => {
-                  const current = confirm
-                  ask(undefined)
-                  await save(current.value, current.impact.revision)
+                  await save(confirm.value, confirm.impact.revision)
                 })
               }
             >
@@ -685,43 +725,6 @@ function LibraryEditor({ section }: { section: 'notice' | 'guide' | 'reply' }) {
   )
 }
 
-function PublicGuides() {
-  const { data, message } = useLoad<Article[]>('/v1/public/articles/web', 60000, true)
-  const [query, find] = useState('')
-  const items = data?.filter(
-    (x) =>
-      x.kind === 'guide' && (x.title + ' ' + x.body).toLowerCase().includes(query.trim().toLowerCase()),
-  )
-  return (
-    <Card title="使用指南">
-      {message}
-      <ListFilter result={items && '共 ' + items.length + ' 条'}>
-        <input
-          type="search"
-          aria-label="搜索内容"
-          placeholder="按标题或正文查找"
-          value={query}
-          onChange={(e) => find(e.target.value)}
-        />
-      </ListFilter>
-      {items?.length === 0 && <Empty>{query ? '没有匹配的内容' : '暂无内容'}</Empty>}
-      {groupGuides(items).map(([name, list]) => (
-        <div key={name} className="publicGuideGroup">
-          <h3>{name}</h3>
-          {list.map((x) => (
-            <details key={x.id} className="entry">
-              <summary>{x.title}</summary>
-              <small>
-                {at(x.updated)} · 第 {x.revision} 版
-              </small>
-              <GuidePreview body={x.body} />
-            </details>
-          ))}
-        </div>
-      ))}
-    </Card>
-  )
-}
 function ReferenceGuides() {
   const h = useHistorySearch<Article>(
     '/v1/admin/support/snippets',

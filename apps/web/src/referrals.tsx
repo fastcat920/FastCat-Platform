@@ -138,13 +138,6 @@ export function ReferralCenter({ email = '' }: { email?: string }) {
       : []
   const tools = (
     <>
-      <div className="networkTabs" aria-label="邀请记录分类">
-        {(Object.keys(tabs) as View[]).map((v) => (
-          <button key={v} aria-pressed={v === view} onClick={() => go(v, target.email)}>
-            {tabs[v]}
-          </button>
-        ))}
-      </div>
       <ClientFeatures marketing />
       {policy.data && (
         <button className="primary" onClick={() => show(policy.data)}>
@@ -160,23 +153,6 @@ export function ReferralCenter({ email = '' }: { email?: string }) {
       {policy.message}
       {summary && (
         <div className="marketSummary">
-          <span>
-            有效 / 总邀请
-            <strong>
-              {summary.valid} / {summary.linked}
-            </strong>
-          </span>
-          <span>
-            待结算<strong>{money(summary.pending)}</strong>
-          </span>
-          <span>
-            累计已结算<strong>{money(summary.earned)}</strong>
-          </span>
-          {summary.debt > 0 && (
-            <span>
-              退款待抵扣<strong>{money(summary.debt)}</strong>
-            </span>
-          )}
           {policy.data && (
             <span>
               默认 {modeText(policy.data.all_orders, policy.data.options?.kinds)} {policy.data.bp / 100}%
@@ -186,11 +162,45 @@ export function ReferralCenter({ email = '' }: { email?: string }) {
                 : '即时结算'}
             </span>
           )}
+          <span>
+            待结算<strong>{money(summary.pending)}</strong>
+          </span>
+          <span>
+            有效 / 总邀请
+            <strong>
+              {summary.valid} / {summary.linked}
+            </strong>
+          </span>
+          <span>
+            累计已结算<strong>{money(summary.earned)}</strong>
+          </span>
+          {summary.debt > 0 && (
+            <span>
+              退款待抵扣<strong>{money(summary.debt)}</strong>
+            </span>
+          )}
         </div>
       )}
     </>
   )
-  const props = { view, initial, tools, overview }
+  const props = {
+    view,
+    initial,
+    tools,
+    overview: (
+      <>
+        <small>全站概览</small>
+        {overview}
+        <div className="networkTabs" aria-label="邀请记录分类">
+          {(Object.keys(tabs) as View[]).map((v) => (
+            <button key={v} aria-pressed={v === view} onClick={() => go(v, target.email)}>
+              {tabs[v]}
+            </button>
+          ))}
+        </div>
+      </>
+    ),
+  }
   const key = view + ':' + target.email + ':' + (target.order || '')
   return (
     <>
@@ -327,6 +337,7 @@ function RemoteTable<T>({
   const rows = data?.slice(0, 50) || []
   return (
     <Card title="邀请返佣" extra={<div className="actions marketTools">{tools}</div>}>
+      {overview}
       <FieldFilter
         result={rows && '本页 ' + rows.length + ' 条'}
         fields={fields}
@@ -336,8 +347,6 @@ function RemoteTable<T>({
           move(0)
         }}
       />
-      <small>全站概览</small>
-      {overview}
       <strong>
         {tabs[view]} · {conditions.length ? '当前筛选' : '全站'}
       </strong>
@@ -345,6 +354,7 @@ function RemoteTable<T>({
       {rows.length ? (
         <AdminTable
           label={tabs[view]}
+          secondary={view === 'promoters' ? ['邀请码', '累计结算', '有效 / 邀请'] : []}
           columns={columns}
           items={rows}
           rowKey={(x) => rowKey(x, rows.indexOf(x))}

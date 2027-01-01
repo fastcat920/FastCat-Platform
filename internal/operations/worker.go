@@ -148,7 +148,13 @@ func (w Worker) Run(ctx context.Context) error {
 	for {
 		now := time.Now().Unix()
 		if now >= scanAt {
-			if e := w.Observe(ctx, now); e != nil {
+			started := time.Now()
+			e := w.Observe(ctx, now)
+			// Report only the fixed worker heartbeat. Never grant access to backup data.
+			if ctx.Err() == nil {
+				_, _ = w.DB.Exec(ctx, "UPDATE worker_heartbeat SET observed=$1,elapsed=$2,failures=CASE WHEN $3 THEN failures+1 ELSE 0 END", time.Now().UnixMilli(), time.Since(started).Milliseconds(), e != nil)
+			}
+			if e != nil {
 				return e
 			}
 			scanAt = now + 15

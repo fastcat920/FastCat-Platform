@@ -1,4 +1,13 @@
 {
-  "colors":{"brand":"#284CCA","success":"#048569","text":"#16223A","secondary":"#566982","background":"#F4F6FB","night":"#10141D"},
-  "labels":{"home":"首页","store":"商店","invite":"邀请","account":"我的","orders":"订单记录","devices":"设备管理","support":"在线客服","inbox":"消息中心","plans":"查看套餐","routes":"选择线路","auto":"自动选择","group":"分组优选","fixed":"指定线路","connected":"已连接","offline":"未连接"}
+  "colors":{"brand":"#4566AE","attention":"#CC1F36","success":"#048569","text":"#16223A","secondary":"#566982","background":"#F4F6FB","night":"#10141D"},
+  "labels":{"home":"首页","store":"商店","invite":"邀请","account":"我的","orders":"订单记录","devices":"设备管理","support":"在线客服","inbox":"消息中心","plans":"查看套餐","routes":"选择线路","auto":"自动选择","group":"选择组","fixed":"手动指定","connected":"已连接","offline":"未连接"},
+  "interaction": {"toastMs":2000,"feedbackMs":180,"pageMs":300,"panelMs":260,"dialogMs":200,"errorMs":4600},
+  "feedback": {"code":"邀请码已复制","link":"邀请链接已复制","order":"订单号已复制","email":"邮箱已复制","copied":"已复制","failed":"复制失败"},
+  "presentation": {"textPercent":125, "planMin":304, "planMax":420, "tvPlanMin":508, "tvPlanMax":700},
+  "android": {"action":48},
+  "layout": {
+    "phone":   {"action":52,"medium":40,"small":32,"icon":44,"menu":54,"detail":66,"node":62,"info":146,"feature":68,"description":72,"gap":12},
+    "desktop": {"action":44,"medium":36,"small":32,"icon":40,"menu":48,"detail":62,"node":62,"info":104,"feature":68,"description":72,"gap":12},
+    "tv":      {"action":80,"medium":72,"small":64,"icon":72,"menu":80,"detail":96,"node":96,"info":166,"feature":112,"description":108,"gap":24}
+  }
 }

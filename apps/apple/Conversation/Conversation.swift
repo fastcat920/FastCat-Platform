@@ -9,19 +9,76 @@ import UniformTypeIdentifiers
   private typealias ChatPhoto = UIImage
   extension Image { fileprivate init(chatPhoto: UIImage) { self.init(uiImage: chatPhoto) } }
 #endif
-private struct ChatViewport: PreferenceKey {
-  struct Metrics: Equatable {
-    var height: CGFloat = 0
-    var bottom: CGFloat = 0
-  }
-  static let defaultValue = Metrics()
-  static func reduce(value: inout Metrics, nextValue: () -> Metrics) {
-    let next = nextValue()
-    if next.height > 0 { value.height = next.height }
-    if next.bottom != 0 { value.bottom = next.bottom }
-  }
+private struct ChatViewport: Equatable {
+  let height: CGFloat
+  let visible: Bool
+  // Also observe equal-height swaps between optimistic and confirmed bubbles.
+  let lastSequence: Int
+  let sending: String?
 }
+private struct ChatRows: RandomAccessCollection {
+  let rows: [Value]
+  var startIndex: Int { rows.startIndex }
+  var endIndex: Int { rows.endIndex }
+  subscript(_ index: Int) -> (offset: Int, element: Value) { (index, rows[index]) }
+}
+
+#if os(iOS)
+  private typealias ChatStack<Content: View> = LazyVStack<Content>
+  private let chatControlOutset: CGFloat = 10
+
+  struct ChatCircle: ButtonStyle {
+    var send = false
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+      let active = send && enabled
+      configuration.label
+        .font(.system(size: 21, weight: send ? .semibold : .regular))
+        .foregroundStyle(active ? Color.white : enabled ? Color.primary : Color.secondary)
+        .frame(width: 44, height: 44)
+        .background(FCGlassSurface(fill: active ? Color.fast : nil,
+          pressed: configuration.isPressed))
+        .contentShape(Circle())
+        .scaleEffect(configuration.isPressed && !reduceMotion ? 1.04 : 1)
+        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.78), value: configuration.isPressed)
+    }
+  }
+
+  struct ChatJumpButton: View {
+    let count: Int
+    let returning: Bool
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    var body: some View {
+      Button(action: action) { Image(systemName: "chevron.down") }
+        .buttonStyle(ChatCircle())
+        .overlay(alignment: .top) {
+          if count > 0 {
+            Text(verbatim: count > 99 ? "99+" : String(count))
+              .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+              .foregroundStyle(.white).fixedSize()
+              .padding(.horizontal, 5).frame(minWidth: 20, minHeight: 20)
+              .background(Color.fast, in: Capsule())
+              .overlay(Capsule().stroke(Color(uiColor: .systemBackground), lineWidth: 2))
+              .offset(y: -7).allowsHitTesting(false).accessibilityHidden(true)
+              .transition(reduce ? .identity : .scale(scale: 0.7).combined(with: .opacity))
+          }
+        }
+        .animation(reduce ? nil : .easeOut(duration: 0.2), value: min(count, 100))
+        .accessibilityLabel(returning ? tr("返回引用位置") : tr("查看最新消息"))
+        .accessibilityValue(count > 0 ? tr("{0} 条新消息", count) : "")
+        .accessibilityIdentifier("chat.latest")
+    }
+  }
+#else
+  private typealias ChatStack<Content: View> = VStack<Content>
+#endif
+
 struct Conversation: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let api: API
   var seatID: String = ""
   var seatCapabilities: Set<String> = []
@@ -37,13 +94,15 @@ struct Conversation: View {
     @State private var tool: DeskTool?
     @State private var note = ""
   #else
+    #if os(iOS)
+      @Environment(\.dynamicTypeSize) private var chatTextSize
+    #endif
     @State private var handoff = CustomerHandoff()
-    @State private var ratingRound: Int?
   #endif
   var takeDiagnostic: () -> String = { "" }
   var refresh: (Value) -> Void = { _ in }
   var failed: (Error) -> Void
-  var onRead: () -> Void = {}
+  var onUnreadChange: (Int) -> Void = { _ in }
   var done: () -> Void = {}
 
   @Environment(\.scenePhase) private var phase
@@ -51,50 +110,132 @@ struct Conversation: View {
   @State private var feed = [Value]()
   @State private var retry = false
   @State private var live = false
+  @State private var verified = false
+  @State private var slowSync = false
+  #if !FCP_DESK
+    @State private var localLoaded = false
+    @State private var restoredDraftID: String?
+    @State private var diagnosticDraft = false
+  #endif
   @State private var busy = false
   @State private var selectingLog = false
   @State private var pending = ChatDraft()
   @State private var operationError = ""
   @State private var history = false
   @State private var assistanceOpen = false
+  @State private var remoteState = Value.none
+  @State private var remoteOpen = false
   @State private var permit = ""
   @State private var approving = Value.none
   @State private var lastPrompt = 0
+  @State private var promptTask: Task<Void, Never>?
   @State private var checkResult = ""
   @State private var confirmation = ""
   @State private var refreshed = false
   @State private var viewportHeight: CGFloat = 0
   @State private var atTail = true
-  @State private var unreadBelow = 0
+  private var initialAnchor: UnitPoint {
+    #if os(iOS)
+      // The first page can mount before we finish loading the unread pages.
+      let tail = reading.initiallyAtTail ?? (chat["unread"].int == 0)
+      return tail ? .bottom : .top
+    #else
+      return .bottom
+    #endif
+  }
+  private var followLatest: Bool {
+    #if os(iOS)
+      followKeyboardOpen || followKeyboardClose || tailFollow.active || reading.mayFollowTail(placed: placed, atTail: atTail)
+    #else
+      atTail
+    #endif
+  }
+  #if os(iOS)
+    @State private var tailFollow = ChatTailFollow()
+    @State private var followKeyboardOpen = false
+    @State private var followKeyboardClose = false
+    private var tailRequest: ChatTailFollow.Request? {
+      phase == .active ? tailFollow.request(sending: outgoing?.serial) : nil
+    }
+    @State private var reading = ChatReadWindow()
+    @State private var visibleRows = ChatVisibleRange()
+    @State private var photoCovered = false
+    @State private var placed = false
+    @State private var returnPath = ChatQuotePath()
+    @State private var historyStart = CGRect.zero
+    @State private var historySecond = CGRect.zero
+    private struct HistoryPosition: Equatable {
+      let head: Int
+      let sequence: Int
+      let anchor: CGFloat
+    }
+    @State private var restoreStart: HistoryPosition?
+    @State private var sending = false
+    @State private var failedPosts = [ChatDraft]()
+    private var unreadBelow: Int { reading.badge }
+    private var readableSequence: Int? {
+      reading.receipt(visible: visibleRows, allowed: phase == .active && !obscured && !retry
+        && placed && controlsHeight > 0 && verified && !chat.id.isEmpty)
+    }
+  #else
+    @State private var jump = 0
+    @State private var unseenSequences = [Int]()
+    private var unreadBelow: Int { unseenSequences.count }
+  #endif
   @State private var outgoing: ChatDraft?
+  @State private var controlsHeight: CGFloat = 0
   @State private var accepted = 0
-  @State private var jump = 0
   @State private var highlight = 0
   @State private var locate = 0
   @State private var locating = false
   #if os(iOS)
-    @State private var emoji = false
-    @State private var dockInset: CGFloat = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var editorHeight: CGFloat = 40
-    @State private var dismissal = 0
-    @State private var toggle = 0
+    @State private var dock = ChatDock()
+    @State private var editor = ChatEditorHandle()
 
     private func dismissComposer() {
-      emoji = false
-      dismissal += 1
+      editor.emoji?.resignFirstResponder()
+      editor.view?.resignFirstResponder()
+      dock.endEditing()
+    }
+
+    private func showKeyboard() {
+      // Capture the size before UIKit starts replacing the emoji input view.
+      dock.returnToText(available: viewportHeight + controlsHeight)
+      if editor.view?.becomeFirstResponder() != true { dock.endEditing() }
+    }
+
+    private func togglePanel() {
+      if dock.emoji {
+        showKeyboard()
+      } else {
+        guard let input = editor.view, let window = input.window else { return }
+        if input.isFirstResponder {
+          dock.measure(window.keyboardLayoutGuide.layoutFrame, in: window.bounds,
+            language: input.textInputMode?.primaryLanguage)
+        }
+        let height = dock.showEmoji(in: window.bounds, bottomInset: window.safeAreaInsets.bottom,
+          replacingTextAt: input.isFirstResponder ? viewportHeight + controlsHeight : nil)
+        if editor.emoji?.present(height: height) != true { dock.endEditing() }
+      }
     }
   #endif
   @State private var lastSeen = 0
+  @State private var acknowledging = false
+  @State private var retryReceipt = false
   var desk: Bool { !seatID.isEmpty }
   var now: Int { Int(Date().timeIntervalSince1970) }
   var canInspect: Bool { chat["diagnose_until"].int > now }
   var canRefresh: Bool { chat["refresh_until"].int > now }
   private var obscured: Bool {
+    if remoteOpen { return true }
+    #if os(iOS)
+      if photoCovered || selectingLog || !operationError.isEmpty || !confirmation.isEmpty { return true }
+    #endif
     #if FCP_DESK
-      detailPresented || tool != nil
+      return detailPresented || tool != nil
     #else
-      false
+      return assistanceOpen || !permit.isEmpty || !checkResult.isEmpty
     #endif
   }
   private struct PollState: Equatable {
@@ -102,7 +243,10 @@ struct Conversation: View {
     let covered: Bool
   }
   var viewing: String {
-    phase == .active && !retry && !obscured && atTail && !chat["closed"].flag ? chat.id : ""
+    #if os(iOS)
+      guard placed else { return "" }
+    #endif
+    return verified && phase == .active && !retry && !obscured && atTail && !chat["closed"].flag ? chat.id : ""
   }
   func reportPresence(_ id: String, _ visible: Bool) async {
     guard !id.isEmpty else { return }
@@ -110,9 +254,9 @@ struct Conversation: View {
   }
   var body: some View {
     VStack(spacing: 12) {
-      if chat.id.isEmpty && !retry { ProgressView() }
-      if retry { Button(tr("消息同步失败，点此重试")) { Task { await read() } } }
-      if !chat.id.isEmpty {
+      if desk && chat.id.isEmpty && !retry { ProgressView() }
+      if retry { Button(tr("消息同步失败，点此重试")) { Task { await read() } }.fcAction(.secondary, size: .small) }
+      if !chat.id.isEmpty || !desk {
         #if !FCP_DESK
           #if os(iOS)
             VStack(alignment: .leading, spacing: 10) { memberTools }
@@ -122,7 +266,7 @@ struct Conversation: View {
                   dismissComposer()
                 }
               )
-              .font(.subheadline).buttonStyle(.bordered).controlSize(.small)
+              .font(.subheadline)
             Divider()
           #else
             memberTools
@@ -136,24 +280,15 @@ struct Conversation: View {
               refreshed = false
             }
         }
-        timeline
-          #if os(iOS)
-            .contentShape(Rectangle())
-            .simultaneousGesture(
-              TapGesture().onEnded {
-                dismissComposer()
-              })
+        #if os(iOS)
+          floatingTimeline
+        #else
+          timeline(bottomExtension: 0)
+          #if FCP_DESK
+            deskTools
           #endif
-        #if FCP_DESK
-          deskTools
-            #if os(iOS)
-              .simultaneousGesture(
-                TapGesture().onEnded {
-                  dismissComposer()
-                })
-            #endif
+          composer
         #endif
-        composer
       }
     }
     .padding(.horizontal, 18).padding(.vertical, 10)
@@ -161,8 +296,18 @@ struct Conversation: View {
       .interactiveDismissDisabled()
     #endif
     #if os(iOS)
-      .padding(.bottom, dockInset)
-      .ignoresSafeArea(.keyboard, edges: .bottom)
+      #if FCP_DESK
+        // One continuous surface behind both the transcript and floating controls.
+        .background {
+          LinearGradient(colors: [Color.accentColor.opacity(0.025), Color.accentColor.opacity(0.085)],
+            startPoint: .topLeading, endPoint: .bottomTrailing)
+            .ignoresSafeArea(edges: [.horizontal, .bottom])
+            .allowsHitTesting(false)
+        }
+      #else
+        // Keep the composer and transcript on the sheet while recent messages load.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      #endif
       .background(
         Color.clear.contentShape(Rectangle()).onTapGesture {
           dismissComposer()
@@ -174,9 +319,35 @@ struct Conversation: View {
     .onAppear {
       let draft = takeDiagnostic()
       if !desk && pending.empty && !draft.isEmpty && draft.utf8.count <= 6000 {
+        #if !FCP_DESK
+          diagnosticDraft = true
+        #endif
         pending.edit(draft)
       }
     }
+    #if os(iOS)
+      .onPreferenceChange(ChatPhotoCover.self) { photoCovered = $0 }
+      .task(id: readableSequence) {
+        guard let target = readableSequence else { return }
+        // Coalesce a fling. A cover or changed range cancels this work.
+        do { try await Task.sleep(nanoseconds: 120_000_000) } catch { return }
+        guard !Task.isCancelled, readableSequence == target else { return }
+        await acknowledgeVisibleMessages()
+      }
+    #endif
+    #if !FCP_DESK
+      .task(id: pending.serial) {
+        guard localLoaded, !chat.id.isEmpty else { return }
+        do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }
+        if !Task.isCancelled { saveMemberDraft() }
+      }
+      .task(id: live) {
+        slowSync = false
+        guard live, !verified else { return }
+        do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+        if !Task.isCancelled, live, !verified { slowSync = true }
+      }
+    #endif
     .task(id: PollState(phase: phase, covered: obscured)) {
       guard phase == .active else { return }
       #if FCP_DESK
@@ -195,9 +366,11 @@ struct Conversation: View {
           await read()
         }
       #else
+        if !localLoaded { await restoreMemberChat() }
         while !Task.isCancelled {
           await read()
-          await api.waitForChat(fallback: 3)
+          if Task.isCancelled { return }
+          await api.waitForChat(fallback: 2, activeChat: true)
         }
       #endif
     }
@@ -213,8 +386,12 @@ struct Conversation: View {
       if !previous.isEmpty { Task { await reportPresence(previous, false) } }
     }
     .onDisappear {
+      #if !FCP_DESK
+        promptTask?.cancel()
+        saveMemberDraft()
+      #endif
       let id = chat.id
-      Task { await reportPresence(id, false) }
+      if verified { Task { await reportPresence(id, false) } }
     }
     .alert(
       tr("提示"),
@@ -276,6 +453,8 @@ struct Conversation: View {
 
   #if !FCP_DESK
     private var memberStatus: String {
+      if slowSync && !verified && chat.id.isEmpty { return tr("正在同步消息…") }
+      if chat.id.isEmpty { return tr("在线客服") }
       if chat["closed"].flag { return tr("会话已结束，可以发消息重新咨询") }
       if chat["assigned"].flag {
         let owner = chat["owner"].string
@@ -286,7 +465,7 @@ struct Conversation: View {
       return chat["state"].string == "waiting" || chat["latest"].int > 0
         ? tr("已排队，等待人工客服接待") : tr("请描述遇到的问题")
     }
-    @ViewBuilder private var memberTools: some View {
+    private var memberIdentity: some View {
       HStack(spacing: 10) {
         if chat["assigned"].flag, !chat["closed"].flag,
           let bytes = Data(base64Encoded: chat["owner_avatar"].string), !bytes.isEmpty,
@@ -301,65 +480,79 @@ struct Conversation: View {
         }
         VStack(alignment: .leading, spacing: 3) {
           Text(memberStatus).font(.subheadline.weight(.semibold)).lineLimit(2)
-          if canInspect || canRefresh {
+          if slowSync && !verified && !chat.id.isEmpty {
+            Text(tr("正在同步消息…")).font(.caption).foregroundStyle(.secondary)
+          } else if canInspect || canRefresh {
             Text(canInspect && canRefresh ? tr("已允许查询和刷新") : canInspect ? tr("已允许信息查询") : tr("已允许刷新一次"))
               .font(.caption).foregroundStyle(.secondary)
           }
         }
-        Spacer(minLength: 0)
-        if CustomerHandoff.available(in: chat) {
-          Button(handoff.phase == .failed ? tr("重试转人工") : tr("转人工")) {
-            Task { await requestHuman() }
-          }.disabled(busy || handoff.phase == .refreshing || handoff.phase == .submitting)
-        }
-        if chat["member"].flag && (chat["assigned"].flag || automated) && !chat["closed"].flag {
-          Button { assistanceOpen = true } label: {
-            Label(chat["assigned"].flag ? tr("授权管理") : tr("智能排查"), systemImage: "checkmark.shield")
-              .labelStyle(.titleOnly).fixedSize()
-          }.disabled(busy || retry)
-            .confirmationDialog(tr("排查协助"), isPresented: $assistanceOpen, titleVisibility: .visible) {
-              if automated {
-                Button(tr("检查套餐和线路")) { request("check") }
-                Button(tr("刷新本机线路")) { request("local") }
-              } else if chat["assigned"].flag {
-                Button(canInspect ? tr("撤销诊断授权") : tr("允许信息查询")) {
-                  request("diagnose", granted: canInspect)
-                }
-                Button(canRefresh ? tr("撤销刷新授权") : tr("允许刷新一次")) {
-                  request("refresh", granted: canRefresh)
-                }
-              }
-              Button(tr("取消"), role: .cancel) {}
-            } message: { Text(assistanceStatus) }
-        }
-      }.frame(maxWidth: .infinity, alignment: .leading)
-      if pending.text.isEmpty && !busy && automated {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack {
-            ForEach([tr("当前套餐"), tr("剩余流量"), tr("订单记录")], id: \.self) { query in
-              Button(query) { field.wrappedValue = query }
-            }
-          }
-        }
       }
-      if chat["closed"].flag, chat["rating"].int > 0 {
-        Text(tr("本次评价 · {0}/5", String(chat["rating"].int))).font(.footnote)
-      } else if chat["closed"].flag && chat["can_rate"].flag {
-        Button(tr("评价本次服务")) { ratingRound = chat["round"].int }
-          .disabled(busy)
-          .confirmationDialog(
-            tr("请选择评分，提交后不可修改"),
-            isPresented: Binding(
-              get: { ratingRound != nil }, set: { if !$0 { ratingRound = nil } }),
-            titleVisibility: .visible, presenting: ratingRound
-          ) { round in
-            ForEach((1...5).reversed(), id: \.self) { score in
-              Button(String(repeating: "★", count: score) + "  \(score)/5") {
-                Task { await rate(score, round: round) }
+    }
+
+    @ViewBuilder private var memberActions: some View {
+      if CustomerHandoff.available(in: chat) {
+        Button(handoff.phase == .failed ? tr("重试转人工") : tr("转人工")) {
+          Task { await requestHuman() }
+        }.fcAction(.secondary, size: .small, loading: handoff.phase == .refreshing || handoff.phase == .submitting)
+          .disabled(busy || handoff.phase == .refreshing || handoff.phase == .submitting)
+      }
+      if chat["member"].flag && !chat["closed"].flag && (automated || (chat["assigned"].flag && (canInspect || canRefresh))) {
+        Button { assistanceOpen = true } label: {
+          Label(chat["assigned"].flag ? tr("授权管理") : tr("智能排查"), systemImage: "checkmark.shield")
+            .labelStyle(.titleOnly).fixedSize(horizontal: false, vertical: true)
+        }.fcAction(.neutral, size: .small).disabled(busy || retry)
+          .confirmationDialog(tr("排查协助"), isPresented: $assistanceOpen, titleVisibility: .visible) {
+            if automated {
+              Button(tr("检查套餐和线路")) { request("check") }
+              Button(tr("刷新本机线路")) { request("local") }
+            } else if chat["assigned"].flag {
+              if canInspect {
+                Button(tr("撤销诊断授权")) { request("diagnose", granted: true) }
+              }
+              if canRefresh {
+                Button(tr("撤销刷新授权")) { request("refresh", granted: true) }
               }
             }
             Button(tr("取消"), role: .cancel) {}
+          } message: { Text(assistanceStatus) }
+      }
+    }
+
+    private var inlineMemberHeader: some View {
+      HStack(spacing: 10) {
+        memberIdentity
+        Spacer(minLength: 0)
+        memberActions
+      }
+    }
+
+    @ViewBuilder private var memberHeader: some View {
+      #if os(iOS)
+        // Keep a single instance of each action and its confirmation dialog.
+        if chatTextSize >= .xxLarge {
+          VStack(alignment: .leading, spacing: 4) {
+            memberIdentity
+            memberActions
           }
+        } else if InterfaceLanguage.usesEnglish || handoff.phase == .failed {
+          VStack(alignment: .leading, spacing: 4) {
+            memberIdentity
+            HStack(spacing: FCDesignTokens.iconGap) { memberActions }
+          }
+        } else {
+          inlineMemberHeader
+        }
+      #else
+        inlineMemberHeader.frame(maxWidth: .infinity, alignment: .leading)
+      #endif
+    }
+
+    @ViewBuilder private var memberTools: some View {
+      memberHeader.disabled(!verified || retry)
+      if verified, !retry, !chat["closed"].flag, !remoteState["grants"].items.isEmpty {
+        MemberAssistance(api: api, chat: chat, state: $remoteState, through: feed.last?.sequence ?? 0, canPrompt: !busy && !obscured, refresh: read, presented: $remoteOpen)
+          .id(chat.id + String(chat["round"].int))
       }
       if handoff.phase == .failed {
         Text(tr("未确认转人工请求，请重试。")).font(.footnote).foregroundStyle(.secondary)
@@ -394,21 +587,6 @@ struct Conversation: View {
       default: return tr("允许 {0} 在 5 分钟内查看套餐、流量、设备数量和线路可用性。有订单权限的客服还可查看最近订单状态。仅限查询，可随时撤销。", name)
       }
     }
-    private func rate(_ score: Int, round: Int) async {
-      guard !busy, chat["can_rate"].flag, chat["round"].int == round else { return }
-      busy = true
-      defer { busy = false }
-      do {
-        _ = try await api.call(
-          "supportRating",
-          [
-            "thread": chat["id"], "round": .number(round), "rating": .number(score),
-          ])
-      } catch let error as Failure where error.code == "conflict" {
-        // The same round may already have been rated from another device.
-      } catch { failed(error) }
-      await read()
-    }
     private func requestHuman() async {
       guard !busy, let request = handoff.begin(in: chat) else { return }
       busy = true
@@ -440,6 +618,10 @@ struct Conversation: View {
               Button(tr("AI 草稿")) { tool = .assistant }
             }
             if chat["member"].flag && seatCapabilities.contains("diagnose") {
+              Button(tr("远程协助")) { remoteOpen = true }
+                .sheet(isPresented: $remoteOpen) {
+                  RemoteAssistance(api: api, thread: chat.id, round: chat["round"].int)
+                }
               Button(canInspect ? tr("VPN 排查") : tr("请求诊断授权")) {
                 if canInspect {
                   Task { await operate("diagnose") }
@@ -530,6 +712,9 @@ struct Conversation: View {
       get: { pending.text },
       set: { text in
         pending.edit(text)
+        #if !FCP_DESK
+          if text.isEmpty { diagnosticDraft = false }
+        #endif
         persist()
       })
   }
@@ -543,6 +728,51 @@ struct Conversation: View {
     #if FCP_DESK
       deskDrafts?.save(pending, for: chat)
     #endif
+  }
+
+  #if !FCP_DESK
+    private func restoreMemberChat() async {
+      let local = await api.recentChat()
+      guard !Task.isCancelled, !localLoaded else { return }
+      localLoaded = true
+      let thread = local["thread"]
+      guard chat.id.isEmpty, !thread.id.isEmpty else { return }
+      chat = thread
+      feed = local.chatRows
+      history = local["more"].flag
+      let draft = local["draft"]
+      if !diagnosticDraft, pending.empty, pending.quote.sequence == 0,
+        draft["thread"] == thread["id"], draft["round"] == thread["round"] {
+        pending.edit(draft["text"].string)
+        if mayQuote(draft["quote"]) { pending.reference(draft["quote"]) }
+        restoredDraftID = pending.serial
+      }
+      #if os(iOS)
+        let entries = incomingEntries(feed)
+        if !feed.isEmpty && entries.count >= thread["unread"].int {
+          reading.replace(entries, through: thread["seen"].int)
+        }
+      #endif
+    }
+
+    private func saveMemberDraft() {
+      guard localLoaded, !diagnosticDraft, !chat.id.isEmpty else { return }
+      var fields: Fields = ["thread": chat["id"], "round": chat["round"],
+        "text": .string(pending.text), "reply_to": .number(pending.quote.sequence)]
+      if pending.quote.sequence > 0 { fields["quote"] = pending.quote }
+      api.saveChatDraft(fields)
+    }
+  #endif
+
+  private func previousPage(thread: Value, before: Int) async throws -> Value {
+    let cursor: Fields = ["thread": thread["id"], "before": .number(before)]
+    #if !FCP_DESK
+      let local = await api.recentChat(cursor)
+      try Task.checkCancellation()
+      if local["thread"].id == thread.id && local["thread"]["round"] == thread["round"],
+        !local["messages"].items.isEmpty { return local }
+    #endif
+    return try await api.call("supportMessages", cursor)
   }
 
   private func finish() {
@@ -564,29 +794,25 @@ struct Conversation: View {
   }
 
   @ViewBuilder private var sendingRow: some View {
+    #if os(iOS)
+      ForEach(failedPosts, id: \.serial) { post in
+        pendingBubble(post, failedToSend: true)
+      }
+    #endif
     if let post = outgoing ?? (pending.failed ? pending : nil) {
-      HStack(spacing: 8) {
-        if pending.failed && outgoing == nil {
-          Button {
-            Task { await send() }
-          } label: {
-            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
-          }.accessibilityLabel(Text(tr("重试发送"))).disabled(busy || (desk && retry))
-        }
-        VStack(alignment: .trailing, spacing: 4) {
-          if post.quote.sequence > 0 { QuoteStrip(message: post.quote, sent: true) }
-          if post.image != nil { Label(tr("附件"), systemImage: "paperclip") }
-          if !post.text.isEmpty { Text(verbatim: post.text) }
-          if pending.failed && outgoing == nil {
-            Text(tr("发送失败")).font(.caption)
-          } else {
-            Image(systemName: accepted > 0 ? "checkmark" : "clock").font(.caption)
-              .accessibilityLabel(Text(accepted > 0 ? tr("已发送") : tr("发送中")))
-          }
-        }.padding(12).foregroundStyle(.white).background(
-          Color.indigo, in: ChatBubbleShape(own: true, tail: true))
-      }.padding(.leading, 42).frame(maxWidth: .infinity, alignment: .trailing)
+      pendingBubble(post, failedToSend: outgoing == nil)
     }
+  }
+
+  private func pendingBubble(_ post: ChatDraft, failedToSend: Bool) -> some View {
+    let item = Value.object(["at": .number(post.sentAt), "text": .string(post.text), "quote": post.quote])
+    let grouped = feed.indices.last.map { !endsGroup($0) } ?? false
+    return Bubble(api: api, item: item, own: true, grouped: grouped, tail: true,
+      read: !failedToSend && accepted > 0 && chat["peer_seen"].int >= accepted, failed: failed,
+      reveal: { seq in Task { await reveal(seq) } },
+      sending: !failedToSend && accepted == 0, attachmentPending: post.image != nil,
+      retrySend: failedToSend ? { Task { await send(retrying: post) } } : nil)
+      .disabled(busy || retry)
   }
   private func mayQuote(_ item: Value) -> Bool {
     item.sequence > 0 && item["source"].string != "system" && !chat["closed"].flag
@@ -597,12 +823,11 @@ struct Conversation: View {
     persist()
     #if os(iOS)
       if item.sequence > 0 {
-        emoji = false
-        toggle += 1
+        showKeyboard()
       }
     #endif
   }
-  private func reveal(_ seq: Int) async {
+  private func reveal(_ seq: Int, from origin: Int? = nil) async {
     guard seq > 0, !locating else { return }
     locating = true
     defer { locating = false }
@@ -615,6 +840,9 @@ struct Conversation: View {
       operationError = tr("原消息暂不可用")
       return
     }
+    #if os(iOS)
+      returnPath.follow(from: origin, to: seq)
+    #endif
     locate = seq
   }
   private func sameGroup(_ a: Value, _ b: Value) -> Bool {
@@ -632,123 +860,400 @@ struct Conversation: View {
       || !Calendar.current.isDateInToday(item.messageDate)
   }
 
-  var timeline: some View {
-    ScrollViewReader { proxy in
-      ScrollView {
-        VStack(spacing: 5) {
-          if history { Button(tr("查看更早消息")) { Task { await older() } }.disabled(busy) }
-          if feed.isEmpty {
-            Text(tr("请勿发送账号密码和验证码")).foregroundStyle(.secondary)
-          }
-          ForEach(Array(feed.enumerated()), id: \.element.sequence) { index, item in
-            let previous = index > 0 ? feed[index - 1] : Value.none
-            let day =
-              index == 0
-              || !Calendar.current.isDate(item.messageDate, inSameDayAs: previous.messageDate)
-            let grouped = index > 0 && sameGroup(previous, item)
-            if day {
-              Text(item.messageDate, style: .date).font(.caption).foregroundStyle(.secondary)
-                .padding(.horizontal, 12).padding(.vertical, 5)
-                .background(Color.secondary.opacity(0.09), in: Capsule()).padding(.vertical, 8)
-            }
-            Bubble(
-              api: api, item: item, own: owns(item),
-              grouped: grouped, tail: endsGroup(index), read: chat["peer_seen"].int >= item.sequence, failed: failed,
-              reveal: { seq in Task { await reveal(seq) } }
-            )
-            .background(highlight == item.sequence ? Color.accentColor.opacity(0.17) : Color.clear,
-              in: RoundedRectangle(cornerRadius: 14))
-            .id(item.sequence)
-            .contextMenu {
-              if mayQuote(item) {
-                Button { selectQuote(item) } label: {
-                  Label(tr("引用回复"), systemImage: "arrowshape.turn.up.left")
-                }.disabled(busy)
-              }
-            }
-            #if os(iOS)
-              .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
-                let delta = drag.translation
-                guard delta.width < -58, abs(delta.height) < -delta.width * 0.45,
-                  mayQuote(item), !busy else { return }
-                selectQuote(item)
-              })
-            #endif
-          }
-          sendingRow
-          Color.clear.frame(height: 10).id("tail")
+  #if os(iOS)
+    var floatingTimeline: some View {
+      GeometryReader { area in
+        let available = dock.contentHeight(area.size.height)
+        GeometryReader { full in
+          timeline(bottomExtension: max(0, full.size.height - available))
         }
-        .padding(.horizontal, 8).padding(.top, 8)
-        .background(GeometryReader { stack in
-          Color.clear.preference(key: ChatViewport.self,
-            value: .init(bottom: stack.frame(in: .named("chatScroll")).maxY))
-        })
+        .ignoresSafeArea(.all, edges: .bottom)
+        .padding(.bottom, -10)
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { dismissComposer() })
+        .overlay(alignment: .top) {
+          chatControls.frame(height: available, alignment: .bottom)
+        }
+        .onValueChange(area.size.width) { _, _ in
+          dock.finishHandoff()
+          guard dock.emoji, let window = editor.view?.window else { return }
+          let height = dock.showEmoji(in: window.bounds, bottomInset: window.safeAreaInsets.bottom)
+          editor.emoji?.resize(height: height)
+        }
       }
-      .coordinateSpace(name: "chatScroll")
-      .background(GeometryReader { viewport in
-        Color.clear.preference(key: ChatViewport.self, value: .init(height: viewport.size.height))
+      .task(id: dock.needsCandidateRefresh) {
+        guard dock.needsCandidateRefresh else { return }
+        // The strip normally arrives on the next few frames. If it is still
+        // missing, ask UIKit to refresh once without replacing the text view,
+        // changing its language or interrupting an active composition.
+        do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
+        guard dock.needsCandidateRefresh, let input = editor.view, input.isFirstResponder,
+          input.markedTextRange == nil, let window = input.window else { return }
+        dock.measure(window.keyboardLayoutGuide.layoutFrame, in: window.bounds,
+          language: input.textInputMode?.primaryLanguage)
+        if dock.needsCandidateRefresh { input.reloadInputViews() }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UITextInputMode.currentInputModeDidChangeNotification)) { _ in
+        if let input = editor.view, input.isFirstResponder {
+          dock.inputModeChanged(to: input.textInputMode?.primaryLanguage)
+        }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+        // Snapshot the reading position before the first resize can hide the
+        // tail. Changing responders while already docked must not start a scroll.
+        guard let window = editor.view?.window,
+          editor.view?.isFirstResponder == true || editor.emoji?.isFirstResponder == true,
+          let start = note.userInfo?[UIResponder.keyboardFrameBeginUserInfoKey] as? CGRect,
+          window.convert(start, from: window.screen.coordinateSpace).minY >= window.bounds.maxY - 1
+        else { return }
+        followKeyboardClose = false
+        followKeyboardOpen = followLatest && !obscured
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+        guard followKeyboardOpen else { return }
+        followKeyboardOpen = false
+        if !atTail && !tailFollow.active { requestTail() }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidChangeFrameNotification)) { note in
+        guard let input = editor.view, input.isFirstResponder, let window = input.window,
+          let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        dock.measure(window.convert(frame, from: window.screen.coordinateSpace), in: window.bounds,
+          language: input.textInputMode?.primaryLanguage)
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
+        followKeyboardClose = followLatest && !obscured
+        if followKeyboardClose { editor.animateDismissal(note) }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+        defer { followKeyboardClose = false }
+        followKeyboardOpen = false
+        if editor.emoji?.isFirstResponder != true { dock.endEditing() }
+      }
+    }
+
+    private var chatControls: some View {
+      VStack(spacing: 8) {
+        #if FCP_DESK
+          deskTools
+            .padding(.leading, 12)
+            .background(.regularMaterial, in: Capsule())
+            .simultaneousGesture(TapGesture().onEnded { dismissComposer() })
+        #endif
+        composer
+      }
+      .background(GeometryReader { bounds in
+        Color.clear
+          .onAppear { controlsHeight = bounds.size.height }
+          .onValueChange(bounds.size.height) { _, height in controlsHeight = height }
       })
-      .onPreferenceChange(ChatViewport.self) { metrics in
-        guard metrics.height > 0 else { return }
-        let resized = viewportHeight != metrics.height
-        if resized { viewportHeight = metrics.height }
-        // Only follow the keyboard if we were reading the newest message.
-        if resized && atTail && metrics.bottom > metrics.height + 1 {
-          proxy.scrollTo("tail", anchor: .bottom)
-          return
+    }
+  #endif
+
+  func timeline(bottomExtension: CGFloat) -> some View {
+    let reserved = controlsHeight + bottomExtension
+    return ScrollViewReader { proxy in
+      GeometryReader { viewport in
+        ScrollView {
+          // Keep the variable composer clearance outside lazy row estimates.
+          VStack(spacing: 5) {
+            ChatStack(spacing: 5) {
+              if history {
+                Button(tr("查看更早消息")) {
+                  #if os(iOS)
+                    // The oldest row can lose its sender heading when a group
+                    // grows. The adjacent row keeps its layout and is a better anchor.
+                    guard let first = feed.first?.sequence, restoreStart == nil else { return }
+                    let second = feed.count > 1 && historySecond.height > 0 &&
+                      historySecond.minY > 0 && historySecond.maxY < viewport.size.height
+                    let position = HistoryPosition(head: first, sequence: second ? feed[1].sequence : first,
+                      anchor: ChatReadWindow.historyAnchor(second ? historySecond : historyStart,
+                        height: viewport.size.height))
+                    restoreStart = position
+                    Task {
+                      await older()
+                      if restoreStart == position && first == feed.first?.sequence { restoreStart = nil }
+                    }
+                  #else
+                    Task { await older() }
+                  #endif
+                }.fcAction(.neutral, size: .small).disabled(busy)
+              }
+              if feed.isEmpty {
+                Text(tr("请勿发送账号密码和验证码")).foregroundStyle(.secondary)
+              }
+              ForEach(ChatRows(rows: feed), id: \.element.sequence) { index, item in
+                let previous = index > 0 ? feed[index - 1] : Value.none
+                let day =
+                  index == 0
+                  || !Calendar.current.isDate(item.messageDate, inSameDayAs: previous.messageDate)
+                let grouped = index > 0 && sameGroup(previous, item)
+                if day {
+                  Text(item.messageDate, style: .date).font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .background(Color.secondary.opacity(0.09), in: Capsule()).padding(.vertical, 8)
+                }
+                Bubble(
+                  api: api, item: item, own: owns(item),
+                  grouped: grouped, tail: endsGroup(index), read: chat["peer_seen"].int >= item.sequence, failed: failed,
+                  reveal: { seq in Task { await reveal(seq, from: item.sequence) } }
+                )
+                .background(highlight == item.sequence ? Color.accentColor.opacity(0.17) : Color.clear,
+                  in: RoundedRectangle(cornerRadius: 14))
+                #if os(iOS)
+                  .background {
+                    if history && index <= 1 {
+                      GeometryReader { row in
+                        let frame = row.frame(in: .named("chatScroll"))
+                        let saved = index == 0 ? $historyStart : $historySecond
+                        Color.clear.onAppear { saved.wrappedValue = frame }
+                          .onValueChange(frame) { _, current in saved.wrappedValue = current }
+                      }
+                    }
+                    if reading.opened && item.sequence > reading.seen && item["staff"].flag != desk {
+                      GeometryReader { row in
+                        let frame = row.frame(in: .named("chatScroll"))
+                        let visible = ChatReadWindow.readable(frame, height: viewport.size.height - reserved)
+                        Color.clear.preference(key: ChatRowsInView.self, value: visible
+                          ? ChatVisibleRange(first: item.sequence, last: item.sequence) : ChatVisibleRange())
+                      }
+                    }
+                  }
+                #endif
+                .id(item.sequence)
+                .contextMenu {
+                  #if os(iOS)
+                    if !item["text"].string.isEmpty {
+                      Button { UIPasteboard.general.string = item["text"].string } label: {
+                        Label(tr("复制"), systemImage: "doc.on.doc")
+                      }
+                    }
+                  #endif
+                  if mayQuote(item) {
+                    Button { selectQuote(item) } label: {
+                      Label(tr("引用回复"), systemImage: "arrowshape.turn.up.left")
+                    }.disabled(busy)
+                  }
+                }
+                #if os(iOS)
+                  .modifier(ChatReplySwipe(outgoing: owns(item), enabled: mayQuote(item) && !busy) {
+                    selectQuote(item)
+                  })
+                #endif
+              }
+              sendingRow
+                .transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity))
+            }
+            Color.clear.frame(height: reserved + 10).id("tail")
+              #if os(iOS)
+                // LazyVStack may estimate its height even while the last bubble
+                // is in view. The marker includes the space behind the composer.
+                .background(GeometryReader { marker in
+                  Color.clear.preference(key: ChatTailInView.self, value: ChatReadWindow.atTail(
+                    markerEnd: marker.frame(in: .named("chatScroll")).maxY,
+                    height: viewport.size.height))
+                })
+              #endif
+          }
+          .padding(.horizontal, 8).padding(.top, 8)
+          #if os(iOS)
+            .background(ChatScrollProbe(editor: editor))
+          #endif
+          #if !os(iOS)
+            .background(GeometryReader { stack in
+              observeViewport(height: viewport.size.height - reserved,
+                visible: stack.frame(in: .named("chatScroll")).maxY <= viewport.size.height + 4, proxy)
+            })
+          #endif
         }
-        let visible = metrics.bottom <= metrics.height + 4
-        if atTail != visible { atTail = visible }
-        if visible && unreadBelow != 0 { unreadBelow = 0 }
-      }
-      .initialChatAnchor()
-      .task(id: chat.id) {
-        // The first page and the reader usually mount together. An onChange
-        // alone misses the first jump, especially inside a presented sheet.
-        guard !chat.id.isEmpty else { return }
-        await Task.yield()
-        guard !Task.isCancelled else { return }
-        proxy.scrollTo("tail", anchor: .bottom)
-      }
-      .onValueChange(locate) { _, target in
-        guard target > 0 else { return }
-        locate = 0
-        withAnimation(.easeInOut(duration: 0.24)) {
-          proxy.scrollTo(target, anchor: .center)
-          highlight = target
+        #if os(iOS)
+          .accessibilityIdentifier("chat.timeline")
+          .backgroundPreferenceValue(ChatTailInView.self) { visible in
+            observeViewport(height: viewport.size.height - reserved, visible: visible, proxy)
+          }
+        #endif
+        .modifier(ChatKeyboardScroll())
+        .coordinateSpace(name: "chatScroll")
+        .initialChatAnchor(initialAnchor, follow: followLatest)
+        #if os(iOS)
+          .onChatScrollInteraction {
+            dock.finishHandoff()
+            followKeyboardOpen = false
+            followKeyboardClose = false
+            if !returnPath.isEmpty { returnPath.scrollBegan(atTail: atTail) }
+            if tailFollow.active { tailFollow.stop() }
+            if restoreStart != nil { restoreStart = nil }
+          }
+          // A yield inside the loader can still see the old lazy stack. Restore
+          // from the view that contains the new page, once per changed head.
+          .task(id: feed.first?.sequence) { [head = feed.first?.sequence] in
+            guard let position = restoreStart, let head, head < position.head else { return }
+            await Task.yield()
+            guard !Task.isCancelled, restoreStart == position else { return }
+            proxy.scrollTo(position.sequence, anchor: UnitPoint(x: 0.5, y: position.anchor))
+            restoreStart = nil
+          }
+          .onPreferenceChange(ChatRowsInView.self) { range in
+            visibleRows = range
+            if placed { reading.reachedInitialPosition(range) }
+          }
+          .task(id: reading.opened && controlsHeight > 0 && viewport.size.height > reserved ? chat.id : "") {
+            guard reading.opened, controlsHeight > 0, viewport.size.height > reserved, !placed else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            if let first = reading.firstUnread {
+              proxy.scrollTo(first, anchor: .top)
+            } else {
+              // The first lazy pass can still have the old composer inset. Use
+              // the same cancellable, marker-checked placement as an explicit jump.
+              requestTail()
+            }
+            placed = true
+            reading.reachedInitialPosition(visibleRows)
+          }
+        #else
+          .task(id: chat.id) {
+            guard !chat.id.isEmpty else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            proxy.scrollTo("tail", anchor: .bottom)
+          }
+        #endif
+        .onValueChange(locate) { _, target in
+          guard target > 0 else { return }
+          #if os(iOS)
+            followKeyboardOpen = false
+            tailFollow.stop()
+            restoreStart = nil
+          #endif
+          locate = 0
+          withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+            proxy.scrollTo(target, anchor: .center)
+            highlight = target
+          }
         }
-      }
-      .task(id: highlight) {
-        guard highlight != 0 else { return }
-        do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
-        withAnimation { highlight = 0 }
-      }
-      .onValueChange(jump) { _, _ in
-        withAnimation(.easeOut(duration: 0.17)) { proxy.scrollTo("tail", anchor: .bottom) }
-      }
-      .overlay(alignment: .bottom) {
-        if !atTail {
-          Button {
-            jump += 1
-          } label: {
-            Label(
-              unreadBelow > 0 ? tr("{0} 条新消息", unreadBelow) : tr("查看最新消息"), systemImage: "arrow.down")
-              .font(.footnote).padding(.horizontal, 12).padding(.vertical, 7)
-              .background(.regularMaterial, in: Capsule())
-          }.padding(.bottom, 6)
+        .task(id: highlight) {
+          guard highlight != 0 else { return }
+          do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
+          withAnimation { highlight = 0 }
         }
+        #if os(iOS)
+          .task(id: tailRequest) { [request = tailRequest] in
+            if let request { await settleTail(request, proxy) }
+          }
+        #else
+          .onValueChange(jump) { _, _ in
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.17)) { proxy.scrollTo("tail", anchor: .bottom) }
+          }
+          .onValueChange(atTail) { _, visible in
+            if visible { Task { await acknowledgeVisibleMessages() } }
+          }
+        #endif
+        #if os(iOS)
+          .overlay(alignment: .bottomTrailing) {
+            if !atTail {
+              let control = ChatJumpButton(count: unreadBelow, returning: !returnPath.isEmpty) {
+                if let source = returnPath.popLast() { locate = source }
+                else { requestTail() }
+              }
+              Group {
+                if returnPath.isEmpty {
+                  control
+                } else {
+                  control.accessibilityAction(named: Text(tr("查看最新消息"))) {
+                    returnPath.removeAll()
+                    requestTail()
+                  }
+                }
+              }
+              .padding(.trailing, -chatControlOutset).padding(.bottom, reserved + 8)
+            }
+          }
+        #else
+          .overlay(alignment: .bottom) {
+            if !atTail {
+              Button {
+                jump += 1
+              } label: {
+                Label(
+                  unreadBelow > 0 ? tr("{0} 条新消息", unreadBelow) : tr("查看最新消息"), systemImage: "arrow.down")
+                  .font(.footnote).padding(.horizontal, 12).padding(.vertical, 7)
+                  .background(.regularMaterial, in: Capsule())
+              }.padding(.bottom, 6)
+            }
+          }
+        #endif
       }
     }
   }
-  private var composerSpacing: CGFloat {
+
+  private func requestTail(animated: Bool = false) {
     #if os(iOS)
-      2
+      if animated && tailFollow.active { return }
+      if restoreStart != nil { restoreStart = nil }
+      tailFollow.begin(animated: animated && atTail && !reduceMotion)
     #else
-      8
+      jump += 1
     #endif
   }
 
-  @ViewBuilder var composer: some View {
+  #if os(iOS)
+    private func settleTail(_ request: ChatTailFollow.Request, _ proxy: ScrollViewProxy) async {
+      await Task.yield()
+      guard !Task.isCancelled, request == tailRequest else { return }
+      withAnimation(request.animated ? .easeOut(duration: 0.17) : nil) {
+        proxy.scrollTo("tail", anchor: .bottom)
+      }
+      for delay in ChatTailFollow.correctionDelays {
+        do { try await Task.sleep(nanoseconds: delay) } catch { return }
+        guard !Task.isCancelled, request == tailRequest else { return }
+        if !atTail && (!request.animated || delay == ChatTailFollow.correctionDelays.last) {
+          proxy.scrollTo("tail", anchor: .bottom)
+        }
+      }
+      tailFollow.finish(request)
+    }
+  #endif
+
+  private func observeViewport(height: CGFloat, visible: Bool, _ proxy: ScrollViewProxy) -> some View {
+    let metrics = ChatViewport(height: height, visible: visible,
+      lastSequence: feed.last?.sequence ?? 0, sending: outgoing?.serial)
+    return Color.clear.allowsHitTesting(false)
+      .onAppear { updateViewport(metrics, proxy) }
+      .onValueChange(metrics) { _, value in updateViewport(value, proxy) }
+  }
+
+  private func updateViewport(_ metrics: ChatViewport, _ proxy: ScrollViewProxy) {
+    guard metrics.height > 0 else { return }
+    #if os(iOS)
+      let expanding = viewportHeight > 0 && metrics.height > viewportHeight
+    #endif
+    let resized = viewportHeight != metrics.height
+    if resized { viewportHeight = metrics.height }
+    let visible = metrics.visible
+    #if os(iOS)
+      if expanding && followLatest && !obscured && restoreStart == nil {
+        proxy.scrollTo("tail", anchor: .bottom)
+        return
+      }
+    #endif
+    // Only follow the keyboard if we were reading the newest message.
+    if resized && followLatest && !visible {
+      #if os(iOS)
+        if !tailFollow.active { requestTail() }
+      #else
+        proxy.scrollTo("tail", anchor: .bottom)
+        return
+      #endif
+    }
+    if atTail != visible { atTail = visible }
+    #if os(iOS)
+      if visible && !returnPath.isEmpty { returnPath.reachedTail() }
+    #else
+      if visible && unreadBelow != 0 { unseenSequences.removeAll() }
+    #endif
+  }
+
+  @ViewBuilder private var draftExtras: some View {
     if pending.quote.sequence > 0 {
       HStack(spacing: 8) {
         Image(systemName: "arrowshape.turn.up.left.fill").foregroundStyle(Color.accentColor)
@@ -777,17 +1282,31 @@ struct Conversation: View {
           attach(nil)
         } label: {
           Label(tr("移除图片"), systemImage: "xmark")
-        }
+        }.fcAction(.destructive, size: .small)
       }
     }
-    HStack(alignment: .bottom, spacing: composerSpacing) {
+  }
+
+  @ViewBuilder var composer: some View {
+    #if os(iOS)
+      if pending.quote.sequence > 0 || pending.text.utf8.count > 6000 || pending.image != nil {
+        VStack(spacing: 4) { draftExtras }
+          .padding(.horizontal, 10).padding(.vertical, 4)
+          .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+      }
+    #else
+      draftExtras
+    #endif
+    HStack(alignment: .bottom, spacing: 8) {
       #if os(iOS)
         #if FCP_DESK
           Button {
             selectingLog = true
           } label: {
-            Image(systemName: "paperclip").font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+            Image(systemName: "paperclip")
           }
+          .buttonStyle(ChatCircle())
+          .accessibilityIdentifier("chat.file")
           .accessibilityLabel("添加文本日志")
           .fileImporter(isPresented: $selectingLog, allowedContentTypes: [.plainText]) { result in
             do {
@@ -810,11 +1329,13 @@ struct Conversation: View {
           accepted: { jpeg in
             attach(jpeg)
           }, failed: failed
-        ).font(.title3)
+        ).buttonStyle(ChatCircle()).accessibilityIdentifier("chat.image")
         HStack(alignment: .bottom, spacing: 0) {
-          ChatEditor(text: field, height: $editorHeight, emoji: $emoji, dockInset: $dockInset,
-            reduceMotion: reduceMotion, dismissal: dismissal, toggle: toggle)
+          ChatEditor(text: field, height: $editorHeight, editor: editor) {
+            dock.returnToText(available: viewportHeight + controlsHeight)
+          }
             .frame(height: editorHeight)
+            .background(ChatEmojiHost(editor: editor).frame(width: 0, height: 0))
             .overlay(alignment: .leading) {
               if pending.text.isEmpty {
                 Text(tr("输入消息…")).foregroundStyle(.secondary).lineLimit(1)
@@ -822,18 +1343,15 @@ struct Conversation: View {
               }
             }
             .padding(.leading, 3).padding(.vertical, 2)
-          Button {
-            emoji.toggle()
-            toggle += 1
-          } label: {
-            Image(systemName: emoji ? "keyboard" : "face.smiling")
+          Button(action: togglePanel) {
+            Image(systemName: dock.emoji ? "keyboard" : "face.smiling")
               .font(.title2).foregroundStyle(.secondary)
               .frame(width: 44, height: 44).contentShape(Rectangle())
           }
-          .accessibilityLabel(Text(emoji ? tr("键盘") : tr("表情")))
+          .accessibilityLabel(Text(dock.emoji ? tr("键盘") : tr("表情")))
           .accessibilityIdentifier("chat.mode")
         }
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22))
+        .background(FCGlassSurface(input: true))
       #elseif os(macOS)
         Button {
           let panel = NSOpenPanel()
@@ -862,18 +1380,25 @@ struct Conversation: View {
         Task { await send() }
       } label: {
         #if os(iOS)
-          Image(systemName: "arrow.up.circle.fill").font(.system(size: 36))
-            .frame(width: 44, height: 44).contentShape(Rectangle())
+          Image(systemName: "arrow.up")
         #else
           Text(tr("发送"))
         #endif
-      }.accessibilityLabel(tr("发送")).disabled(
-        outgoing != nil || pending.empty || pending.text.utf8.count > 6000 || (desk && retry))
-    }.disabled(busy)
+      }
       #if os(iOS)
+        .buttonStyle(ChatCircle(send: true))
+      #endif
+      .accessibilityLabel(tr("发送")).disabled(
+        !verified || busy || outgoing != nil || pending.empty || pending.text.utf8.count > 6000 || retry)
+    }
+      #if os(iOS)
+        .disabled(busy && !sending)
         .buttonStyle(.plain).tint(Color.accentColor)
-        .padding(.horizontal, -10).padding(.vertical, 2)
-      #elseif !os(tvOS)
+        .padding(.horizontal, -chatControlOutset).padding(.vertical, 2)
+      #else
+        .disabled(busy)
+      #endif
+      #if !os(tvOS) && !os(iOS)
         .padding(6).background(
           Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 20))
       #endif
@@ -987,23 +1512,41 @@ struct Conversation: View {
     }
   }
 
-  func send() async {
-    guard outgoing == nil, !busy, !pending.empty, pending.text.utf8.count <= 6000,
-      !desk || (!retry && chat["mine"].flag)
+  func send(retrying failedPost: ChatDraft? = nil) async {
+    var post = failedPost ?? pending
+    guard verified, !retry, outgoing == nil, !busy, !post.empty, post.text.utf8.count <= 6000,
+      !desk || chat["mine"].flag
     else { return }
+    #if os(iOS)
+      if let failedPost, pending.serial != failedPost.serial {
+        guard let index = failedPosts.firstIndex(where: { $0.serial == failedPost.serial }) else { return }
+        failedPosts.remove(at: index)
+      }
+      sending = true
+      defer { sending = false }
+      returnPath.removeAll()
+    #endif
     busy = true
     defer { busy = false }
-    #if os(iOS)
-      dismissComposer()
-    #endif
-    let post = pending
+    post.sentAt = now
     let destination = chat
-    outgoing = post
+    // Capture the request before yielding. A retry must not consume the next draft.
+    let request = post.payload(for: destination, desk: desk)
+    if pending.serial == post.serial { persist() }
+    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+      outgoing = post
+    }
     accepted = 0
-    pending = ChatDraft()
-    jump += 1
+    if pending.serial == post.serial {
+      pending = ChatDraft()
+      #if !FCP_DESK
+        diagnosticDraft = false
+        saveMemberDraft()
+      #endif
+    }
+    requestTail()
     do {
-      let result = try await api.call("supportSend", post.payload(for: destination, desk: desk))
+      let result = try await api.call("supportSend", request)
       guard outgoing?.serial == post.serial else { return }
       accepted = result.sequence
       #if FCP_DESK
@@ -1017,8 +1560,15 @@ struct Conversation: View {
       #endif
       guard outgoing?.serial == post.serial else { return }
       outgoing = nil
-      pending = post
-      pending.failed = true
+      #if os(iOS)
+        if chat.id == destination.id, chat["round"].int == destination["round"].int {
+          post.failed = true
+          failedPosts.append(post)
+        }
+      #else
+        pending = post
+        pending.failed = true
+      #endif
       if let code = (error as? Failure)?.code,
         desk && (code == "forbidden" || code == "unauthorized" || code == "not_found")
       {
@@ -1047,8 +1597,7 @@ struct Conversation: View {
     busy = true
     defer { busy = false }
     do {
-      let page = try await api.call(
-        "supportMessages", ["thread": chat["id"], "before": .number(first.sequence)])
+      let page = try await previousPage(thread: chat, before: first.sequence)
       guard !desk || page["thread"]["round"].int == chat["round"].int else { return }
       guard !Task.isCancelled else { return }
       feed.insert(contentsOf: page.chatRows, at: 0)
@@ -1059,6 +1608,90 @@ struct Conversation: View {
       #endif
     } catch { failed(error) }
   }
+  #if os(iOS)
+    private func incomingEntries(_ rows: [Value]) -> [ChatReadWindow.Entry] {
+      let cursor = max(reading.seen, chat["seen"].int)
+      return rows.compactMap { row in
+        guard row.sequence > cursor, row["staff"].flag != desk else { return nil }
+        return ChatReadWindow.Entry(sequence: row.sequence, system: row["source"].string == "system")
+      }
+    }
+
+    private func prepareReading() async throws {
+      // The first request returns the newest page. Find the unread boundary before
+      // enabling receipts, including records already cached by the staff app.
+      var entries = incomingEntries(feed)
+      while !reading.opened, let oldest = feed.first?.sequence,
+        ChatReadWindow.needsEarlierPage(unread: chat["unread"].int, loaded: entries.count,
+          oldest: oldest, seen: chat["seen"].int, more: history)
+      {
+        try Task.checkCancellation()
+        let previous: [Value]
+        let more: Bool
+        #if FCP_DESK
+          if !localEarlier.isEmpty {
+            previous = localEarlier
+            localEarlier.removeAll()
+            more = remoteEarlier
+          } else {
+            (previous, more) = try await earlierPage(before: oldest)
+            remoteEarlier = more
+          }
+        #else
+          (previous, more) = try await earlierPage(before: oldest)
+        #endif
+        guard feed.first?.sequence == oldest else { throw CancellationError() }
+        history = more && !previous.isEmpty
+        guard !previous.isEmpty else { break }
+        entries.insert(contentsOf: incomingEntries(previous), at: 0)
+        feed.insert(contentsOf: previous, at: 0)
+      }
+      let previousUnread = reading.opened ? reading.entries.count : nil
+      reading.replace(entries, through: chat["seen"].int)
+      if reading.entries.count != previousUnread { onUnreadChange(reading.entries.count) }
+    }
+
+    private func earlierPage(before oldest: Int) async throws -> ([Value], Bool) {
+      let thread = chat
+      let page = try await previousPage(thread: thread, before: oldest)
+      try Task.checkCancellation()
+      guard phase == .active, page["thread"].id == thread.id,
+        page["thread"]["round"].int == thread["round"].int
+      else { throw CancellationError() }
+      return (page.chatRows.filter { $0.sequence < oldest }, page["more"].flag)
+    }
+  #endif
+
+  private func acknowledgeVisibleMessages() async {
+    guard !acknowledging else { retryReceipt = true; return }
+    acknowledging = true
+    defer { acknowledging = false }
+    repeat {
+      retryReceipt = false
+      #if os(iOS)
+        guard let target = readableSequence else { return }
+      #else
+        guard verified, phase == .active, atTail, !obscured, !retry, chat["unread"].int > 0,
+          let target = feed.last?.sequence, target > lastSeen else { return }
+      #endif
+      let thread = chat
+      do {
+        _ = try await api.call("supportRead", ["thread": thread["id"], "seq": .number(target)])
+      } catch {
+        retryReceipt = true
+        return
+      }
+      guard chat.id == thread.id, chat["round"].int == thread["round"].int else { return }
+      lastSeen = max(lastSeen, target)
+      #if os(iOS)
+        reading.confirm(target)
+        onUnreadChange(reading.entries.count)
+      #else
+        onUnreadChange(0)
+      #endif
+    } while retryReceipt
+  }
+
   func read() async {
     guard !live, phase == .active else { return }
     live = true
@@ -1068,12 +1701,21 @@ struct Conversation: View {
       if desk {
         id = seatID
       } else if chat.id.isEmpty {
-        id = try await api.call("supportOpen").id
+        let opened = try await api.call("supportOpen")
+        guard !Task.isCancelled else { return }
+        chat = opened
+        id = opened.id
       } else {
         id = chat.id
       }
+      var after = feed.last?.sequence ?? 0
+      // Revalidate unread prompts from the live thread. A prefetched message
+      // must neither authorize an action nor skip the current seat’s request.
+      if !desk, !verified, chat["unread"].int > 0, let first = feed.first {
+        after = max(0, first.sequence - 1)
+      }
       let received = try await api.call(
-        "supportMessages", ["thread": .string(id), "after": .number(feed.last?.sequence ?? 0)])
+        "supportMessages", ["thread": .string(id), "after": .number(after)])
       guard !Task.isCancelled, phase == .active else { return }
       #if FCP_DESK
         var page = received
@@ -1089,7 +1731,10 @@ struct Conversation: View {
             remoteEarlier = false
             outgoing = nil
             accepted = 0
-            unreadBelow = 0
+            reading = ChatReadWindow()
+            visibleRows = ChatVisibleRange()
+            placed = false
+            failedPosts.removeAll()
             lastSeen = 0
             page = try await api.call("supportMessages", ["thread": .string(id)])
             guard !Task.isCancelled, phase == .active else { return }
@@ -1099,7 +1744,36 @@ struct Conversation: View {
       #else
         var page = received
       #endif
+      #if os(iOS) && !FCP_DESK
+        if !chat.id.isEmpty && chat["round"].int != page["thread"]["round"].int {
+          failedPosts.removeAll()
+        }
+      #endif
+      #if os(iOS)
+        if chat["round"] != page["thread"]["round"] {
+          returnPath.removeAll()
+          restoreStart = nil
+          tailFollow.stop()
+        }
+      #endif
+      #if !FCP_DESK
+        // Retire untouched drafts from an earlier consultation. Preserve any
+        // edits made while the first live request was in flight.
+        if restoredDraftID == pending.serial, chat["round"] != page["thread"]["round"] {
+          pending = ChatDraft()
+        }
+      #endif
       chat = page["thread"]
+      #if !FCP_DESK
+        remoteState = page["remote"]
+      #endif
+      verified = true
+      #if !os(iOS)
+        let seen = chat["seen"].int
+        if let first = unseenSequences.first, first <= seen {
+          unseenSequences.removeAll { $0 <= seen }
+        }
+      #endif
       if pending.quote.sequence > 0 && !mayQuote(pending.quote) { selectQuote(.none) }
       retry = false
       #if FCP_DESK
@@ -1115,12 +1789,17 @@ struct Conversation: View {
       #if FCP_DESK
         let previousSequence = feed.last?.sequence
       #endif
-      var catchUp = !feed.isEmpty
+      var catchUp = after > 0
       while true {
         let cursor = feed.last?.sequence ?? 0
         let incoming = page.chatRows.filter { $0.sequence > cursor }
         if !incoming.isEmpty {
-          let follow = feed.isEmpty || atTail
+          #if os(iOS)
+            let follow = reading.mayFollowTail(placed: placed, atTail: atTail) && !obscured
+            failedPosts.removeAll { failed in incoming.contains { $0["ownKey"].string == failed.serial } }
+          #else
+            let follow = feed.isEmpty || atTail
+          #endif
           if let serial = outgoing?.serial ?? (pending.failed ? pending.serial : nil),
             incoming.contains(where: {
               $0["ownKey"].string == serial || (accepted > 0 && $0.sequence == accepted)
@@ -1134,7 +1813,18 @@ struct Conversation: View {
             #endif
           }
           feed += incoming
-          if follow { jump += 1 } else { unreadBelow += incoming.filter { !owns($0) }.count }
+          if follow {
+            requestTail(animated: true)
+          } else {
+            #if !os(iOS)
+              // The desk counts customer messages only, not another agent's replies.
+              unseenSequences.append(contentsOf: incoming.compactMap { item in
+                guard item.sequence > seen, item["staff"].flag != desk,
+                  item["source"].string != "system" else { return nil }
+                return item.sequence
+              })
+            #endif
+          }
         }
         catchUp = catchUp && page["more"].flag && !incoming.isEmpty
         if !catchUp { break }
@@ -1153,10 +1843,18 @@ struct Conversation: View {
           remoteEarlier = history
           history = true
         }
+        if !reading.opened || previousSequence != feed.last?.sequence || chat["seen"].int > reading.seen {
+          try await prepareReading()
+        }
         if previousSequence != feed.last?.sequence {
           deskModel.cache.store(chat, rows: localEarlier + feed, more: localEarlier.isEmpty ? history : remoteEarlier)
         }
       #else
+        #if os(iOS)
+          if !reading.opened || received["messages"].items.count > 0 || chat["seen"].int > reading.seen {
+            try await prepareReading()
+          }
+        #endif
         let seq = page["assistance_seq"].int
         let scope = page["assistance"].string
         if seq > lastPrompt, chat["assigned"].flag, !chat["closed"].flag,
@@ -1164,16 +1862,26 @@ struct Conversation: View {
           (scope == "diagnose" && !canInspect || scope == "refresh" && !canRefresh),
           permit.isEmpty, operationError.isEmpty, !assistanceOpen, checkResult.isEmpty {
           lastPrompt = seq
-          request(scope)
+          promptTask?.cancel()
+          let target = chat
+          promptTask = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+            guard phase == .active, verified, !retry, !busy, !obscured,
+              lastPrompt == seq, target.id == chat.id, chat["member"].flag,
+              target["round"].int == chat["round"].int, !chat["closed"].flag,
+              chat["assigned"].flag, target["owner_id"].string == chat["owner_id"].string,
+              operationError.isEmpty, scope == "diagnose" ? !canInspect : !canRefresh
+            else { return }
+            request(scope)
+          }
         }
         handoff.sync(chat, through: feed.last?.sequence ?? 0)
       #endif
-      if let last = feed.last, atTail, !obscured, chat["unread"].int > 0, lastSeen < last.sequence {
-        _ = try await api.call(
-          "supportRead", ["thread": chat["id"], "seq": .number(last.sequence)])
-        lastSeen = last.sequence
-        onRead()
-      }
+      #if os(iOS)
+        if retryReceipt { await acknowledgeVisibleMessages() }
+      #else
+        await acknowledgeVisibleMessages()
+      #endif
       if !desk && !chat["refresh_id"].string.isEmpty && canRefresh {
         let lines = try await api.call("supportAssist", ["id": chat["refresh_id"]])
         refresh(lines)
@@ -1182,6 +1890,20 @@ struct Conversation: View {
     } catch {
       if Task.isCancelled { return }
       retry = true
+      #if !FCP_DESK
+        if let code = (error as? Failure)?.code, ["unauthorized", "not_found", "forbidden", "disabled"].contains(code) {
+          verified = false
+          chat = .none
+          feed.removeAll()
+          pending = ChatDraft()
+          history = false
+          #if os(iOS)
+            reading = ChatReadWindow()
+            placed = false
+            failedPosts.removeAll()
+          #endif
+        }
+      #endif
       #if FCP_DESK
         clearDiagnosis()
       #endif
@@ -1207,10 +1929,25 @@ struct Conversation: View {
 #endif
 
 private extension View {
-  @ViewBuilder func initialChatAnchor() -> some View {
+  #if os(iOS)
+    // Observe intentional scrolling without registering another drag recognizer
+    // on top of the scroll view and the per-message reply gesture.
+    @ViewBuilder func onChatScrollInteraction(_ action: @escaping () -> Void) -> some View {
+      if #available(iOS 18, *) {
+        onScrollPhaseChange { _, phase in
+          if phase == .interacting { action() }
+        }
+      } else {
+        simultaneousGesture(DragGesture(minimumDistance: 5).onChanged { _ in action() })
+      }
+    }
+  #endif
+
+  @ViewBuilder func initialChatAnchor(_ initial: UnitPoint, follow: Bool) -> some View {
     if #available(iOS 18, macOS 15, tvOS 18, *) {
-      defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+      // Don't jump to the first unread from a lazy stack's estimated bottom.
+      defaultScrollAnchor(initial, for: .initialOffset)
+        .defaultScrollAnchor(follow ? .bottom : nil, for: .sizeChanges)
     } else {
       self
     }
@@ -1274,6 +2011,23 @@ private struct ChatBubbleShape: Shape {
   }
 }
 
+#if os(iOS)
+  // Keep both ticks together as one inline glyph, even at a line break.
+  private let doubleTick = UIGraphicsImageRenderer(size: CGSize(width: 17, height: 11)).image { renderer in
+    let pen = renderer.cgContext
+    pen.setLineCap(.round)
+    pen.setLineJoin(.round)
+    pen.setLineWidth(1.6)
+    pen.move(to: CGPoint(x: 1, y: 6))
+    pen.addLine(to: CGPoint(x: 4, y: 9))
+    pen.addLine(to: CGPoint(x: 11, y: 1.5))
+    pen.move(to: CGPoint(x: 8, y: 8))
+    pen.addLine(to: CGPoint(x: 9, y: 9))
+    pen.addLine(to: CGPoint(x: 16, y: 1.5))
+    pen.strokePath()
+  }.withRenderingMode(.alwaysTemplate)
+#endif
+
 private struct Bubble: View {
   #if FCP_DESK
     @EnvironmentObject private var deskModel: DeskModel
@@ -1286,41 +2040,129 @@ private struct Bubble: View {
   let read: Bool
   let failed: (Error) -> Void
   let reveal: (Int) -> Void
+  var sending = false
+  var attachmentPending = false
+  var retrySend: (() -> Void)? = nil
   @State private var logText: String?
+  #if os(iOS)
+    @State private var showingPhoto = false
+  #endif
   @State private var photo: ChatPhoto?
   @State private var fetching = false
-  private var metadata: Text {
-    let label = read ? tr("已读") : tr("已发送")
-    let marks = own ? Text(verbatim: read ? " ✓✓" : " ✓").accessibilityLabel(Text(label)) : Text("")
-    return (Text("  ") + Text(item.messageDate, style: .time) + marks).font(.caption2)
+  private var timestamp: Text {
+    Text(item.messageDate, style: .time).font(.caption2)
       .foregroundColor(own ? .white.opacity(0.86) : .secondary)
   }
+
+  private var showsDelivery: Bool { own && retrySend == nil }
+  private var deliveryLabel: String { sending ? tr("发送中") : read ? tr("已读") : tr("已发送") }
+  private var deliveryFont: Font { .caption2.weight(sending ? .medium : .semibold) }
+  private var deliveryColor: Color { .white.opacity(sending ? 0.85 : read ? 1 : 0.8) }
+
+  #if os(iOS)
+    private var deliverySymbol: Image {
+      if sending { return Image(systemName: "clock") }
+      return read ? Image(uiImage: doubleTick) : Image(systemName: "checkmark")
+    }
+  #endif
+
+  // Inline probe and legacy text layout. Keep the space unbreakable.
+  private var metadata: Text {
+    guard showsDelivery else { return timestamp }
+    #if os(iOS)
+      let mark = Text(deliverySymbol)
+    #else
+      let mark = sending ? Text(Image(systemName: "clock")) : Text(verbatim: read ? "✓✓" : "✓")
+    #endif
+    return timestamp + Text(verbatim: " ") +
+      mark.font(deliveryFont).foregroundColor(deliveryColor).accessibilityLabel(Text(deliveryLabel))
+  }
+
+  @ViewBuilder private var stamp: some View {
+    #if os(iOS)
+      HStack(alignment: .lastTextBaseline, spacing: 4) {
+        timestamp
+        if showsDelivery {
+          deliverySymbol.font(deliveryFont).foregroundStyle(deliveryColor)
+            .accessibilityLabel(deliveryLabel)
+        }
+      }
+      .fixedSize()
+      .accessibilityElement(children: .combine)
+    #else
+      metadata
+    #endif
+  }
+
+  @ViewBuilder private func messageText(system: Bool) -> some View {
+    let message = Text(verbatim: item["text"].string)
+    let inline = item["file"].string.isEmpty
+    #if os(iOS)
+      if #available(iOS 16, *), inline, !system {
+        ChatTrailingLayout {
+          message.fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+          stamp
+          (message + Text(verbatim: "  ") + metadata)
+            .fixedSize(horizontal: false, vertical: true).hidden().accessibilityHidden(true)
+            .allowsHitTesting(false)
+        }
+        .font(.body).lineSpacing(3)
+      } else {
+        (message + (inline ? Text(verbatim: "  ") + metadata : Text("")))
+          .font(system ? .footnote : .body).lineSpacing(3)
+          .multilineTextAlignment(system ? .center : .leading)
+          .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+      }
+    #else
+      (message + (inline ? Text(verbatim: "  ") + metadata : Text("")))
+        .font(system ? .footnote : .body).lineSpacing(3)
+        .multilineTextAlignment(system ? .center : .leading)
+        .fixedSize(horizontal: false, vertical: true).focusable()
+    #endif
+  }
+
   var body: some View {
     let system = item["source"].string == "system"
     VStack(alignment: system ? .center : own ? .trailing : .leading, spacing: 5) {
+      #if !FCP_DESK
+        if !system && !own && !grouped {
+          Label(item["source"].string == "ai" ? tr("AI 助手") : item.name.isEmpty ? tr("客服") : item.name,
+                systemImage: item["source"].string == "ai" ? "sparkles" : "headphones")
+            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+        }
+      #endif
       VStack(alignment: system ? .center : item["quote"].sequence > 0 ? .leading : .trailing, spacing: 5) {
         if item["quote"].sequence > 0 {
           Button { reveal(item["quote"].sequence) } label: {
             QuoteStrip(message: item["quote"], sent: own)
           }.buttonStyle(.plain).accessibilityHint(Text(tr("查看原消息")))
         }
+        if attachmentPending { Label(tr("附件"), systemImage: "paperclip") }
         if !item["text"].string.isEmpty {
-          (Text(verbatim: item["text"].string)
-            + (item["file"].string.isEmpty ? metadata : Text(""))).lineSpacing(3)
-            .font(system ? .footnote : .body)
-            .multilineTextAlignment(system ? .center : .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            #if os(iOS)
-              .textSelection(.enabled)
-            #else
-              .focusable()
-            #endif
+          messageText(system: system)
         }
         if let logText {
           ScrollView { Text(verbatim: logText) }.frame(maxHeight: 240)
         } else if let photo {
           Image(chatPhoto: photo).resizable().scaledToFit().frame(maxHeight: 300).clipShape(
             RoundedRectangle(cornerRadius: 16))
+            #if os(iOS)
+              .onTapGesture { showingPhoto = true }
+              .accessibilityAddTraits(.isButton)
+              .accessibilityLabel(tr("查看图片"))
+              .accessibilityAction { showingPhoto = true }
+              .preference(key: ChatPhotoCover.self, value: showingPhoto)
+              .sheet(isPresented: $showingPhoto) {
+                ZStack(alignment: .topTrailing) {
+                  Color.black.ignoresSafeArea()
+                  ZoomPhoto(image: photo)
+                  Button { showingPhoto = false } label: {
+                    Image(systemName: "xmark.circle.fill").font(.title)
+                      .foregroundStyle(.white, .black.opacity(0.6)).frame(width: 48, height: 48)
+                  }.padding().accessibilityLabel(tr("关闭"))
+                }
+              }
+            #endif
         } else if !item["file"].string.isEmpty {
           Button {
             Task { await load() }
@@ -1328,7 +2170,7 @@ private struct Bubble: View {
             Label("查看图片或文本", systemImage: "photo")
           }.disabled(fetching)
         }
-        if !item["file"].string.isEmpty || item["text"].string.isEmpty { metadata }
+        if !item["file"].string.isEmpty || item["text"].string.isEmpty { stamp }
       }
       .padding(.horizontal, 13).padding(.vertical, 9)
       .foregroundStyle(system ? Color.secondary : own ? Color.white : Color.primary)
@@ -1338,17 +2180,26 @@ private struct Bubble: View {
           ? Color.clear
           : own ? outgoingColor : Color.secondary.opacity(0.11),
         in: ChatBubbleShape(own: own, tail: tail && !system))
+      .overlay(alignment: .leading) {
+        if let retrySend {
+          Button(action: retrySend) {
+            Image(systemName: "exclamationmark.circle.fill")
+              .font(.title3).foregroundStyle(.red)
+              .frame(width: 44, height: 44).contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(Text(tr("重试发送")))
+          .accessibilityValue(Text(tr("发送失败")))
+          .offset(x: -44)
+        }
+      }
     }.padding(.top, grouped ? 0 : 7)
       .frame(maxWidth: 520, alignment: system ? .center : own ? .trailing : .leading)
       .padding(own ? .leading : .trailing, system ? 0 : 42)
       .frame(maxWidth: .infinity, alignment: system ? .center : own ? .trailing : .leading)
   }
   private var outgoingColor: Color {
-    #if os(iOS) && !FCP_DESK
-      Color(uiColor: .systemBlue)
-    #else
-      Color(red: 0.15, green: 0.30, blue: 0.78)
-    #endif
+    .fast
   }
 
   func load() async {
@@ -1381,47 +2232,145 @@ private struct Bubble: View {
 #if os(iOS)
   import UIKit
 
-  // One dock drives the entire chat. Custom input-view frame notifications
-  // must never resize the transcript while the keyboard host swaps views.
-  private final class ChatInput: UITextView, UITextViewDelegate {
-    var update: ((String) -> Void)?
-    var resize: ((CGFloat) -> Void)?
-    var changedMode: ((Bool) -> Void)?
-    var insetChanged: ((CGFloat, Double) -> Void)?
-    private var dockHeight: CGFloat = 0
-    private var keyboardHeight: CGFloat = 0
-    private var measuredSize: CGSize = .zero
-    private var awaitingKeyboard = false
-    private var returningToKeyboard = false
-    private var swapHeight: CGFloat = 0
-    private lazy var panelHeight: NSLayoutConstraint = {
-      let constraint = panel.heightAnchor.constraint(equalToConstant: 300)
-      constraint.priority = .init(999)
-      constraint.isActive = true
-      return constraint
-    }()
-    private lazy var panel: UIInputView = {
-      let board = UIInputView(
-        frame: CGRect(x: 0, y: 0, width: 320, height: keyboardHeight > 0 ? keyboardHeight : 300),
-        inputViewStyle: .keyboard)
+  // The emoji grid belongs to the conversation. Keep the native text input and
+  // its language, suggestions, selection and marked text under UIKit's control.
+  private struct ChatScrollProbe: UIViewRepresentable {
+    let editor: ChatEditorHandle
+    func makeUIView(context: Context) -> UIView {
+      let probe = UIView()
+      probe.isUserInteractionEnabled = false
+      editor.probe = probe
+      return probe
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
+  }
+
+  @MainActor private final class ChatEditorHandle {
+    weak var probe: UIView?
+
+    func animateDismissal(_ note: Notification) {
+      guard let probe, let window = probe.window,
+        let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double,
+        duration > 0,
+        let curve = note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt,
+        let start = note.userInfo?[UIResponder.keyboardFrameBeginUserInfoKey] as? CGRect
+      else { return }
+      var parent = probe.superview
+      while let current = parent, !(current is UIScrollView) { parent = current.superview }
+      guard let scroll = parent as? UIScrollView, !scroll.isDragging, !scroll.isDecelerating else { return }
+      let top = window.convert(start, from: window.screen.coordinateSpace).minY
+      let distance = min(window.bounds.maxY - window.safeAreaInsets.bottom - top,
+        scroll.contentOffset.y + scroll.adjustedContentInset.top)
+      guard distance > 0 else { return }
+      // The scroll view clamps to its new bottom immediately. Compensate
+      // that displacement using the keyboard's own timing and curve.
+      let layer = scroll.layer
+      // Curve 7 is the system keyboard spring. UIView's fallback for
+      // sublayerTransform trails the SwiftUI input bar. Match its measured
+      // response in points, scaling the spring to the supplied duration.
+      if curve == 7 {
+        let spring = CASpringAnimation(keyPath: "sublayerTransform.translation.y")
+        let speed = 0.35 / duration
+        spring.mass = 1
+        spring.stiffness = 510 * speed * speed
+        spring.damping = 44 * speed
+        spring.fromValue = -distance
+        spring.toValue = 0
+        spring.duration = duration
+        spring.speed = 1.125
+        layer.add(spring, forKey: "chat.dismiss")
+      } else {
+        UIView.performWithoutAnimation {
+          layer.sublayerTransform = CATransform3DMakeTranslation(0, -distance, 0)
+        }
+        UIView.animate(withDuration: duration, delay: 0,
+          options: [UIView.AnimationOptions(rawValue: curve << 16), .allowUserInteraction]) {
+            layer.sublayerTransform = CATransform3DIdentity
+          }
+      }
+    }
+
+    weak var view: ChatInput?
+    weak var emoji: ChatEmojiResponder?
+  }
+
+  private struct ChatEmojiHost: UIViewRepresentable {
+    let editor: ChatEditorHandle
+
+    func makeUIView(context: Context) -> ChatEmojiResponder {
+      let responder = ChatEmojiResponder()
+      responder.editor = editor
+      editor.emoji = responder
+      return responder
+    }
+
+    func updateUIView(_ view: ChatEmojiResponder, context: Context) {}
+  }
+
+  // Fit whole rows inside the keyboard's actual safe area, including after
+  // rotation. The grid may scroll without changing the keyboard's own height.
+  private final class ChatEmojiScroll: UIScrollView {
+    let grid = UIStackView()
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      guard bounds.width > 0, bounds.height > 0 else { return }
+      let height = max(44, bounds.height)
+      let rowHeight = height / floor(height / 44)
+      let size = CGSize(width: bounds.width, height: rowHeight * CGFloat(grid.arrangedSubviews.count))
+      guard grid.frame.size != size else { return }
+      grid.frame = CGRect(origin: .zero, size: size)
+      contentSize = size
+    }
+  }
+
+  // Keep the editor's inputView and input traits intact. A second responder
+  // presents the original keyboard-style input view in UIKit's keyboard window.
+  private final class ChatEmojiResponder: UIView {
+    weak var editor: ChatEditorHandle?
+    override var canBecomeFirstResponder: Bool { true }
+    override var inputView: UIView? { panel }
+
+    private var panel: UIInputView?
+    private var panelSize = CGSize.zero
+
+    func resize(height: CGFloat) {
+      guard let window else { return }
+      let size = CGSize(width: window.bounds.width, height: height)
+      // UIKit can retain the old input view's size during rotation. Reuse the
+      // panel (including its scroll position) until its actual size changes.
+      guard panelSize != size else { return }
+      panelSize = size
+      panel = makePanel(size: size)
+      if isFirstResponder { reloadInputViews() }
+    }
+
+    func present(height: CGFloat) -> Bool {
+      guard window != nil else { return false }
+      resize(height: height)
+      return becomeFirstResponder()
+    }
+
+    private func makePanel(size: CGSize) -> UIInputView {
+      let board = UIInputView(frame: CGRect(origin: .zero, size: size), inputViewStyle: .keyboard)
       board.allowsSelfSizing = true
-      let scroll = UIScrollView()
+      let height = board.heightAnchor.constraint(equalToConstant: size.height)
+      height.priority = .init(999)
+      height.isActive = true
+      board.accessibilityIdentifier = "chat.emoji"
+      let scroll = ChatEmojiScroll()
+      scroll.contentInsetAdjustmentBehavior = .never
       scroll.translatesAutoresizingMaskIntoConstraints = false
       board.addSubview(scroll)
-      let grid = UIStackView()
+      let grid = scroll.grid
       grid.axis = .vertical
-      grid.translatesAutoresizingMaskIntoConstraints = false
+      grid.distribution = .fillEqually
       scroll.addSubview(grid)
       NSLayoutConstraint.activate([
         scroll.topAnchor.constraint(equalTo: board.topAnchor, constant: 6),
         scroll.bottomAnchor.constraint(equalTo: board.safeAreaLayoutGuide.bottomAnchor),
         scroll.leadingAnchor.constraint(equalTo: board.safeAreaLayoutGuide.leadingAnchor),
         scroll.trailingAnchor.constraint(equalTo: board.safeAreaLayoutGuide.trailingAnchor),
-        grid.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-        grid.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-        grid.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-        grid.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-        grid.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
       ])
       let glyphs =
         "😀 😃 😄 😁 😆 😅 😂 🤣 😊 🙂 🙃 😉 😍 🥰 😘 😎 🤔 🧐 😮 😯 😱 😢 😭 😓 😬 🥹 😔 😤 😡 🤯 😴 🫡 👍 👎 👌 🙌 👏 🤝 🙏 💪 👋 🤗 🤞 🫶 ❤️ 💙 💚 💛 🎉 🎊 ✨ 🔥 💡 ✅ ❌ ⚠️ ❓ 💬 📱 💻 🌐 🔗 🐱 🚀 ⌫"
@@ -1430,7 +2379,6 @@ private struct Bubble: View {
         let row = UIStackView()
         row.distribution = .fillEqually
         grid.addArrangedSubview(row)
-        row.heightAnchor.constraint(equalToConstant: 46).isActive = true
         for j in i..<(i + 7) {
           if j >= glyphs.count {
             row.addArrangedSubview(UIView())
@@ -1445,99 +2393,30 @@ private struct Bubble: View {
           if symbol == "⌫" { b.accessibilityLabel = tr("删除表情") }
           b.addAction(
             UIAction { [weak self] _ in
-              if symbol == "⌫" { self?.deleteBackward() } else { self?.insertText(symbol) }
+              guard let view = self?.editor?.view, view.isEditable else { return }
+              if symbol == "⌫" { view.deleteBackward() } else { view.insertText(symbol) }
             }, for: .touchUpInside)
           row.addArrangedSubview(b)
         }
       }
       return board
-    }()
-    @objc func keyboardFrame(_ note: Notification) {
-      guard let window, let info = note.userInfo,
-        let frame = info[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-      let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
-      let overlap = window.bounds.intersection(window.convert(frame, from: window.screen.coordinateSpace))
-      let docked = overlap.height > 140 && overlap.width >= window.bounds.width * 0.9
-        && abs(overlap.maxY - window.bounds.maxY) < 1
-      guard isFirstResponder else {
-        if !docked { setDock(0, duration: duration) }
-        return
-      }
-      let resized = measuredSize != window.bounds.size
-      if resized {
-        measuredSize = window.bounds.size
-        keyboardHeight = 0
-        swapHeight = 0
-        returningToKeyboard = false
-      }
-      if inputView != nil && !resized { return }
-      guard docked else {
-        if !returningToKeyboard && !awaitingKeyboard { setDock(0, duration: duration) }
-        return
-      }
-      // Ignore intermediate frames (e.g. a missing prediction bar) during a swap.
-      if returningToKeyboard && note.name != UIResponder.keyboardDidChangeFrameNotification { return }
-      returningToKeyboard = false
-      // iOS may drop the candidate strip after an emoji insertion. Keep
-      // the original dock until dismissal, then measure the next session anew.
-      if swapHeight > 0 { swapHeight = max(swapHeight, overlap.height) }
-      keyboardHeight = max(swapHeight, overlap.height)
-      setDock(max(0, keyboardHeight - window.safeAreaInsets.bottom), duration: duration)
-      if awaitingKeyboard {
-        DispatchQueue.main.async { [weak self] in
-          guard let self, self.awaitingKeyboard, self.isFirstResponder else { return }
-          self.showPanel()
-        }
-      }
     }
-    private func setDock(_ height: CGFloat, duration: Double) {
-      guard abs(dockHeight - height) > 0.5 else { return }
-      dockHeight = height
-      insetChanged?(height, duration)
-    }
-    private func showPanel() {
-      guard let window else { return }
-      awaitingKeyboard = false
-      returningToKeyboard = false
-      let target = keyboardHeight > 0 ? keyboardHeight : min(300, window.bounds.height * 0.42)
-      measuredSize = window.bounds.size
-      swapHeight = keyboardHeight
-      setDock(max(0, target - window.safeAreaInsets.bottom), duration: 0.25)
-      panelHeight.constant = target
-      panel.frame.size = CGSize(width: window.bounds.width, height: target)
-      inputView = panel
-      if isFirstResponder { UIView.performWithoutAnimation { reloadInputViews() } } else { becomeFirstResponder() }
-    }
-    func toggle(_ emoji: Bool) {
-      awaitingKeyboard = false
-      if measuredSize != window?.bounds.size { keyboardHeight = 0 }
-      if emoji && keyboardHeight > 0 { showPanel(); return }
-      awaitingKeyboard = emoji
-      returningToKeyboard = inputView != nil && isFirstResponder
-      inputView = nil
-      if returningToKeyboard { UIView.performWithoutAnimation { reloadInputViews() } }
-      else if !isFirstResponder { becomeFirstResponder() }
-      if emoji {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-          guard let self, self.awaitingKeyboard, self.isFirstResponder else { return }
-          self.showPanel()
-        }
-      }
-    }
-    func textViewDidBeginEditing(_ textView: UITextView) {
-      // Build the grid once, before the first toggle.
-      DispatchQueue.main.async { [weak self] in _ = self?.panel }
-    }
-    func textViewDidEndEditing(_ textView: UITextView) {
-      awaitingKeyboard = false
-      returningToKeyboard = false
-      inputView = nil
-      swapHeight = 0
-      setDock(0, duration: 0.25)
-      changedMode?(false)
-    }
+  }
+
+  private final class ChatInput: UITextView, UITextViewDelegate {
+    var update: ((String) -> Void)?
+    var resize: ((CGFloat) -> Void)?
+    var began: (() -> Void)?
+    func textViewDidBeginEditing(_ textView: UITextView) { began?() }
     func textViewDidChange(_ textView: UITextView) {
       update?(text)
+      measure()
+    }
+    private var measuredWidth: CGFloat = 0
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      guard bounds.width > 0, measuredWidth != bounds.width else { return }
+      measuredWidth = bounds.width
       measure()
     }
     func measure() {
@@ -1549,73 +2428,99 @@ private struct Bubble: View {
           ceil(
             sizeThatFits(CGSize(width: bounds.width, height: CGFloat.greatestFiniteMagnitude))
               .height)))
-      if height != bounds.height { resize?(height) }
+      resize?(height)
     }
   }
   private struct ChatEditor: UIViewRepresentable {
     @Binding var text: String
     @Binding var height: CGFloat
-    @Binding var emoji: Bool
-    @Binding var dockInset: CGFloat
-    var reduceMotion: Bool
-    var dismissal: Int
-    var toggle: Int
-    final class Coordinator {
-      var toggle = 0
-      var dismissal = 0
-    }
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    let editor: ChatEditorHandle
+    let began: () -> Void
     func makeUIView(context: Context) -> ChatInput {
       let v = ChatInput()
-      v.font = .preferredFont(forTextStyle: .body)
-      v.adjustsFontForContentSizeCategory = true
+      // Keep UIKit's input aligned with the SwiftUI body size, including its upper bound.
+      v.adjustsFontForContentSizeCategory = false
       v.backgroundColor = .clear
       v.accessibilityLabel = tr("输入消息")
       v.accessibilityIdentifier = "chat.editor"
       v.textContainerInset = UIEdgeInsets(top: 9, left: 5, bottom: 9, right: 5)
       v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
       v.delegate = v
-      NotificationCenter.default.addObserver(
-        v, selector: #selector(ChatInput.keyboardFrame(_:)),
-        name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
-      NotificationCenter.default.addObserver(
-        v, selector: #selector(ChatInput.keyboardFrame(_:)),
-        name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
-      context.coordinator.toggle = toggle
-      context.coordinator.dismissal = dismissal
+      editor.view = v
       return v
     }
     func updateUIView(_ v: ChatInput, context: Context) {
+      let font = UIFontMetrics(forTextStyle: .body).scaledFont(
+        for: .systemFont(ofSize: 17), maximumPointSize: 21, compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(context.environment.dynamicTypeSize)))
+      let fontChanged = v.font != font
+      if fontChanged { v.font = font }
       v.isEditable = context.environment.isEnabled
       v.update = { text = $0 }
-      v.resize = { h in DispatchQueue.main.async { if height != h { height = h } } }
-      v.insetChanged = { inset, duration in
-        guard dockInset != inset else { return }
-        withAnimation(reduceMotion || duration <= 0 ? nil : .timingCurve(0.17, 0.84, 0.35, 1, duration: duration)) {
-          dockInset = inset
+      v.resize = { [weak v] h in
+        DispatchQueue.main.async { [weak v] in
+          guard v?.window != nil, height != h else { return }
+          height = h
         }
       }
-      v.changedMode = { mode in DispatchQueue.main.async { if emoji != mode { emoji = mode } } }
+      v.began = began
       if v.text != text && v.markedTextRange == nil {
         v.text = text
         v.measure()
-      }
-      if context.coordinator.toggle != toggle {
-        context.coordinator.toggle = toggle
-        let mode = emoji, revision = toggle, coordinator = context.coordinator
-        DispatchQueue.main.async { [weak v] in
-          guard revision == coordinator.toggle, mode == emoji else { return }
-          v?.toggle(mode)
-        }
-      }
-      if context.coordinator.dismissal != dismissal {
-        context.coordinator.dismissal = dismissal
-        // Let SwiftUI finish updating before UIKit animates the keyboard safe area.
-        DispatchQueue.main.async { [weak v] in
-          guard let v, v.isFirstResponder else { return }
-          v.resignFirstResponder()
-        }
-      }
+      } else if fontChanged { v.measure() }
     }
   }
+#endif
+
+private struct ChatKeyboardScroll: ViewModifier {
+  @ViewBuilder func body(content: Content) -> some View {
+    #if os(iOS)
+      if #available(iOS 16, *) {
+        content.scrollDismissesKeyboard(.interactively)
+      } else { content }
+    #else
+      content
+    #endif
+  }
+}
+
+#if os(iOS)
+private struct ZoomPhoto: UIViewRepresentable {
+  let image: UIImage
+  final class Canvas: UIScrollView, UIScrollViewDelegate {
+    let photo = UIImageView()
+    private var lastSize = CGSize.zero
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      delegate = self
+      maximumZoomScale = 5
+      photo.contentMode = .scaleAspectFit
+      photo.isAccessibilityElement = true
+      photo.accessibilityLabel = tr("查看图片")
+      addSubview(photo)
+      let tap = UITapGestureRecognizer(target: self, action: #selector(toggleZoom(_:)))
+      tap.numberOfTapsRequired = 2
+      addGestureRecognizer(tap)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      if bounds.size != lastSize {
+        lastSize = bounds.size
+        zoomScale = 1
+        photo.frame = CGRect(origin: .zero, size: lastSize)
+        contentSize = lastSize
+      }
+    }
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { photo }
+    @objc private func toggleZoom(_ gesture: UITapGestureRecognizer) {
+      let animate = !UIAccessibility.isReduceMotionEnabled
+      if zoomScale > 1 { setZoomScale(1, animated: animate); return }
+      let point = gesture.location(in: photo)
+      let width = bounds.width / 2.5, height = bounds.height / 2.5
+      zoom(to: CGRect(x: point.x - width/2, y: point.y - height/2, width: width, height: height), animated: animate)
+    }
+  }
+  func makeUIView(context: Context) -> Canvas { Canvas(frame: .zero) }
+  func updateUIView(_ view: Canvas, context: Context) { view.photo.image = image }
+}
 #endif

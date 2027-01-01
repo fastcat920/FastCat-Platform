@@ -33,7 +33,10 @@ BEGIN
      UPDATE support_rounds SET seat=NEW.assigned WHERE thread_id=NEW.id AND round_no=NEW.round_no;
    END IF;
    IF NEW.closed THEN
-     UPDATE support_rounds SET ended=NEW.moved_at WHERE thread_id=NEW.id AND round_no=NEW.round_no AND ended=0;
+     -- The API records replies and the database closes the round. Even a
+     -- sub-second clock offset must not produce negative handling times.
+     UPDATE support_rounds SET ended=greatest(NEW.moved_at,started,first_human,first_ai)
+       WHERE thread_id=NEW.id AND round_no=NEW.round_no AND ended=0;
    END IF;
  END IF;
  RETURN NEW;

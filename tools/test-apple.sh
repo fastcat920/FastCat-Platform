@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 sdk=${1:?select iphonesimulator or appletvsimulator}
 case "$sdk" in
-iphonesimulator) app=FastCat;id=com.fastcat.platform.mobile;sim=${FCP_IOS_SIM:?supply iOS test simulator ID};;
-appletvsimulator) app=FastCatTV;id=com.fastcat.platform.tv;sim=${FCP_TV_SIM:?supply tvOS test simulator ID};;
+iphonesimulator) app=FastCat;id=com.fastcat.app;sim=${FCP_IOS_SIM:?supply iOS test simulator ID};;
+appletvsimulator) app=FastCatTV;id=com.fastcat.app;sim=${FCP_TV_SIM:?supply tvOS test simulator ID};;
 *) exit 2;;
 esac
 build=${FCP_BUILD:-1}

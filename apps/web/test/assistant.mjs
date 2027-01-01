@@ -1,4 +1,6 @@
+import { chooseAction } from './row-action.mjs'
 import assert from 'node:assert/strict'
+import { confirmDiscard } from './confirm-discard.mjs'
 import { chromium } from 'playwright-core'
 import { zipSync, strToU8 } from 'fflate'
 const base = process.argv[2]
@@ -8,18 +10,8 @@ const errors = []
 const button = (p, name) => p.getByRole('button', { name, exact: true })
 const click = (p, name) => button(p, name).click()
 const drawer = (p, name) => p.getByRole('dialog', { name, exact: true })
-const confirmDiscard = async (p, action, accept = true) => {
-  const decision = p.waitForEvent('dialog').then(async (d) => {
-    assert.equal(d.type(), 'confirm')
-    assert.equal(d.message(), '有未保存的修改，确定放弃并关闭？')
-    if (accept) await d.accept()
-    else await d.dismiss()
-  })
-  await Promise.all([decision, action()])
-}
 const act = async (p, row, name) => {
-  await click(p.locator('tbody tr').filter({ hasText: row }), '操作')
-  await click(p.locator('.optionList:popover-open'), name)
+  await chooseAction(p.locator('tbody tr').filter({ hasText: row }), name)
 }
 const login = async (role, width) => {
   const p = await browser.newPage({
@@ -285,6 +277,10 @@ try {
   await p.close()
   p = await login('aidesk', 1310)
   assert.equal(await button(p, '模型管理').count(), 0)
+  await p.getByText(/你暂无负责的会话，另有 [1-9]\d* 人等待接待/).waitFor()
+  assert.equal(await button(p, '预览会话').count(), 0)
+  await click(p, '查看待接待')
+  assert.equal(await button(p, '待接待').getAttribute('aria-pressed'), 'true')
   await button(p, '预览会话').first().click()
   await click(p, '接单')
   await p.getByLabel('消息', { exact: true }).fill('您好')

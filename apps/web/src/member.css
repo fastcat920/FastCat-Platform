@@ -1,0 +1,1038 @@
+/* The member theme follows the device unless changed in Tools. */
+:root[data-member-theme='light'] {
+  color-scheme: light;
+}
+:root[data-member-theme='dark'] {
+  color-scheme: dark;
+  --bg: #10141d;
+  --bg2: #243052;
+  --surface: #191f2d;
+  --ink: #edf1fc;
+  --quiet: #a7b2cc;
+  --border: #30394f;
+  --faint: #20283a;
+  --primary: #b0c7f7;
+  --on: #102050;
+  --ok: #64ddb3;
+  --soft: #113e39;
+  --error: #ff9da8;
+  --warn: #ffd28b;
+  --warm: #473521;
+}
+:root[data-member-theme] {
+  --ink: light-dark(#16223a, #edf1fc);
+  --quiet: light-dark(#566982, #a7b2cc);
+  --ok: light-dark(#067653, #64ddb3);
+  --member-shadow: 0 2px 5px #0d235908, 0 8px 30px #0d235905;
+}
+:is(.memberShell, .memberLogin, .website) :focus-visible {
+  outline: 3px solid var(--primary);
+  outline-offset: 3px;
+}
+:is(.memberShell, .memberLogin, .website) button.primary,
+.website a.fastDownload,
+.website .site-login,
+.website .product-grid article > a {
+  border-radius: 999px;
+  border: 0;
+  min-height: var(--fc-action);
+  padding-block: 8px;
+  padding-inline: 21px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: linear-gradient(#516fb6, #4566ae 56%, #405fa5);
+  box-shadow:
+    inset 0 1px 1px #ffffff35,
+    0 3px 9px #1836751c;
+  color: white;
+  font-weight: 610;
+}
+:is(.memberShell, .memberLogin, .website) button.primary:hover:not(:disabled),
+.website :is(.site-login, .fastDownload, .product-grid article > a):hover {
+  background: #395999;
+  color: white;
+}
+:is(.memberShell, .memberLogin, .website)
+  :is(button.primary, .site-login, .fastDownload):active:not(:disabled) {
+  background: #304f92;
+  box-shadow: inset 0 1px 3px #10205024;
+}
+:is(.memberShell, .memberLogin) button:disabled {
+  cursor: default;
+  box-shadow: none;
+}
+.memberShell {
+  --rail: clamp(184px, 19vw, 250px);
+  font-variant-numeric: tabular-nums;
+}
+.memberShell > aside {
+  padding-top: 30px;
+  background: var(--surface);
+}
+.memberShell > aside .brand {
+  margin: 0 12px 38px;
+}
+.memberShell > aside nav {
+  gap: 8px;
+}
+.memberShell > aside nav button {
+  min-height: var(--fc-action);
+  border-radius: 15px;
+  font-size: 1.04rem;
+  font-weight: 540;
+}
+.memberShell > aside nav button[aria-current] {
+  font-weight: 670;
+}
+.memberShell > aside nav .memberUnread {
+  background: var(--fc-attention);
+  margin-left: auto;
+}
+.memberShell > main {
+  max-width: 1060px;
+  padding-top: 27px;
+}
+.memberShell > main > .title {
+  flex-wrap: nowrap;
+  margin-bottom: 23px;
+  min-height: var(--fc-menu);
+}
+.memberShell .title > .actions {
+  flex-wrap: nowrap;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.memberShell .title .icon,
+.memberLogin .loginTools button {
+  background: var(--surface);
+  border: 0;
+  color: var(--ink);
+  width: var(--fc-icon);
+  height: var(--fc-icon);
+  min-height: var(--fc-icon);
+  padding: 0;
+  border-radius: 50%;
+  box-shadow: var(--member-shadow);
+  position: relative;
+}
+.memberShell .title .icon svg {
+  width: 21px;
+  height: 21px;
+}
+.memberShell .title .memberUnread {
+  position: absolute;
+  inset: -3px -3px auto auto;
+}
+.memberShell .title h1 {
+  font-size: 1.62rem;
+  letter-spacing: -0.02em;
+}
+.memberShell .memberSub {
+  margin: 0;
+  gap: 12px;
+}
+.memberShell .memberSub h1 {
+  font-size: 1.32rem;
+}
+.memberLab,
+.mobileBrand {
+  display: none;
+}
+.memberShell .card {
+  border: 0;
+  border-radius: 19px;
+  box-shadow: var(--member-shadow);
+  padding: 21px 23px;
+}
+.memberShell :is(.card, .memberServices) h2 {
+  font-size: 1.1rem;
+  font-weight: 650;
+  letter-spacing: 0;
+}
+.memberShell .card > header {
+  margin-bottom: 8px;
+}
+/* Menus, chat controls and radio rows retain their native shape. */
+.memberShell .card > header button:not(.icon, .primary),
+.memberShell .actions > button:not(.icon, .primary, .line, .inboxMessage),
+.memberLogin .signin .accountLinks button,
+.memberShell .accountExit button {
+  border-radius: 999px;
+  min-height: var(--fc-medium);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-block: 6px;
+  box-shadow: none;
+}
+.memberShell :is(.planSummary, .memberReferral, .shop-options) .actions,
+.memberLogin .signin .accountLinks {
+  gap: var(--fc-gap);
+  align-items: stretch;
+}
+.memberShell :is(.planSummary, .memberReferral, .shop-options) .actions > button:not(.icon, .line) {
+  min-height: var(--fc-action);
+}
+.memberShell .invite-tools .actions > button:not(.icon, .line) {
+  min-height: var(--fc-medium);
+}
+.memberShell .actions:has(> button:is(.primary, .danger)) {
+  align-items: stretch;
+  gap: var(--fc-gap);
+}
+.memberShell .card > header button:not(.icon, .primary) {
+  padding: 5px 10px;
+  color: var(--primary);
+  background: var(--bg2);
+  border: 0;
+  font-size: 0.93rem;
+}
+.memberShell .memberHome .memberOverview > .card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-height: var(--fc-info);
+}
+.memberOverview .card > p {
+  padding-block: 6px 15px;
+}
+.memberOverview .card > button.full {
+  margin-top: auto;
+}
+.memberShell .planSummary {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.memberShell .planSummary > header {
+  margin-bottom: 0;
+}
+.planSummary .memberMeter,
+.planDates,
+.dailyUsage small {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+}
+.memberMeter,
+.planDates,
+.planSummary p {
+  font-size: 0.93rem;
+  color: var(--quiet);
+}
+.memberMeter strong {
+  font-size: 1.55rem;
+  font-weight: 660;
+  color: var(--ink);
+  letter-spacing: -0.025em;
+}
+.memberShell .meterBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.84rem;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+}
+.memberShell .meterBar[data-status='warn'] {
+  color: light-dark(#95531a, #f5bb75);
+}
+.memberShell .meterBar[data-status='full'] {
+  color: var(--error);
+}
+.memberShell .planSummary progress {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  height: 8px;
+  color: inherit;
+  accent-color: currentColor;
+  border-radius: 8px;
+}
+.planDates {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 5px 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.planSummary > .actions {
+  margin-top: auto;
+  padding-top: 6px;
+}
+.planSummary > .actions:empty {
+  display: none;
+}
+.planSummary > .actions button,
+.memberShell .memberReferral .actions button {
+  flex: 1;
+}
+.memberShell .line {
+  min-height: var(--fc-menu);
+  padding-block: 8px;
+}
+.memberShell button.line {
+  padding: 8px 7px;
+  margin: 0 -7px;
+  width: calc(100% + 14px);
+  border-radius: 0;
+  font-weight: 500;
+}
+.memberShell button.line .right {
+  font-size: 0.94rem;
+}
+.memberShell button.line > svg:first-child {
+  padding: 5px;
+  width: 29px;
+  height: 29px;
+  color: white;
+  stroke-width: 2;
+  background: var(--icon-color, #4566ae);
+  border-radius: 8px;
+}
+.memberShell button.line > .lucide-chart-no-axes-combined {
+  --icon-color: #5c56b5;
+}
+.memberShell button.line > .lucide-wallet {
+  --icon-color: #168361;
+}
+.memberShell button.line > :is(.lucide-book-open, .lucide-receipt-text) {
+  --icon-color: #bb6813;
+}
+.memberShell button.line > .lucide-gift {
+  --icon-color: #c53e55;
+}
+.memberShell button.line > :is(.lucide-settings, .lucide-key-round) {
+  --icon-color: #626f86;
+}
+.memberShell button.line > svg:last-child {
+  width: 16px;
+  opacity: 0.7;
+}
+.memberShell .memberIdentity {
+  min-height: var(--fc-detail);
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 16px;
+  padding: 20px 22px;
+  background: var(--surface);
+  border-radius: 19px;
+  border: 0;
+  box-shadow: var(--member-shadow);
+  white-space: normal;
+}
+.memberIdentity .accountPicture,
+.memberInitial {
+  width: 54px;
+  height: 54px;
+  flex: none;
+  object-fit: cover;
+  border-radius: 50%;
+}
+.memberInitial {
+  display: grid;
+  place-items: center;
+  font-weight: 660;
+  font-size: 1.6rem;
+  background: var(--bg2);
+  color: var(--primary);
+}
+.memberIdentity > span:not(.memberInitial) {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.memberIdentity > svg {
+  margin-left: auto;
+  color: var(--quiet);
+}
+.memberShell .memberServices > h2 {
+  font-size: 0.94rem;
+  color: var(--quiet);
+  margin: 2px 0 9px 14px;
+  font-weight: 520;
+}
+.memberShell :is(.memberServices, .memberExtras) .card {
+  padding-block: 5px;
+}
+.memberAbout {
+  margin: 8px auto 0;
+  min-height: var(--fc-icon);
+}
+.memberShell .memberAbout.ghost {
+  font-size: 0.9rem;
+  color: var(--quiet);
+}
+.memberAboutBrand {
+  padding-block: 20px;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+}
+.memberAboutBrand .brand {
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+  font-size: 0;
+}
+.memberAboutBrand .brand img {
+  width: 80px;
+  height: 80px;
+  background: #e5ebf9;
+  border-radius: 50%;
+  padding: 7px;
+}
+.memberShell .legalLinks {
+  text-align: center;
+}
+.legalLinks a {
+  white-space: nowrap;
+  color: var(--primary);
+  text-decoration: none;
+}
+.legalLinks a:hover {
+  text-decoration: underline;
+}
+.memberShell .accountExit {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fc-gap);
+}
+.memberShell .accountExit button {
+  flex: 1 1 9rem;
+}
+.memberShell .accountExit button,
+.memberShell :is(form, .actions) > button.danger {
+  min-height: var(--fc-action);
+  border-radius: 999px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--error);
+  border: 0;
+  background: color-mix(in srgb, var(--error) 9%, var(--surface));
+}
+.memberShell .accountExit button:hover:not(:disabled),
+.memberShell :is(form, .actions) > button.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--error) 16%, var(--surface));
+  color: var(--error);
+}
+.memberShell .themePicker {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 4px;
+  gap: 3px;
+  border-radius: 99px;
+  background: var(--bg);
+}
+.memberShell .themePicker button {
+  border: 0;
+  background: transparent;
+  padding: 6px;
+  min-height: var(--fc-medium);
+  border-radius: 99px;
+  color: var(--quiet);
+}
+.memberShell .themePicker [aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 4px #09183f20;
+}
+.dailyUsage {
+  padding: 15px 0;
+}
+.dailyUsage:first-child {
+  padding-top: 0;
+}
+.dailyUsage:last-child {
+  padding-bottom: 0;
+}
+.dailyUsage + .dailyUsage {
+  border-top: 1px solid var(--border);
+}
+.dailyUsage header span {
+  color: var(--primary);
+}
+.dailyUsage small {
+  margin-top: 7px;
+}
+.memberShell .memberReferral > .card:last-child {
+  padding-block: 6px;
+}
+.invitationStats {
+  margin-top: 12px;
+}
+.memberShell .invite-tools {
+  gap: 16px;
+}
+.memberShell .invite {
+  font-size: 1.65rem;
+  font-family: inherit;
+  letter-spacing: 0.03em;
+}
+.memberShell .invite-tools .actions {
+  margin-top: 0;
+}
+.memberShell .memberReferral .value {
+  font-size: 1.78rem;
+  color: var(--ink);
+  display: block;
+  margin: 12px 0;
+}
+.memberShell .shop-options {
+  gap: 15px;
+  align-items: center;
+}
+.memberShell .shop-options p {
+  font-size: 0.91rem;
+  line-height: 1.6;
+}
+.memberShell .member-products > .card {
+  padding: 24px;
+  border-radius: 21px;
+}
+.memberShell .member-products .details {
+  min-width: 0;
+}
+.memberShell :is(.periods, .checkoutSubmit) button {
+  margin: 0;
+}
+.memberCheckout .periods {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border: 1px solid var(--border);
+  border-radius: 19px;
+  overflow: hidden;
+}
+.memberCheckout .periods button {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--fc-detail);
+  color: var(--ink);
+  background: var(--surface);
+  padding: 13px 16px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.memberCheckout .periods button + button {
+  border-top: 1px solid var(--border);
+}
+.memberCheckout .periods button:focus-visible {
+  outline-offset: -3px;
+}
+.memberCheckout .periods button:hover:not(:disabled) {
+  background: var(--faint);
+}
+.periodRadio {
+  width: 22px;
+  height: 22px;
+  border: 1.5px solid var(--quiet);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+}
+.periodRadio svg.lucide {
+  width: 15px;
+  height: 15px;
+  stroke-width: 3;
+}
+[aria-pressed='true'] .periodRadio {
+  background: var(--primary);
+  color: var(--on);
+  border-color: transparent;
+}
+.memberCheckout :is(.periodBody, .periodPrice) {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.memberCheckout .periodBody {
+  text-align: left;
+}
+.memberCheckout .periodPrice {
+  text-align: right;
+}
+.memberCheckout .periodPrice .periodOffer {
+  color: var(--ok);
+  font-weight: 600;
+}
+.memberCheckout .periodPrice b {
+  font-size: 1.04rem;
+}
+.memberCheckout .checkoutSubmit {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: linear-gradient(transparent, var(--surface) 25%);
+  padding: 20px 0 calc(10px + env(safe-area-inset-bottom));
+}
+.memberShell .memberConfirmation {
+  padding-bottom: 0;
+  max-width: 720px;
+  margin-inline: auto;
+}
+.memberLogin .loginTools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.memberLogin .intro .brand img {
+  background: #f6f8ff;
+  padding: 3px;
+}
+.memberLogin .loginTools button {
+  border-radius: 99px;
+  width: auto;
+  padding: 0 13px;
+  background: var(--bg2);
+  color: var(--primary);
+  font-size: 0.92rem;
+}
+.memberLogin .signin .accountLinks button {
+  background: var(--bg);
+  padding: 6px 10px;
+  min-height: var(--fc-medium);
+  width: auto;
+  flex: 1;
+  border-radius: 99px;
+}
+.memberLogin .signin .loginConsent {
+  line-height: 1.6;
+  font-size: 0.92rem;
+}
+.memberLogin .signin .loginConsent > span {
+  text-wrap: balance;
+}
+.loginConsent input {
+  flex-shrink: 0;
+}
+@media (min-width: 1030px) {
+  .memberShell .memberProfile {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+    align-items: start;
+  }
+  .memberProfile .memberIdentity,
+  .memberProfile .planSummary,
+  .memberProfile .memberExtras {
+    grid-column: 1;
+  }
+  .memberProfile .memberServices {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+  }
+  .memberProfile .memberServices > h2 {
+    margin-left: 5px;
+  }
+  .memberShell .memberReferral {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+  .memberReferral .card:last-child {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 700px) {
+  .memberShell {
+    --rail: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .memberShell > main {
+    padding: 18px 15px calc(107px + env(safe-area-inset-bottom));
+  }
+  .memberShell > aside {
+    position: fixed;
+    inset: auto 12px calc(9px + env(safe-area-inset-bottom));
+    padding: 5px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--surface) 93%, transparent);
+    backdrop-filter: blur(22px);
+    border-radius: 38px;
+    box-shadow: 0 6px 34px #0d235921;
+    z-index: 5;
+  }
+  .memberShell > aside .brand {
+    display: none;
+  }
+  .memberShell > aside nav {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    overflow: visible;
+    gap: 3px;
+    padding: 0;
+  }
+  .memberShell > aside nav button {
+    position: relative;
+    padding: 7px 1px;
+    min-height: 56px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    border-radius: 30px;
+    font-size: 0.8rem;
+  }
+  .memberShell > aside nav button svg.lucide {
+    display: block;
+    width: 22px;
+    height: 22px;
+  }
+  .memberShell > aside nav button .memberUnread {
+    position: absolute;
+    top: 3px;
+    left: calc(50% + 5px);
+  }
+  .memberShell .mobileBrand {
+    display: block;
+  }
+  .memberShell .mobileBrand .brand {
+    gap: 7px;
+    font-size: 1.23rem;
+    letter-spacing: -0.035em;
+  }
+  .memberShell .mobileBrand img {
+    width: 39px;
+    height: 39px;
+  }
+  .memberShell .homeName {
+    display: none;
+  }
+  .memberShell > main > .title {
+    gap: 6px;
+    margin-bottom: 16px;
+  }
+  .memberShell .title h1 {
+    font-size: 1.26rem;
+  }
+  .memberShell .title > .actions {
+    gap: 7px;
+  }
+  .memberShell .title > .actions > .pill {
+    display: none;
+  }
+  .memberShell .memberLab {
+    display: inline-flex;
+    margin-bottom: 12px;
+  }
+  .memberShell .memberSub {
+    gap: 8px;
+  }
+  .memberShell .card,
+  .memberShell .memberIdentity,
+  .memberShell .member-products > .card {
+    padding: 17px;
+  }
+  .memberShell .planSummary {
+    gap: 10px;
+  }
+  .memberShell .memberOverview {
+    grid-template-columns: 1fr;
+  }
+  .memberShell .planDates {
+    font-size: 0.86rem;
+  }
+  .memberShell .shop-options .actions {
+    display: flex;
+    width: 100%;
+  }
+  .memberShell .shop-options .actions button {
+    flex: 1;
+    padding-inline: 10px;
+    font-size: 0.94rem;
+  }
+  .memberShell .modal {
+    padding-inline: 16px;
+  }
+  .memberCheckout .periods button {
+    padding-inline: 12px;
+    gap: 8px;
+  }
+  .memberShell .invite-tools,
+  .memberShell .invite-tools .actions {
+    width: 100%;
+  }
+  .memberShell .memberReferral .actions button {
+    min-width: 0;
+    padding-inline: 10px;
+  }
+  #root:has(.memberShell:not([data-subpage])) > .toast.memberFeedback {
+    bottom: calc(92px + env(safe-area-inset-bottom));
+  }
+  .memberLogin .signin .brand {
+    margin: 14px 0;
+  }
+}
+@media (max-width: 370px) {
+  .memberShell .mobileBrand .brand {
+    font-size: 1.1rem;
+    gap: 3px;
+  }
+  .memberShell .mobileBrand img {
+    width: 34px;
+    height: 34px;
+  }
+  .memberShell .memberReferral .actions button {
+    font-size: 0.91rem;
+  }
+  .memberShell .memberReferral .actions button svg {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.memberShell, .website, .memberLogin) * {
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
+  }
+}
+
+.memberShell .bulletinStrip > button:first-child {
+  touch-action: pan-y;
+  animation: bulletin-arrive 0.24s ease-out;
+}
+.memberShell .bulletinStrip strong {
+  white-space: nowrap;
+}
+.bulletinPages {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  margin-block: -16px;
+}
+.bulletinPages button {
+  width: 34px;
+  padding: 0;
+  min-height: 34px;
+  background: none;
+  border: 0;
+}
+.bulletinPages button::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--quiet);
+  opacity: 0.44;
+}
+.bulletinPages [aria-pressed='true']::before {
+  background: var(--primary);
+  opacity: 1;
+}
+@keyframes bulletin-arrive {
+  from {
+    opacity: 0.2;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.website .guideDirectory {
+  margin-top: 30px;
+}
+@media (max-width: 440px) {
+  .memberShell .bulletinStrip button:first-child {
+    padding-inline: 5px;
+  }
+  .memberShell .bulletinStrip button:first-child > span {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .memberShell .bulletinStrip > button:first-child {
+    animation: none;
+  }
+}
+
+.memberShell .actions button.inboxMessage {
+  border-radius: 17px;
+  overflow-wrap: anywhere;
+}
+.memberShell .actions button.inboxMessage span {
+  line-height: 1.55;
+}
+.memberShell .title .modal header .icon {
+  background: var(--faint);
+  box-shadow: none;
+}
+.memberShell .memberPlan progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg2);
+}
+.memberShell .memberPlan progress::-webkit-progress-bar {
+  background: var(--bg2);
+}
+.memberShell .memberPlan progress::-webkit-progress-value {
+  background: var(--primary);
+  border-radius: 6px;
+}
+.memberShell .memberPlan progress::-moz-progress-bar {
+  background: var(--primary);
+  border-radius: 6px;
+}
+
+/* Root navigation stays outside the detail surface. Hidden lists stay mounted to
+   preserve search, paging and focus when an article is closed. */
+.memberSurface:not([hidden]) {
+  display: contents;
+}
+.memberSurface[hidden],
+.memberPage[hidden] {
+  display: none;
+}
+.memberShell[data-subpage] > main > .title,
+.siteReader > .title {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--bg);
+  padding-block: max(10px, env(safe-area-inset-top)) 10px;
+}
+.memberShell[data-subpage] > main,
+.website .siteReader {
+  padding-top: 12px;
+}
+.siteReader > .title {
+  justify-content: start;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.siteReader > .title h1 {
+  font-size: 1.25rem;
+  margin: 0;
+}
+.memberPage {
+  min-width: 0;
+}
+.siteReader,
+.articlePage {
+  max-width: 810px;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+.articlePage > h2 {
+  margin: 10px 0 20px;
+}
+.articlePage small {
+  color: var(--quiet);
+}
+.memberInbox > .stack > .actions {
+  flex-wrap: wrap;
+}
+.memberShell .memberInbox .actions[role='group'] {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  width: min(100%, 390px);
+  align-self: center;
+  margin: 0 auto;
+  padding: 4px;
+  background: color-mix(in srgb, var(--quiet) 12%, transparent);
+  border-radius: 999px;
+}
+.memberShell .memberInbox .actions[role='group'] > button[aria-pressed] {
+  min-height: var(--fc-medium);
+  padding: 6px;
+  line-height: 1.35;
+  border: 0;
+  border-radius: 999px;
+  box-shadow: none;
+}
+.memberShell .memberInbox .actions[role='group'] > button[aria-pressed='false'] {
+  color: inherit;
+  background: transparent;
+}
+.memberShell .memberInbox .actions[role='group'] > button[aria-pressed='false']:hover {
+  background: color-mix(in srgb, var(--quiet) 10%, transparent);
+}
+.memberShell .order .viewOrder {
+  justify-content: space-between;
+  width: 100%;
+  padding-inline: 0;
+  border: 0;
+  color: var(--primary);
+  background: transparent;
+}
+.memberShell .orderDetail .code {
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.memberShell .memberConfirmation .checkoutSubmit {
+  display: flex;
+  justify-content: center;
+}
+.memberShell .memberConfirmation .checkoutSubmit button {
+  width: 100%;
+}
+:root[data-member-theme] .toast.memberFeedback {
+  top: auto;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  padding: 10px 16px;
+  border-radius: 20px;
+  font-size: 0.94rem;
+  overflow-wrap: anywhere;
+}
+:root:has(.memberConfirmation) .toast.memberFeedback {
+  bottom: calc(88px + env(safe-area-inset-bottom));
+}
+@media (max-width: 700px) {
+  .memberShell[data-subpage] > aside {
+    display: none;
+  }
+  .memberShell[data-subpage] > main,
+  .website .siteReader {
+    padding: 4px 15px calc(18px + env(safe-area-inset-bottom));
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .memberPage:not([hidden]),
+  .memberShell .orderDetail {
+    animation: memberAppear var(--fc-page-time) cubic-bezier(0.2, 0.65, 0.25, 1);
+  }
+  .toast.memberFeedback {
+    animation: memberAppear var(--fc-feedback-time) ease-out;
+  }
+  :is(.memberShell, .memberLogin, .website) dialog[open] > .modal {
+    animation: memberAppear var(--fc-dialog-time) ease-out;
+  }
+  :is(.memberShell, .memberLogin, .website) dialog.sidePanel[open] > .modal {
+    animation-duration: var(--fc-panel-time);
+  }
+}
+@keyframes memberAppear {
+  from {
+    opacity: 0;
+    translate: 0 7px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}

@@ -84,8 +84,8 @@ func (s *Server) deskContext(q *request) (any, error) {
 			var p deskProfile
 			err = tx.QueryRow(q, `SELECT a.member_no,a.email,a.avatar,a.balance,a.commission,`+memberStateSQL+`,p.name,
  CASE WHEN a.plan_id='未开通' THEN 0 ELSE p.quota+a.bonus_bytes END,a.used,a.expires,
- (SELECT count(*) FROM devices WHERE account_id=a.id AND NOT revoked),p.device_limit
- FROM support_threads t JOIN accounts a ON t.account_id=a.id JOIN plans p ON p.id=a.plan_id
+ (SELECT count(*) FROM active_devices WHERE account_id=a.id),p.device_limit
+ FROM support_threads t JOIN accounts a ON t.account_id=a.id JOIN account_plans p ON p.account_id=a.id
  WHERE t.id=$1 AND (t.assigned=$2 OR $5) AND t.round_no=$3 AND a.closed_at=0`, thread, q.staff.ID, c.Round, now, q.staff.HasRole("manager")).Scan(
 				&p.MemberNo, &p.Email, &p.Avatar, &p.Balance, &p.Commission, &p.State, &p.Plan, &p.Quota, &p.Used, &p.Expires, &p.Devices, &p.Limit)
 			if err != nil {

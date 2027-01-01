@@ -1,33 +1,61 @@
-import { GuidePreview, groupGuides } from './guide-preview'
+import { webText, localized, otherSite, LanguagePicker } from './web-language'
+import { GuidePreview } from './guide-preview'
+import { GuideArticle, GuideDirectory, useGuides } from './guide-directory'
+import { LegalLinks } from './member-preferences'
 const brandLogo = new URL('../../../design/brand/drawable-nodpi/fastcat_logo.png', import.meta.url).href
-import { useState } from 'react'
-import { ArrowRight, ArrowUpRight, Check, ChevronDown, Download, Menu, X } from 'lucide-react'
+import { useLayoutEffect, useState } from 'react'
+import {
+  ArrowRight,
+  ArrowUpRight,
+  ChevronDown,
+  ChevronLeft,
+  Download,
+  Menu,
+  X,
+  Power,
+  Globe,
+  ChevronRight,
+  Bell,
+  Headset,
+} from 'lucide-react'
 import type { PublicPlan, Article } from './contracts'
 import { Visitor } from './chat'
-import { OfferPrice } from './commerce'
+import { OfferPrice, PlanFeatures } from './commerce'
 import { DownloadList, useDownloads, detect, platforms } from './downloads'
 import { RichText } from './site'
-import { Brand, bytes, Empty, Modal, useApp, useLoad } from './ui'
+import { Brand, Empty, useApp, useLoad } from './ui'
 import './website.css'
 import { usePublicBulletins } from './bulletins'
 
 const navigation = [
-  ['product', '产品'],
-  ['plans', '套餐'],
-  ['downloads', '客户端下载'],
-  ['announcements', '公告'],
-  ['guides', '帮助中心'],
+  ['product', webText('首页', 'Home')],
+  ['plans', webText('套餐', 'Plan')],
+  ['downloads', webText('客户端下载', 'Downloads')],
+  ['announcements', webText('公告', 'Announcement')],
+  ['guides', webText('文档', 'Documentation')],
 ]
 const common = [
   [
-    '网页登录会占用一个设备名额吗？',
-    '不会。设备名额用于客户端。名额已满时，你仍可在会员中心的「设备与账户」中移除旧设备。',
+    webText('网页登录会占用一个设备名额吗？', 'Does signing in here use a device slot?'),
+    webText(
+      '不会。设备名额用于客户端。名额已满时，你仍可在会员中心的「我的 → 设备管理」中移除旧设备。',
+      'No. Only apps use device slots. If you reach your limit, go to Account → Devices in the member area to remove an old device.',
+    ),
   ],
   [
-    '如何选择一条线路？',
-    '安装客户端并登录账号，打开首页的「选择线路」。可使用自动选择、分组优选，也可以指定线路。',
+    webText('如何选择一条线路？', 'How do I choose a route?'),
+    webText(
+      '安装客户端并登录账号，在首页选择「智能分流」或「全局代理」，再点「节点选择」。可以自动选择、选择组或手动指定线路。',
+      'Install the app and sign in. On Home, choose Smart routing or Global proxy, then open Server selection. You can use automatic selection, pick a group or select a route.',
+    ),
   ],
-  ['可以在哪里查看套餐使用量？', '打开客户端首页或登录会员中心，查看本期流量、重置日期和套餐到期日。'],
+  [
+    webText('可以在哪里查看套餐使用量？', 'Where can I see my data usage?'),
+    webText(
+      '打开客户端首页或登录会员中心，查看剩余流量和到期日。进入「我的 → 流量明细」可查看近 30 天的用量。',
+      'Check your remaining data and expiry date on Home or in the member area. Go to Account → Data usage history to see the last 30 days.',
+    ),
+  ],
 ]
 function Landscape() {
   // The connecting line is drawn through a single coordinate system at every viewport width.
@@ -39,8 +67,8 @@ function Landscape() {
           <stop offset=".69" stopColor="#f5f7ff" />
         </linearGradient>
         <linearGradient id="hill" x1=".2" y1=".25" x2=".5" y2="1">
-          <stop stopColor="#416fe4" />
-          <stop offset="1" stopColor="#112d8d" />
+          <stop stopColor="#547bc5" />
+          <stop offset="1" stopColor="#233e7a" />
         </linearGradient>
         <clipPath id="round">
           <rect width="640" height="470" rx="32" />
@@ -69,11 +97,11 @@ function Landscape() {
             />
           ))}
         </g>
-        <path fill="#183eaa" d="M0 421Q78 349 189 374C342 413 489 219 640 309V470H0Z" />
-        <path fill="#0f2879" d="M0 323C177 321 212 509 640 348V470H0Z" />
+        <path fill="#2c4f94" d="M0 421Q78 349 189 374C342 413 489 219 640 309V470H0Z" />
+        <path fill="#182f61" d="M0 323C177 321 212 509 640 348V470H0Z" />
         <path
           d="M-5 394Q34 296 141 295C330 298 238 96 503 200Q599 245 648 72"
-          stroke="#284cca"
+          stroke="#4566ae"
           strokeWidth="7"
           opacity=".42"
         />
@@ -90,7 +118,7 @@ function Landscape() {
           <g key={x} transform={`translate(${x} ${y})`}>
             <circle r="26" fill="white" opacity=".23" />
             <circle r="13" fill="white" />
-            <circle r="6" fill="#183eaa" />
+            <circle r="6" fill="#2c4f94" />
           </g>
         ))}
         <g transform="translate(109 207)">
@@ -110,44 +138,69 @@ function SharedGuide({ id }: { id: string }) {
   const valid = /^[1-9][0-9]{0,18}$/.test(id)
   const { data, message } = useLoad<Article>(valid ? '/v1/public/guides/' + id : null)
   return (
-    <Modal
-      title={data?.title || '使用指南'}
-      close={() => {
-        location.hash = '/site'
-      }}
-    >
+    <section className="card memberPage articlePage" aria-label={webText('使用文档', 'User guide')}>
+      <h2>{localized(data?.title, data?.title_en) || webText('使用指南', 'Guides')}</h2>
       {data ? (
-        <GuidePreview body={data.body} />
+        <GuidePreview body={localized(data.body, data.body_en)} />
       ) : valid ? (
-        message || <Empty>正在读取指南…</Empty>
+        message || <Empty>{webText('正在读取指南…', 'Loading guide…')}</Empty>
       ) : (
-        <Empty>文档地址无效</Empty>
+        <Empty>{webText('文档地址无效', 'Invalid guide link')}</Empty>
       )}
-    </Modal>
+    </section>
   )
 }
 export function Website({ signedIn, guide = '' }: { signedIn: boolean; guide?: string }) {
   const { features } = useApp()
   const shop = useLoad<PublicPlan[]>('/v1/public/store')
   const bulletins = usePublicBulletins(signedIn)
-  const articles = useLoad<Article[]>('/v1/public/articles/web', 60000, true)
+  const articles = useGuides()
   const releases = useDownloads()
   const system = platforms.find((p) => p.id === detect())
-  const packages =
-    releases.data
-      ?.filter(
-        (r) => r.platform === system?.id || (system?.id === 'macos' && r.platform === 'macos-store'),
-      )
-      .flatMap((r) => r.artifacts) ?? []
+  const packages = releases.forPlatform(system?.id || '').flatMap((r) => r.artifacts)
   const direct =
     packages.length === 1 &&
     ['universal', 'appstore'].some((k) => packages[0].arch === k || packages[0].format === k)
       ? packages[0]
       : null
   const [menu, open] = useState(false)
+  const [reading, chooseGuide] = useState<string>(() => history.state?.publicGuide ?? '')
+  const detail = guide ? (
+    <SharedGuide key={guide} id={guide} />
+  ) : reading ? (
+    <GuideArticle key={reading} id={reading} source={articles} />
+  ) : (
+    bulletins.detail
+  )
+  const title = guide || reading ? webText('使用文档', 'User guide') : webText('公告详情', 'Announcement')
+  function readGuide(id: string) {
+    history.pushState({ publicGuide: id }, '')
+    chooseGuide(id)
+  }
+  function back() {
+    if (history.state?.publicGuide || history.state?.publicAnnouncement) history.back()
+    else location.replace('#/site')
+  }
+  useLayoutEffect(() => {
+    const onPop = () => chooseGuide(history.state?.publicGuide ?? '')
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+  const inDetail = !!detail
+  useLayoutEffect(() => {
+    if (!inDetail) return
+    window.scrollTo(0, 0)
+    document.querySelector<HTMLElement>('.siteReader h1')?.focus({ preventScroll: true })
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog[open]'))
+        back()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [inDetail])
   const prefix =
     features.entry?.member && features.entry.member !== location.origin
-      ? features.entry.member + '/'
+      ? otherSite(features.entry.member)
       : ''
   const member = prefix + (signedIn ? '#/member' : '#/login')
   const start = signedIn || !features.signup ? member : prefix + '#/register'
@@ -159,181 +212,249 @@ export function Website({ signedIn, guide = '' }: { signedIn: boolean; guide?: s
   }
   return (
     <div className="website">
-      <header className="site-head">
-        <button className="site-mark" onClick={() => go('product')} aria-label="FastCat 首页">
-          <Brand />
-        </button>
-        <div
-          id="site-menu"
-          role="navigation"
-          aria-label="官网导航"
-          className={menu ? 'site-nav expanded' : 'site-nav'}
-        >
-          {navigation.map(([key, label]) => (
-            <button key={key} onClick={() => go(key)}>
-              {label}
+      {detail && (
+        <main className="siteReader">
+          <header className="title">
+            <button
+              type="button"
+              className="icon"
+              onClick={back}
+              aria-label={webText('返回官网', 'Back to website')}
+            >
+              <ChevronLeft />
             </button>
-          ))}
-        </div>
-        <div className="site-tools">
-          {signedIn ? <a href={prefix + '#/member?tab=help'}>在线客服</a> : <Visitor locked={false} />}
-          <a className="site-login" href={member}>
-            {signedIn ? '会员中心' : '登录'}
-            <ArrowUpRight />
-          </a>
+            <h1 tabIndex={-1}>{title}</h1>
+          </header>
+          {detail}
+        </main>
+      )}
+      <div className="memberSurface" hidden={inDetail}>
+        <header className="site-head">
           <button
-            className="open-menu"
-            aria-expanded={menu}
-            aria-label={menu ? '收起导航' : '展开导航'}
-            aria-controls="site-menu"
-            onClick={() => open(!menu)}
+            className="site-mark"
+            onClick={() => go('product')}
+            aria-label={webText('快猫首页', 'FastCat home')}
           >
-            {menu ? <X /> : <Menu />}
+            <Brand />
           </button>
-        </div>
-      </header>
-      <div className="site-body" role="main">
-        {bulletins.banner}
-        <section className="site-hero" tabIndex={-1} id="website-product">
-          <div>
-            <h1>
-              一个账号，
-              <br />
-              连接你的每台设备
-            </h1>
-            <p>手机、电脑和 Apple TV 共享套餐。选择一条线路，轻点即可连接。</p>
-            <div className="site-cta">
-              {direct ? (
-                <a className="fastDownload" target="_blank" rel="noopener noreferrer" href={direct.url}>
-                  <Download />
-                  {direct.format === 'appstore' ? '前往 App Store' : '下载 ' + system?.label + ' 版'}
-                </a>
-              ) : (
-                <button className="primary" onClick={() => go('downloads')}>
-                  <Download />
-                  {system ? '下载 ' + system.label + ' 版' : '选择下载平台'}
-                </button>
-              )}
-              <button className="platformLink" onClick={() => go('downloads')}>
-                其他平台
+          <div
+            id="site-menu"
+            role="navigation"
+            aria-label={webText('官网导航', 'Site navigation')}
+            className={menu ? 'site-nav expanded' : 'site-nav'}
+          >
+            {navigation.map(([key, label]) => (
+              <button key={key} onClick={() => go(key)}>
+                {label}
               </button>
-              <a href={start}>
-                {signedIn ? '进入会员中心' : features.signup ? '注册账号' : '登录账号'}
-                <ArrowRight />
-              </a>
-            </div>
-          </div>
-          <div className="productScene">
-            <Landscape />
-            <div className="productSample" aria-label="客户端连接示例">
-              <span>FastCat</span>
-              <strong>
-                <Check />
-                已连接
-              </strong>
-              <span>新加坡 02　42 ms</span>
-            </div>
-          </div>
-        </section>
-        <section className="site-section" tabIndex={-1} id="website-plans">
-          <h2>选择套餐</h2>
-          <p>比较每月流量和设备上限，登录后查看你的优惠价。</p>
-          {shop.message ??
-            (shop.data?.length ? (
-              <div className="product-grid">
-                {shop.data.map((p) => (
-                  <article key={p.plan}>
-                    <div>
-                      <h3>{p.name}</h3>
-                      {p.offer.periods[0]?.campaign && (
-                        <span className="pill red">{p.offer.periods[0].campaign}</span>
-                      )}
-                    </div>
-                    <OfferPrice offer={p.offer} />
-                    <ul>
-                      <li>
-                        <Check />
-                        每月 {bytes(p.quota)}
-                      </li>
-                      <li>
-                        <Check />
-                        最多 {p.devices} 台设备
-                      </li>
-                    </ul>
-                    {p.description && <div className="planDescription"><RichText body={p.description} /></div>}
-                    <a href={member + '?tab=shop&plan=' + encodeURIComponent(p.plan)}>
-                      {signedIn ? '前往商店' : '登录查看优惠'}
-                      <ArrowRight />
-                    </a>
-                  </article>
-                ))}
-              </div>
-            ) : (
-              <Empty>暂无在售套餐</Empty>
             ))}
-        </section>
-        <section className="site-section" tabIndex={-1} id="website-downloads">
-          <h2>下载与安装</h2>
-          <p>选择设备平台，查看公开版本和安装步骤。</p>
-          <DownloadList result={releases} />
-        </section>
-        {bulletins.archive}
-        <section className="site-section site-help" tabIndex={-1} id="website-guides">
-          <div>
-            <h2>帮助中心</h2>
-            <p>需要进一步帮助？</p>
+          </div>
+          <div className="site-tools">
+            <LanguagePicker compact />
             {signedIn ? (
-              <a href={prefix + '#/member?tab=help'}>
-                在线客服 <ArrowUpRight />
-              </a>
+              <a href={prefix + '#/member?tab=help'}>{webText('在线客服', 'Support')}</a>
             ) : (
               <Visitor locked={false} />
             )}
+            <a className="site-login" href={member}>
+              {signedIn ? webText('会员中心', 'Member center') : webText('登录', 'Sign in')}
+              <ArrowUpRight />
+            </a>
+            <button
+              className="open-menu"
+              aria-expanded={menu}
+              aria-label={menu ? webText('收起导航', 'Close menu') : webText('展开导航', 'Open menu')}
+              aria-controls="site-menu"
+              onClick={() => open(!menu)}
+            >
+              {menu ? <X /> : <Menu />}
+            </button>
           </div>
-          <div>
-            {common.map(([title, text]) => (
-              <details key={title}>
-                <summary>
-                  {title}
-                  <ChevronDown />
-                </summary>
-                <p>{text}</p>
-              </details>
-            ))}
-            {articles.message}
-            {groupGuides(articles.data).map(([name, list]) => (
-              <div key={name} className="publicGuideGroup">
-                <h3>{name}</h3>
-                {list.map((a) => (
-                  <details key={a.id}>
-                    <summary>
-                      {a.title}
-                      <ChevronDown />
-                    </summary>
-                    <GuidePreview body={a.body} />
-                  </details>
-                ))}
+        </header>
+        <div className="site-body" role="main">
+          {!inDetail && bulletins.banner}
+          <section className="site-hero" tabIndex={-1} id="website-product">
+            <div>
+              <h1>
+                {webText('一个账号，', 'One account.')} <br />
+                {webText('连接你的每台设备', 'All your devices.')}
+              </h1>
+              <p>
+                {webText(
+                  '手机、电脑和 Apple TV 共享套餐。在首页选择模式和节点，轻点即可连接。',
+                  'Share one plan across your phone, computer and Apple TV. Choose a mode and a server, then tap to connect.',
+                )}
+              </p>
+              <div className="site-cta">
+                {direct ? (
+                  <a
+                    className="fastDownload"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    href={direct.url}
+                  >
+                    <Download />
+                    {direct.format === 'appstore'
+                      ? system?.label + webText(' · 前往 App Store', ' · App Store')
+                      : webText('下载 ', 'Download for ') + system?.label + webText(' 版', '')}
+                  </a>
+                ) : (
+                  <button
+                    className="primary"
+                    onClick={() => {
+                      if (system) releases.choose(system.id)
+                      go('downloads')
+                    }}
+                  >
+                    {packages.length ? <Download /> : <ArrowRight />}
+                    {!system
+                      ? webText('选择下载平台', 'Choose a platform')
+                      : packages.length
+                        ? webText('选择 ', 'Choose a ') + system.label + webText(' 安装包', ' installer')
+                        : webText('查看 ', 'View ') +
+                          system.label +
+                          webText(' 安装说明', ' installation steps')}
+                  </button>
+                )}
+                {system && (
+                  <button className="platformLink" onClick={() => go('downloads')}>
+                    {webText('其他平台', 'Other platforms')}
+                  </button>
+                )}
+                <a href={start}>
+                  {signedIn
+                    ? webText('进入会员中心', 'Member area')
+                    : features.signup
+                      ? webText('注册账号', 'Create account')
+                      : webText('登录账号', 'Sign in')}
+                  <ArrowRight />
+                </a>
               </div>
-            ))}
-          </div>
-        </section>
-      </div>
-      <footer className="site-footer">
-        <Brand />
-        <div>
-          {(['privacy', 'terms'] as const).map((key) => {
-            const url = features.client_features?.links?.[key]
-            if (!url?.startsWith('https://') || !URL.canParse(url)) return null
-            return (
-              <a key={key} href={url} target="_blank" rel="noopener noreferrer">
-                {key === 'privacy' ? '隐私政策' : '用户协议'}
-              </a>
-            )
-          })}
-          <button onClick={() => go('guides')}>帮助中心与在线客服</button>
+            </div>
+            <div className="productScene">
+              <Landscape />
+              <div
+                className="productSample"
+                role="img"
+                aria-label={webText(
+                  '客户端首页示例，已连接，智能分流，自动选择节点',
+                  'Connected app using smart routing and automatic server selection',
+                )}
+              >
+                <header>
+                  <Brand />
+                  <span>
+                    <Bell />
+                    <Headset />
+                  </span>
+                </header>
+                <div className="samplePower">
+                  <Power />
+                  <small>00:12:39</small>
+                </div>
+                <strong>{webText('已连接', 'Connected')}</strong>
+                <div className="sampleModes">
+                  <b>{webText('智能分流', 'Smart routing')}</b>
+                  <span>{webText('全局代理', 'Global proxy')}</span>
+                </div>
+                <div className="sampleRoute">
+                  <Globe />
+                  <span>{webText('节点选择', 'Server selection')}</span>
+                  <b>{webText('自动选择', 'Automatic')}</b>
+                  <ChevronRight />
+                </div>
+              </div>
+            </div>
+          </section>
+          <section className="site-section" tabIndex={-1} id="website-plans">
+            <h2>{webText('选择套餐', 'Choose a plan')}</h2>
+            <p>
+              {webText(
+                '比较每月流量和设备上限，登录后查看你的优惠价。',
+                'Compare monthly data and device limits. Sign in to see your price.',
+              )}
+            </p>
+            {shop.message ??
+              (shop.data?.length ? (
+                <div className="product-grid">
+                  {shop.data.map((p) => (
+                    <article key={p.plan}>
+                      <div>
+                        <h3>{localized(p.name, p.name_en)}</h3>
+                        {p.offer.periods[0]?.campaign && (
+                          <span className="pill red">{p.offer.periods[0].campaign}</span>
+                        )}
+                      </div>
+                      <OfferPrice offer={p.offer} />
+                      <PlanFeatures plan={p} />
+                      {localized(p.description, p.description_en) && (
+                        <div className="planDescription">
+                          <RichText body={localized(p.description, p.description_en)} />
+                        </div>
+                      )}
+                      <a href={member + '?tab=shop&plan=' + encodeURIComponent(p.plan)}>
+                        {signedIn
+                          ? webText('前往商店', 'Go to store')
+                          : webText('登录查看优惠', 'Sign in for offers')}
+                        <ArrowRight />
+                      </a>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <Empty>{webText('暂无在售套餐', 'No plans are on sale')}</Empty>
+              ))}
+          </section>
+          <section className="site-section" tabIndex={-1} id="website-downloads">
+            <h2>{webText('下载与安装', 'Download and install')}</h2>
+            <p>
+              {webText(
+                '选择设备平台，查看可用版本和安装步骤。',
+                'Choose your platform to see available versions and installation steps.',
+              )}
+            </p>
+            <DownloadList result={releases} />
+          </section>
+          {bulletins.archive}
+          <section className="site-section site-help" tabIndex={-1} id="website-guides">
+            <div>
+              <h2>{webText('文档与帮助', 'Guides and support')}</h2>
+              <p>{webText('需要进一步帮助？', 'Need more help?')}</p>
+              {signedIn ? (
+                <a href={prefix + '#/member?tab=help'}>
+                  {webText('在线客服', 'Support')} <ArrowUpRight />
+                </a>
+              ) : (
+                <Visitor locked={false} />
+              )}
+            </div>
+            <div>
+              {common.map(([title, text]) => (
+                <details key={title}>
+                  <summary>
+                    {title}
+                    <ChevronDown />
+                  </summary>
+                  <p>{text}</p>
+                </details>
+              ))}
+              {articles.message}
+              {articles.data?.some((x) => x.kind === 'guide') && (
+                <GuideDirectory items={articles.data} readGuide={readGuide} />
+              )}
+            </div>
+          </section>
         </div>
-      </footer>
-      {guide && <SharedGuide key={guide} id={guide} />}
+        <footer className="site-footer">
+          <Brand />
+          <div>
+            <LegalLinks features={features} />
+            <button onClick={() => go('guides')}>
+              {webText('帮助中心与在线客服', 'Help and live support')}
+            </button>
+          </div>
+        </footer>
+      </div>
     </div>
   )
 }

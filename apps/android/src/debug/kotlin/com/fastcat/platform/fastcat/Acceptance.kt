@@ -67,10 +67,14 @@ fun MainActivity.exercise(resume: Boolean) {
             check(offer.part("lowest").optLong("monthly") == 1330L)
             check(snap.optString("invite_url").startsWith("https://"))
             check(Core.call("invites", obj("page" to 1)).list().isEmpty())
+            stage = "traffic"
+            val usage = Core.call("traffic")
+            check(usage.optLong("quota") > 0 && usage.optLong("quota") == snap.part("account").optLong("quota"))
+            check(usage.optLong("used") == snap.part("account").optLong("used") && usage.list("days").size <= 30)
             stage = "notifications"
             var notices = Core.call("noticeFeed")
             for (attempt in 0 until 12) {
-                if (notices.list().isNotEmpty()) break
+                if (notices.list().any { !it.optString("kind").startsWith("marketing.") }) break
                 Thread.sleep(300)
                 notices = Core.call("noticeFeed")
             }
@@ -104,10 +108,12 @@ fun MainActivity.exercise(resume: Boolean) {
                     check(delta.optBoolean("changed"))
                     val inbox = Core.call("overview").part("marketing")
                     check(inbox.optInt("unread") >= 2)
-                    for(attempt in 0 until 15){
-                        notices=Core.call("noticeFeed")
-                        if(notices.list().any { it.optString("kind")=="marketing.coupon" })break
+                    notices = Core.call("noticeFeed")
+                    val expected = setOf("marketing.coupon", "marketing.promotion")
+                    for (attempt in 0 until 15) {
+                        if (notices.list().map { it.optString("kind") }.containsAll(expected)) break
                         Thread.sleep(300)
+                        notices = Core.call("noticeFeed")
                     }
                     check(notices.list().count{it.optString("kind")=="marketing.coupon"}==1)
                     check(notices.list().count{it.optString("kind")=="marketing.promotion"}==1)
@@ -117,7 +123,8 @@ fun MainActivity.exercise(resume: Boolean) {
                 check(snap.part("marketing").optInt("unread") == 0)
                 check(Core.call("noticeFeed").list().none { it.optString("kind").startsWith("marketing.") && it.optLong("read")==0L })
                 val coupon = snap.list("coupons").single { it.optString("title") == "Lab Coupon" }
-                check(coupon.fits("pair", 3) && !coupon.fits("pair", 1))
+                check(coupon.isAvailableCoupon() && coupon.fits("pair", 3) && !coupon.fits("pair", 1))
+                check(!obj("state" to "available", "blocked" to "no_matching_plan").isAvailableCoupon())
                 val price = snap.list("store").single { it.optString("plan") == "pair" }
                     .part("offer").list("periods").single { it.optInt("months") == 3 }
                 check(price.optLong("total") == 4730L && price.optBoolean("show_home"))
@@ -145,6 +152,12 @@ fun MainActivity.exercise(resume: Boolean) {
             val tests = Core.call("diagnose").list()
             check(tests.any { it.optString("stage") == "quic" && it.optString("status") == "ok" })
             check(tests.any { it.optInt("http") == 204 && it.optString("region") == "ZZ" && it.optString("line") == line })
+            stage = "standalone-probe"
+            val standalone = Core.call("mediaCheck")
+            check(standalone.optString("probePath") == "临时连接" && standalone.optLong("checkedAt") > 0)
+            check(standalone.list("items").any { it.optInt("http") == 204 })
+            val afterProbe = Core.call("status")
+            check(!afterProbe.optBoolean("connected") && afterProbe.optString("preferred_line") == line)
             stage = "support"
             val thread = Core.call("supportOpen").optString("id")
             for (visible in listOf(true, false)) {
@@ -161,6 +174,10 @@ fun MainActivity.exercise(resume: Boolean) {
             stage = "connect"
             val result = Core.call("connect", obj("mode" to "probe", "line" to line))
             check(result.optBoolean("connected") && Core.call("health").optBoolean("connected"))
+            stage = "live-probe"
+            val live = Core.call("mediaCheck")
+            check(live.optString("probePath") == "当前隧道" && live.optLong("checkedAt") >= standalone.optLong("checkedAt"))
+            check(live.list("items").any { it.optInt("http") == 204 })
             stage = "switch"
             check(Core.call("select").optBoolean("connected"))
             check(Core.call("select", obj("line" to line)).optString("line") == line)

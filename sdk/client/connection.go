@@ -89,6 +89,14 @@ func (c *Connection) LiveIdentity() (id, name string) {
 	return c.links[0].Line.ID, c.links[0].Line.Name
 }
 
+// SetEntryDNS changes only future connection attempts. Already verified
+// sessions and in-flight handshakes keep their original network snapshot.
+func (c *Connection) SetEntryDNS(resolve protocol.EntryLookup) {
+	c.mu.Lock()
+	c.API.EntryDNS = resolve
+	c.mu.Unlock()
+}
+
 func (c *Connection) Stats() Stats {
 	c.mu.Lock()
 	defer c.mu.Unlock()

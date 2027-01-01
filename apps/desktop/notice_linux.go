@@ -7,6 +7,11 @@ import "github.com/ebitengine/purego"
 // Optional native notifications for graphical sessions. A missing notification
 // daemon or library must not prevent the inbox or the app itself from opening.
 type gtkNotice struct {
+	beep             func(uintptr)
+	clearHints       func(uintptr)
+	setHint          func(uintptr, string, uintptr)
+	boolValue        func(int32) uintptr
+	stringValue      func(string) uintptr
 	tried            bool
 	callback, object uintptr
 	init             func(string) int32
@@ -16,7 +21,13 @@ type gtkNotice struct {
 	show, close      func(uintptr, uintptr) int32
 }
 
-func (g *gtkUI) alertNotice() {
+func (g *gtkUI) playNotice() {
+	if g.notify.beep != nil {
+		g.notify.beep(g.screen())
+	}
+}
+
+func (g *gtkUI) alertNotice(silent bool) {
 	n := &g.notify
 	if !n.tried {
 		n.tried = true
@@ -24,7 +35,10 @@ func (g *gtkUI) alertNotice() {
 		if err != nil {
 			return
 		}
-		for k, f := range map[string]any{"notify_init": &n.init, "notify_notification_new": &n.make, "notify_notification_update": &n.update,
+		for k, f := range map[string]any{
+			"notify_notification_clear_hints": &n.clearHints, "notify_notification_set_hint": &n.setHint,
+			"g_variant_new_boolean": &n.boolValue, "g_variant_new_string": &n.stringValue,
+			"notify_init": &n.init, "notify_notification_new": &n.make, "notify_notification_update": &n.update,
 			"notify_notification_add_action": &n.action, "notify_notification_show": &n.show, "notify_notification_close": &n.close} {
 			ptr, err := purego.Dlsym(lib, k)
 			if err != nil {
@@ -32,10 +46,10 @@ func (g *gtkUI) alertNotice() {
 			}
 			purego.RegisterFunc(f, ptr)
 		}
-		if n.init("FastCat") == 0 {
+		if n.init(tr("快猫")) == 0 {
 			return
 		}
-		n.object = n.make("FastCat", tr("消息已更新"), 0)
+		n.object = n.make(tr("快猫"), tr("消息已更新"), 0)
 		if n.object == 0 {
 			return
 		}
@@ -47,9 +61,15 @@ func (g *gtkUI) alertNotice() {
 		})
 		n.action(n.object, "default", tr("消息中心"), n.callback, 0, 0)
 	} else if n.object != 0 {
-		n.update(n.object, "FastCat", tr("消息已更新"), 0)
+		n.update(n.object, tr("快猫"), tr("消息已更新"), 0)
 	}
 	if n.object != 0 {
+		n.clearHints(n.object)
+		if silent {
+			n.setHint(n.object, "suppress-sound", n.boolValue(1))
+		} else {
+			n.setHint(n.object, "sound-name", n.stringValue("message-new-instant"))
+		}
 		n.show(n.object, 0)
 	}
 }

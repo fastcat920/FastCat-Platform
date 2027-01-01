@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"golang.org/x/sys/windows"
 	"unsafe"
 )
@@ -12,4 +13,13 @@ func userLocale() string {
 		return ""
 	}
 	return windows.UTF16ToString(buf[:])
+}
+
+func deviceOSVersion() string {
+	v := windows.RtlGetVersion()
+	major := v.MajorVersion
+	if major == 10 && v.BuildNumber >= 22000 {
+		major = 11
+	}
+	return fmt.Sprintf("%d.%d.%d", major, v.MinorVersion, v.BuildNumber)
 }

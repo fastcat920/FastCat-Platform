@@ -79,7 +79,7 @@ fun MainActivity.loginCode() {
 
 fun MainActivity.inspect(code: String) {
     if (!code.matches(Regex("fastcat://login/[a-f0-9]{48}"))) {
-        notice(tr("请扫描 FastCat 的登录二维码"))
+        notice(tr("请扫描快猫的登录二维码"))
         return
     }
     val id = code.takeLast(48)
@@ -88,7 +88,7 @@ fun MainActivity.inspect(code: String) {
         confirm(tr("允许 {0} 登录？", it.optString("name")), tr("核对码  {0}\n仅在你发起登录且核对码一致时确认。", check), tr("确认登录")) {
             call("approve", obj("id" to id, "check" to check)) {
                 modal?.dismiss()
-                notice(tr("已确认登录"))
+                success(tr("已确认登录"))
                 refresh()
             }
         }
@@ -98,6 +98,8 @@ fun MainActivity.inspect(code: String) {
 // The camera never sends frames over the network. Only a matching single-use
 // challenge ID is returned to the account screen, where approval is explicit.
 class ScanActivity : Activity(), SurfaceHolder.Callback {
+    override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(base.clientAppearance())
+
     private val thread = HandlerThread("FastCat QR")
     private lateinit var handler: Handler
     private lateinit var preview: SurfaceView

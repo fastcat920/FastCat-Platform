@@ -54,7 +54,10 @@ function Check() {
   const [page, move] = useState(0)
   const { api } = useApp()
   const { busy, submit } = useTask()
-  const [single, platform] = useState(true)
+  const [importing, setImporting] = useState(false)
+  const [raw, setRaw] = useState('')
+  const single = !importing || !raw.trim()
+  const [invalid, setInvalid] = useState('')
   const [report, show] = useState<Reconciliation>()
   const channels = useLoad<{ channel: string; name: string }[]>('/v1/admin/reconcile/channels')
   const [reason, filter] = useState('')
@@ -72,14 +75,32 @@ function Check() {
               .split(/\r?\n/)
               .map((v) => v.trim())
               .filter(Boolean)
-            if (!Number.isSafeInteger(from) || rows.length > 10000) throw new Fault('invalid_input')
-            const entries = rows.map((line) => {
+            if (!Number.isSafeInteger(from)) throw new Fault('invalid_input')
+            if (rows.length > 10000) return setInvalid('每次最多核对 10,000 条明细，请分批处理。')
+            const entries: CashStatement['entries'] = []
+            const references = new Set<string>()
+            const id = /^[a-zA-Z0-9_-]{1,64}$/
+            for (const [index, line] of rows.entries()) {
               const cells = line.split(',').map((v) => v.trim())
-              if (cells.length !== 4 || !/^[1-9]\d{0,8}$/.test(cells[3]))
-                throw new Fault('invalid_input')
               const [kind, reference, order, total] = cells
-              return { kind, reference, order, amount: Number(total) }
-            })
+              if (
+                cells.length !== 4 ||
+                !['payment', 'refund'].includes(kind) ||
+                !id.test(reference) ||
+                !id.test(order) ||
+                !/^\d+$/.test(total) ||
+                Number(total) < 1 ||
+                Number(total) > 100_000_000
+              )
+                return setInvalid(
+                  '第 ' + (index + 1) + ' 条明细格式有误，请检查类型、流水号、订单号和金额（整数分）。',
+                )
+              const key = kind + '/' + reference
+              if (references.has(key))
+                return setInvalid('第 ' + (index + 1) + ' 条明细的流水号与前面的同类记录重复。')
+              references.add(key)
+              entries.push({ kind, reference, order, amount: Number(total) })
+            }
             const statement: CashStatement = {
               channel: field(f, 'channel'),
               from,
@@ -93,7 +114,7 @@ function Check() {
           })}
         >
           {channels.message}
-          <fieldset disabled={busy} className="financeForm" onChange={() => show(undefined)}>
+          <fieldset disabled={busy} className="financeForm">
             <label>
               核对渠道
               <select name="channel">
@@ -108,22 +129,41 @@ function Check() {
               </select>
             </label>
             <label>
-              账单日期
+              账单日期（UTC）
               <input name="day" type="date" defaultValue={day} required max={day} />
             </label>
-            <label>
-              渠道明细
-              <textarea
-                onChange={(e) => platform(!e.target.value.trim())}
-                name="rows"
-                rows={4}
-                placeholder="payment,trade001,order001,1900"
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={importing}
+                onChange={(e) => {
+                  setImporting(e.target.checked)
+                  setInvalid('')
+                }}
               />
+              对比渠道明细
             </label>
-            <p className="muted">
-              每行依次填写 payment 或
-              refund、渠道流水号、平台订单号、金额（分），用英文逗号分隔。留空可查看平台单边记录。按平台记账时间核对，跨日到账需分别检查。
-            </p>
+            <div hidden={!importing}>
+              <label>
+                渠道明细（金额单位为分）
+                <textarea
+                  disabled={!importing}
+                  value={raw}
+                  onChange={(e) => {
+                    setRaw(e.target.value)
+                    setInvalid('')
+                  }}
+                  name="rows"
+                  rows={4}
+                  placeholder="payment,trade001,order001,1900"
+                />
+              </label>
+              <p className="muted">
+                每行填写 payment 或 refund、渠道流水号、平台订单号、金额，用英文逗号分隔。19 元填
+                1900。跨日到账按 UTC 分日核对。
+              </p>
+              {invalid && <p role="alert">{invalid}</p>}
+            </div>
             <button className="primary">{single ? '查看平台账单' : '核对账单'}</button>
           </fieldset>
         </form>
@@ -250,7 +290,7 @@ export function Coupons({
         drawer
         locked={busy}
         close={close}
-        title={draft ? '发放前核对' : template ? '发放优惠券 · ' + template.offer.title : '快速发放'}
+        title={draft ? '发放前核对' : template ? '发放优惠券 · ' + template.offer.title : '直接发放'}
       >
         <form
           hidden={!!draft}

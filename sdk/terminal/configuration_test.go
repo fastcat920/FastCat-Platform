@@ -25,7 +25,7 @@ func TestOneDocumentAllHosts(t *testing.T) {
 	var online atomic.Bool
 	online.Store(true)
 	var accesses, logins atomic.Int32
-	var enabled, override atomic.Bool
+	var enabled, override, rejectLogout atomic.Bool
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/public/features":
@@ -49,7 +49,16 @@ func TestOneDocumentAllHosts(t *testing.T) {
 			w.Write(current.Load().([]byte))
 		case "/v1/auth/login":
 			json.NewEncoder(w).Encode(api.Session{Token: "only-local-session", Device: "device", Expires: time.Now().Add(time.Hour).Unix() + int64(logins.Add(1))})
+		case "/v1/devices/presence":
+			if r.Method != "POST" || r.Header.Get("X-FCP-Proof") == "" {
+				t.Error("device proof missing")
+			}
+			json.NewEncoder(w).Encode(api.Result{OK: true})
 		case "/v1/auth/logout":
+			if rejectLogout.Load() {
+				http.Error(w, "offline", 503)
+				return
+			}
 			json.NewEncoder(w).Encode(api.Result{OK: true})
 		default:
 			http.NotFound(w, r)
@@ -97,6 +106,12 @@ func TestOneDocumentAllHosts(t *testing.T) {
 		login := m.Invoke("login", `{"email":"demo@example.invalid","password":"lab-secret"}`)
 		if !strings.Contains(login, `"logged":true`) || strings.Contains(login, "only-local-session") || strings.Contains(m.SavedRemote(), "only-local-session") {
 			t.Fatal(name, "credentials")
+		}
+		for _, active := range []bool{true, false} {
+			body, _ := json.Marshal(map[string]any{"scope": memberScope(m.c.Token), "at_ms": time.Now().UnixMilli(), "foreground": active})
+			if got := m.Invoke("devicePresence", string(body)); got != "true" {
+				t.Fatal(name, "presence", got)
+			}
 		}
 	}
 	if accesses.Load() != int32(len(hosts)) {
@@ -168,7 +183,11 @@ func TestOneDocumentAllHosts(t *testing.T) {
 	if !strings.Contains(restored.Invoke("remote", ""), "config_rollback") || restored.SavedRemote() != old {
 		t.Fatal("rollback after login")
 	}
-	restored.Invoke("logout", "")
+	rejectLogout.Store(true)
+	if !strings.Contains(restored.Invoke("logout", ""), `"logout_unconfirmed":true`) {
+		t.Fatal("offline logout concealed pending server slot")
+	}
+	rejectLogout.Store(false)
 	if restored.SavedSession() != "" || restored.SavedRemote() != old {
 		t.Fatal("logout wiped configuration")
 	}

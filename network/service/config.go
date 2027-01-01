@@ -22,15 +22,16 @@ type Endpoint struct {
 type Spec struct {
 	// On a relay, Endpoint.Peer always authenticates the *previous* service.
 	// With no next peer the final hop emits UDP to the exit.
-	NextPeer       string                   `json:"next_peer,omitempty"`
-	ProbeName      string                   `json:"probe_name,omitempty"`
-	Role           string                   `json:"role"`
-	Listen         string                   `json:"listen"`
-	Endpoint       Endpoint                 `json:"endpoint,omitempty"`
-	Policies       map[string]policy.Config `json:"policies,omitempty"`
-	Outlets        map[string]Endpoint      `json:"outlets,omitempty"`
-	BytesPerSecond int                      `json:"bytes_per_second,omitempty"`
-	Capacity       int                      `json:"capacity,omitempty"`
+	NextPeer  string                   `json:"next_peer,omitempty"`
+	ProbeName string                   `json:"probe_name,omitempty"`
+	Role      string                   `json:"role"`
+	Listen    string                   `json:"listen"`
+	Endpoint  Endpoint                 `json:"endpoint,omitempty"`
+	Policies  map[string]policy.Config `json:"policies,omitempty"`
+	Outlets   map[string]Endpoint      `json:"outlets,omitempty"`
+	// Deprecated: accepted for previous deployments, ignored by the data plane.
+	BytesPerSecond int `json:"bytes_per_second,omitempty"`
+	Capacity       int `json:"capacity,omitempty"`
 }
 
 var ErrConfig = errors.New("invalid service configuration")

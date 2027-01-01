@@ -26,9 +26,12 @@ func loadGift(q *request, tx pgx.Tx, code string, now int64) (giftSource, error)
 	var g giftSource
 	var err error
 	p := &g.preview
-	g.legacy = len(code) == 48
+	g.legacy = len(code) == 48 || len(code) == 16
 	if g.legacy {
 		g.hash = api.Hash([]byte(strings.ToLower(code)))
+		if len(code) == 16 {
+			g.hash = api.Hash([]byte("fcboard/gift/v1\x00" + strings.ToLower(code)))
+		}
 		p.Name = "余额卡"
 		p.Offer.Kind = "balance"
 		g.active = true
@@ -54,23 +57,23 @@ func loadGift(q *request, tx pgx.Tx, code string, now int64) (giftSource, error)
 	return g, nil
 }
 
-func checkGiftPlan(q *request, tx pgx.Tx, plan string) (string, error) {
-	var name string
+func checkGiftPlan(q *request, tx pgx.Tx, plan string) (string, string, error) {
+	var name, nameEN string
 	var slots bool
-	e := tx.QueryRow(q, `SELECT name,device_limit>=(SELECT count(*) FROM devices WHERE account_id=$2 AND NOT revoked) FROM plans WHERE id=$1`, plan, q.account).Scan(&name, &slots)
+	e := tx.QueryRow(q, `SELECT name,coalesce((SELECT config->>'name_en' FROM products WHERE plan_id=$1),''),coalesce(nullif(coalesce((SELECT coalesce(custom_devices,CASE WHEN plan_id=$1 THEN held_devices END) FROM accounts WHERE id=$2),device_limit),0)::int,2147483647)>=(SELECT count(*) FROM active_devices WHERE account_id=$2) FROM plans WHERE id=$1`, plan, q.account).Scan(&name, &nameEN, &slots)
 	if e == pgx.ErrNoRows {
-		return "", pricing.Unavailable
+		return "", "", pricing.Unavailable
 	}
 	if e != nil {
-		return "", e
+		return "", "", e
 	}
 	if !slots {
-		return "", api.Error{Code: "remove_devices_first"}
+		return "", "", api.Error{Code: "remove_devices_first"}
 	}
 	if e = requireCoverage(q, tx, plan); e != nil {
-		return "", e
+		return "", "", e
 	}
-	return name, nil
+	return name, nameEN, nil
 }
 func prepareGift(q *request, tx pgx.Tx, g *giftSource, now int64) error {
 	p := &g.preview
@@ -98,7 +101,7 @@ func prepareGift(q *request, tx pgx.Tx, g *giftSource, now int64) error {
 		p.Until = withBonus(p.Previous, v.Benefit)
 	case "plan":
 		var e error
-		if p.PlanName, e = checkGiftPlan(q, tx, v.Plan); e != nil {
+		if p.PlanName, p.PlanNameEN, e = checkGiftPlan(q, tx, v.Plan); e != nil {
 			return e
 		}
 		switch {
@@ -129,7 +132,7 @@ func (s *Server) processGift(q *request, preview bool) (any, error) {
 		return nil, bad
 	}
 	req.Code = strings.TrimSpace(req.Code)
-	if len(req.Code) < 20 || len(req.Code) > 64 {
+	if (len(req.Code) < 20 && !fcGiftCode.MatchString(req.Code)) || len(req.Code) > 64 {
 		return nil, bad
 	}
 	if !s.throttle(q.r, "gift:"+q.account, 40) {
@@ -161,7 +164,7 @@ func (s *Server) processGift(q *request, preview bool) (any, error) {
 			return err
 		}
 		p := g.preview
-		if !g.legacy || req.Expected != "" {
+		if !g.legacy || len(req.Code) == 16 || req.Expected != "" {
 			if req.Expected != p.Version || req.Expires <= now || req.Expires > p.Expires || req.Defer != (p.Mode == "defer") {
 				return api.Error{Code: "reconfirm"}
 			}
@@ -230,7 +233,7 @@ func (s *Server) scheduledGifts(ctx context.Context, now int64) error {
  JOIN gift_batches b ON b.id=c.batch_id JOIN plans p ON p.id=b.offer->>'plan'
  WHERE c.owner IS NOT NULL AND c.activated_at=0 AND a.expires<=$1 AND NOT a.suspended AND a.closed_at=0
  AND NOT EXISTS(SELECT FROM orders o WHERE o.account_id=a.id AND o.status='pending')
- AND (SELECT count(*) FROM devices d WHERE d.account_id=a.id AND NOT d.revoked)<=p.device_limit
+ AND (SELECT count(*) FROM active_devices d WHERE d.account_id=a.id)<=coalesce(nullif(coalesce(a.custom_devices,CASE WHEN a.plan_id=p.id THEN a.held_devices END,p.device_limit),0)::int,2147483647)
  AND EXISTS(SELECT 1`+enabledBinding+`)
  ORDER BY a.expires,a.id LIMIT 250`, now)
 	if e != nil {
@@ -260,7 +263,7 @@ func (s *Server) scheduledGifts(ctx context.Context, now int64) error {
 			if err != nil {
 				return err
 			}
-			if _, err = checkGiftPlan(q, tx, v.Plan); err != nil {
+			if _, _, err = checkGiftPlan(q, tx, v.Plan); err != nil {
 				var missing *missingCoverage
 				if errors.As(err, &missing) || errors.Is(err, api.Error{Code: "remove_devices_first"}) {
 					return nil

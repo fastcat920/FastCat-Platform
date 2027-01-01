@@ -3,18 +3,12 @@ package main
 import (
 	"errors"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
+	"fastcat.local/platform/design/brand"
 	"fastcat.local/platform/sdk/client"
 )
-
-type mediaMenu struct {
-	Services, Selected []string
-	Recent             []client.Result
-	ExitRegion         string
-}
 
 type toolPrefs struct {
 	Library                           client.RuleStatus
@@ -31,28 +25,34 @@ type toolPrefs struct {
 func (a *app) toolMenu() page {
 	p := a.frame(tr("工具设置"))
 	p.section = "profile"
-	p.button(tr("返回"), "profile")
-	p.button(tr("语言")+" · "+map[string]string{"zh": "简体中文", "en": "English", "": tr("跟随系统"), "system": tr("跟随系统")}[a.locale], "language")
+	p.backTo("profile")
 	p.heading(tr("应用"))
-	p.button(tr("主题")+" · "+map[string]string{"": tr("跟随系统"), "light": tr("浅色"), "dark": tr("深色")}[a.theme], "tool:theme")
+	start := len(p.rows)
+	p.menu(tr("语言"), map[string]string{"zh": "简体中文", "en": "English", "": tr("跟随系统"), "system": tr("跟随系统")}[a.locale], "language")
+	p.menu(tr("主题"), map[string]string{"": tr("跟随系统"), "light": tr("浅色"), "dark": tr("深色")}[a.theme], "tool:theme")
 	if !a.lab {
 		if on, e := loginItem(nil); e == nil {
-			p.button(tr("登录系统时启动")+" · "+yn(on, tr("已开启"), tr("已关闭")), "tool:launch")
+			p.preference(tr("登录系统时启动"), on, "tool:launch")
 		}
 	}
-	p.button(tr("启动时自动连接")+" · "+yn(a.tools.Auto, tr("已开启"), tr("已关闭")), "tool:auto")
+	p.preference(tr("启动时自动连接"), a.tools.Auto, "tool:auto")
 	if a.tools.Auto {
 		p.note(tr("启动后使用上次选择的连接方式。"))
 	}
+	p.groupServiceRows(start)
 	p.heading(tr("网络"))
-	p.button(tr("DNS 设置")+" · "+yn(a.tools.DNS == "" || a.tools.DNSDisabled, tr("自动"), tr("自定义")), "tool:dns")
-	p.button(tr("自定义分流")+" · "+strconv.Itoa(len(a.tools.Rules)), "tool:rules")
-	p.button(tr("服务状态"), "tool:network")
-	p.button(tr("网络连通性"), "tool:lineCheck")
-	p.button(tr("流媒体检测"), "tool:mediaCheck")
+	start = len(p.rows)
+	p.menu(tr("DNS"), yn(a.tools.DNS == "" || a.tools.DNSDisabled, tr("自动"), tr("自定义")), "tool:dns")
+	p.menu(tr("自定义分流"), strconv.Itoa(len(a.tools.Rules)), "tool:rules")
+	p.menu(tr("服务状态"), "", "tool:network")
+	p.menu(tr("网络诊断"), "", "tool:lineCheck")
+	p.menu(tr("流媒体与 AI 检测"), "", "tool:mediaCheck")
+	p.groupServiceRows(start)
 	p.heading(tr("其他"))
-	p.button(tr("通知偏好"), "noticeSettings")
-	p.button(tr("关于")+" · "+a.status.Remote.Version, "tool:about")
+	start = len(p.rows)
+	p.menu(tr("通知偏好"), "", "noticeSettings")
+	p.menu(tr("关于"), a.status.Remote.Version, "tool:about")
+	p.groupServiceRows(start)
 	return p
 }
 
@@ -85,28 +85,34 @@ func (a *app) toolAction(arg string, f map[string]string) (page, error) {
 			}
 		}
 		return p, nil
-	case "repair":
+	case "repair", "confirmRepair":
+		if op == "repair" && key == "connect" {
+			p := a.servicePage(tr("一键修复"), "tool:network")
+			p.note(tr("修复将重新建立 VPN 连接，网络可能短暂中断。"))
+			p.button(tr("取消"), "tool:network")
+			p.primary(tr("继续"), "tool:confirmRepair:connect")
+			return p, nil
+		}
+		if key != "refresh" && key != "connect" {
+			return hold, bad
+		}
 		if e := a.refresh(); e != nil {
 			return hold, e
 		}
 		if key == "refresh" {
-			return a.toolReport("network", "")
+			return a.runChecks("toolStatus", "")
 		}
 		if a.status.Connected {
 			if e := a.call("disconnect", nil, &a.status); e != nil {
 				return hold, e
 			}
 		}
-		if e := a.call("connect", map[string]any{"line": a.selected, "group": a.group, "mode": a.transportMode(), "system": a.system && !a.lab && !a.adapter}, &a.status); e != nil {
+		if e := a.call("connect", a.connectionArgs(), &a.status); e != nil {
 			return a.connectionFailure(e)
 		}
-		return a.toolReport("network", "")
+		return a.runChecks("toolStatus", "")
 	case "about":
-		p := a.frame(tr("关于"))
-		p.button(tr("返回"), "tool:back")
-		a.config(&p)
-		p.button(tr("运行日志"), "tool:toolLog")
-		return p, nil
+		return a.aboutPage("tool:back"), nil
 	case "theme":
 		p := a.frame(tr("主题"))
 		for _, item := range [][2]string{{"", tr("跟随系统")}, {"light", tr("浅色")}, {"dark", tr("深色")}} {
@@ -149,27 +155,10 @@ func (a *app) toolAction(arg string, f map[string]string) (page, error) {
 			return hold, e
 		}
 		sub = "rules"
-	case "rules", "dns":
+	case "rules":
 		sub = op
-	case "save", "saveConnect", "ipv6", "aaaa", "defaults", "override":
-		sub = "dns"
-		if op == "defaults" {
-			v = toolPrefs{}
-		} else {
-			v.DNS = f["resolver"]
-			v.Fallback = f["fallback"]
-			v.Bootstrap = f["bootstrap"]
-			if op == "override" {
-				v.DNSDisabled = !v.DNSDisabled
-			}
-			if op == "ipv6" {
-				v.NoIPv6 = !v.NoIPv6
-			}
-			if op == "aaaa" {
-				v.NoAAAA = !v.NoAAAA
-			}
-		}
-		body = map[string]any{"action": "dns", "dns": v.DNS, "fallback": v.Fallback, "bootstrap": v.Bootstrap, "dnsDisabled": v.DNSDisabled, "noIPv6": v.NoIPv6, "noAAAA": v.NoAAAA}
+	case "dns", "defaults", "confirmDNSReset", "dnsBack", "dnsToggle", "dnsMode", "dnsGroup", "saveGroup", "applyDNS", "confirmDNS":
+		return a.dnsAction(op, key, f)
 	case "direct", "proxy":
 		sub = "rules"
 		body = map[string]any{"action": "add", "host": f["destination"], "direct": op == "direct"}
@@ -250,106 +239,32 @@ func (a *app) toolAction(arg string, f map[string]string) (page, error) {
 			p.label(line)
 		}
 		return p, nil
-	case "mediaCheck", "mediaToggle", "mediaClear", "mediaAll":
-		if op == "mediaCheck" {
-			var fresh mediaMenu
-			if e := a.call("mediaList", nil, &fresh); e != nil {
-				return hold, e
-			}
-			if len(fresh.Selected) == 0 {
-				fresh.Selected = slices.Clone(fresh.Services)
-			}
-			fresh.Selected = slices.DeleteFunc(fresh.Selected, func(n string) bool { return !slices.Contains(fresh.Services, n) })
-			a.mediaMenu = fresh
-		}
-		data := &a.mediaMenu
-		switch op {
-		case "mediaToggle":
-			if !slices.Contains(data.Services, key) {
-				return hold, bad
-			}
-			if i := slices.Index(data.Selected, key); i >= 0 {
-				data.Selected = slices.Delete(data.Selected, i, i+1)
-			} else {
-				data.Selected = append(data.Selected, key)
-			}
-		case "mediaClear":
-			data.Selected = nil
-		case "mediaAll":
-			data.Selected = slices.Clone(data.Services)
-		}
-		p := a.frame(tr("流媒体检测"))
-		p.button(tr("返回"), "tool:back")
-		if len(data.Services) == 0 {
-			p.note(tr("面板暂未配置检测目标"))
-		} else {
-			p.note(tr("仅检测服务可达性，不代表可播放。"))
-			if len(data.Recent) > 0 {
-				p.heading(tr("上次检测（10 分钟内）"))
-				for _, r := range data.Recent {
-					text := yn(r.Status == "ok", tr("正常"), tr("检测失败"))
-					if r.Detail != "" {
-						text = tr(r.Detail)
-					}
-					p.label(r.Service + " · " + text + " " + r.Region)
-				}
-			}
-			if len(data.Selected) > 0 {
-				p.primary(tr("开始检测")+" · "+strconv.Itoa(len(data.Selected)), "tool:probeSelected")
-			}
-			p.button(tr("全选"), "tool:mediaAll")
-			p.button(tr("清空选择"), "tool:mediaClear")
-			for i, name := range data.Services {
-				switch i {
-				case 0:
-					p.heading(tr("流媒体"))
-				case 10:
-					p.heading(tr("AI 服务"))
-				case 16:
-					p.heading(tr("面板检测项"))
-				}
-				p.button(yn(slices.Contains(data.Selected, name), "✓ ", "○ ")+name, "tool:mediaToggle:"+name)
-			}
-		}
-		return p, nil
-	case "probeSelected":
-		if len(a.mediaMenu.Selected) == 0 {
-			return hold, bad
-		}
-		return a.toolReport("mediaCheck", "")
-	case "probe":
-		return a.toolReport("mediaCheck", key)
-	case "lineCheck":
-		p := a.frame(tr("网络连通性"))
-		p.add("entry", tr("检测域名"), "domain", "www.google.com")
-		p.note(tr("本机请求使用系统路由，可能经过 VPN。测速最多使用 4 MiB 流量。"))
-		p.primary(tr("开始检测"), "tool:runNetwork")
-		p.button(tr("下载测速"), "tool:speed")
-		p.button(tr("返回"), "tool:back")
-		return p, nil
-	case "runNetwork", "speed":
-		return a.toolReport("lineCheck", f["domain"], op == "speed")
+	case "mediaCheck", "probeSelected", "mediaFull", "mediaCustom", "mediaSave", "mediaToggle", "mediaAll", "mediaCancel":
+		return a.mediaAction(op, key)
 	case "network":
-		return a.toolReport(op, "")
+		return a.openChecks("toolStatus")
+	case "lineCheck":
+		return a.openChecks("lineCheck")
+	case "runStatus":
+		return a.runChecks("toolStatus", "")
+	case "runNetwork":
+		return a.runChecks("lineCheck", strings.TrimSpace(f["domain"]))
 	case "back":
 	default:
 		return hold, bad
 	}
 	if len(body) > 0 {
-		if sub == "dns" || body["action"] == "add" || body["action"] == "edit" {
+		if body["action"] == "add" || body["action"] == "edit" {
 			var check struct {
 				OK            bool
 				Reason, Field string
 				Index         int
 			}
-			if err := a.call(yn(sub == "dns", "checkResolvers", "checkRule"), body, &check); err != nil {
+			if err := a.call("checkRule", body, &check); err != nil {
 				return hold, err
 			}
 			if !check.OK {
 				note := tr(check.Reason)
-				if check.Field != "" {
-					note = map[string]string{"dns": tr("主 DNS"), "fallback": tr("备用 DNS"), "bootstrap": tr("引导 DNS（仅 IP）")}[check.Field] + " · " + note
-				}
 				if check.Index > 0 {
 					note += " #" + strconv.Itoa(check.Index)
 				}
@@ -361,178 +276,61 @@ func (a *app) toolAction(arg string, f map[string]string) (page, error) {
 			return hold, e
 		}
 		a.tools = next
-		if op == "saveConnect" {
-			return a.toolAction("reconnect", nil)
-		}
 	}
 	if sub == "" {
 		return a.toolMenu(), nil
 	}
-	p := a.frame(yn(sub == "rules", tr("自定义分流"), tr("DNS 设置")))
+	p := a.frame(tr("自定义分流"))
 	p.button(tr("返回"), "tool:back")
 	p.note(tr("保存后对新连接生效，现有连接保持不变"))
-	if a.status.Connected && sub == "rules" {
+	if a.status.Connected {
 		p.button(tr("应用并重连"), "tool:reconnect")
 	}
 	v = a.tools
-	if sub == "dns" {
-		p.note(tr("留空由落地解析。自定义 DNS 通过隧道查询，可能影响域名路由。"))
-		p.note(tr("支持公网 IP、udp://、tcp://、tls://、https:// 和 quic://，多个地址用逗号隔开。"))
-		p.add("entry", tr("主 DNS"), "resolver", v.DNS)
-		p.add("entry", tr("备用 DNS"), "fallback", v.Fallback)
-		p.add("entry", tr("引导 DNS（仅 IP）"), "bootstrap", v.Bootstrap)
-		p.primary(tr("保存"), "tool:save")
-		if a.status.Connected {
-			p.button(tr("应用并重连"), "tool:saveConnect")
+	lib := v.Library
+	line := tr("分流规则库")
+	if lib.Revision > 0 {
+		line += " · V" + strconv.FormatInt(lib.Revision, 10) + " · " + date(lib.Updated)
+	}
+	p.heading(line)
+	switch lib.State {
+	case "retry":
+		p.note(tr("更新失败，稍后重试"))
+	case "updating":
+		p.note(tr("正在更新"))
+	case "ready":
+		p.note(tr("已加载"))
+	default:
+		p.note(tr("内置规则"))
+	}
+	p.button(tr("检查规则更新"), "tool:checkRules")
+	p.note(tr(v.RulesHint))
+	p.field(tr("域名、IP 或 CIDR"), "destination")
+	p.button(tr("添加规则")+" · "+tr("代理"), "tool:proxy")
+	p.button(tr("添加规则")+" · "+tr("直连"), "tool:direct")
+	for i, r := range v.Rules {
+		key := strconv.Itoa(i)
+		p.heading(r.Host + " · " + yn(r.Direct, tr("直连"), tr("代理")))
+		p.button(tr("编辑"), "tool:edit:"+key)
+		p.button(tr("切换直连与代理"), "tool:flip:"+key)
+		if i > 0 {
+			p.button(tr("上移"), "tool:up:"+key)
 		}
-		if v.DNS != "" {
-			p.button(tr("覆盖 DNS")+" · "+yn(!v.DNSDisabled, tr("已开启"), tr("已关闭")), "tool:override")
+		if i+1 < len(v.Rules) {
+			p.button(tr("下移"), "tool:down:"+key)
 		}
-		p.button(tr("允许 IPv6 流量")+" · "+yn(!v.NoIPv6, tr("已开启"), tr("已关闭")), "tool:ipv6")
-		if !v.NoIPv6 {
-			p.button(tr("返回 IPv6 地址")+" · "+yn(!v.NoAAAA, tr("已开启"), tr("已关闭")), "tool:aaaa")
-		}
-		p.button(tr("恢复默认"), "tool:defaults")
-	} else {
-		lib := v.Library
-		line := tr("分流规则库")
-		if lib.Revision > 0 {
-			line += " · V" + strconv.FormatInt(lib.Revision, 10) + " · " + date(lib.Updated)
-		}
-		p.heading(line)
-		switch lib.State {
-		case "retry":
-			p.note(tr("更新失败，稍后重试"))
-		case "updating":
-			p.note(tr("正在更新"))
-		case "ready":
-			p.note(tr("已加载"))
-		default:
-			p.note(tr("内置规则"))
-		}
-		p.button(tr("检查规则更新"), "tool:checkRules")
-		p.note(tr(v.RulesHint))
-		p.field(tr("域名、IP 或 CIDR"), "destination")
-		p.button(tr("添加规则")+" · "+tr("代理"), "tool:proxy")
-		p.button(tr("添加规则")+" · "+tr("直连"), "tool:direct")
-		for i, r := range v.Rules {
-			key := strconv.Itoa(i)
-			p.heading(r.Host + " · " + yn(r.Direct, tr("直连"), tr("代理")))
-			p.button(tr("编辑"), "tool:edit:"+key)
-			p.button(tr("切换直连与代理"), "tool:flip:"+key)
-			if i > 0 {
-				p.button(tr("上移"), "tool:up:"+key)
-			}
-			if i+1 < len(v.Rules) {
-				p.button(tr("下移"), "tool:down:"+key)
-			}
-			p.button(tr("删除"), "tool:remove:"+key)
-		}
+		p.button(tr("删除"), "tool:remove:"+key)
 	}
 	return p, nil
 }
 
-func diagnosticRow(p *page, r client.Result, media bool) {
-	status := map[string]string{"ok": tr("正常"), "timeout": tr("超时"), "certificate": tr("证书错误")}[r.Status]
-	if status == "" {
-		status = yn(r.HTTP > 0, "HTTP "+strconv.Itoa(r.HTTP), tr("无法连接"))
-	}
-	if r.Status == "warning" {
-		status = tr("需留意")
-	} else if r.Status == "skipped" {
-		status = tr("已跳过")
-	}
-	if r.Detail != "" {
-		status = tr(r.Detail)
-	}
-	if r.Region != "" {
-		status += " · " + r.Region
-	}
-	if r.Millis > 0 {
-		status += " · " + strconv.FormatInt(r.Millis, 10) + " ms"
-	}
-	if r.Value != "" {
-		status += " · " + r.Value
-	}
-	name := r.Service
-	if !media {
-		name = tr(name)
-	}
-	p.label(name + " · " + status)
-}
-func (a *app) toolReport(op, service string, speed ...bool) (page, error) {
-	// Service results are evaluated by the same engine on all hosts.
-	var data struct {
-		Repair, PlanBlocked, DevicesBlocked, Choose bool
-		Report, ExitRegion, RepairAction            string
-		Passed, Warning, Failed, Skipped            int
-		Configured                                  bool
-		Items                                       []client.Result
-		Lines, MS, DNSMS, Services                  int
-	}
-	var input any
-	if op == "network" {
-		input = map[string]any{"connected": a.status.Connected}
-	}
-	if op == "lineCheck" {
-		input = map[string]any{"full": true, "domain": service, "speed": len(speed) > 0 && speed[0], "connected": a.status.Connected}
-	} else if op == "mediaCheck" && service == "" && len(a.mediaMenu.Selected) > 0 {
-		input = map[string]any{"services": a.mediaMenu.Selected, "remember": true}
-	} else if service != "" {
-		input = map[string]any{"services": []string{service}}
-	}
-	if e := a.call(yn(op == "network", "toolStatus", op), input, &data); e != nil {
-		return page{keep: true}, e
-	}
-	p := a.frame(map[string]string{"network": tr("服务状态"), "lineCheck": tr("网络连通性"), "mediaCheck": tr("流媒体检测")}[op])
-	p.button(tr("返回"), yn(op == "mediaCheck", "tool:mediaCheck", "tool:back"))
-	{
-		if op == "mediaCheck" {
-			if data.ExitRegion != "" {
-				p.label(tr("出口地区") + " · " + data.ExitRegion)
-			}
-			p.note(yn(data.Configured, tr("仅检测服务可达性，不代表可播放。"), tr("面板暂未配置检测目标")))
-		}
-		if op == "lineCheck" && len(data.Items) == 0 {
-			p.note(tr("尚无可检测的线路"))
-		}
-		section := ""
-		for _, r := range data.Items {
-			if section != r.Section {
-				section = r.Section
-				if section != "" {
-					p.heading(tr(section))
-				}
-			}
-			diagnosticRow(&p, r, op == "mediaCheck")
-		}
-	}
-	if len(data.Items) > 0 {
-		p.note(tr("正常") + " " + strconv.Itoa(data.Passed) + " · " + tr("需留意") + " " + strconv.Itoa(data.Warning) + " · " + tr("失败") + " " + strconv.Itoa(data.Failed) + " · " + tr("已跳过") + " " + strconv.Itoa(data.Skipped))
-	}
-	if data.PlanBlocked && !a.status.Remote.HideStore {
-		p.button(tr("查看套餐"), "store")
-	} else if data.DevicesBlocked {
-		p.button(tr("设备管理"), "devices")
-	} else if data.Choose {
-		p.button(tr("选择线路"), "lines")
-	} else if data.Repair {
-		p.note(yn(data.RepairAction == "connect", tr("刷新配置并重新连接 VPN，网络会短暂中断。"), tr("仅刷新配置并复检，保留当前连接。")))
-		p.button(tr("一键修复并复检"), "tool:repair:"+data.RepairAction)
-	}
-	if data.Report != "" {
-		p.add("button", tr("复制报告"), "copy:report", data.Report)
-		if a.status.Remote.Features.Support {
-			p.button(tr("将报告填入客服对话"), "tool:reportChat")
-			p.note(tr("报告可在输入框中编辑，点击发送后客服才能收到。"))
-		}
-	}
-	if op == "lineCheck" {
-		p.add("entry", tr("检测域名"), "domain", service)
-		p.button(tr("重新检测"), "tool:runNetwork")
-		p.button(tr("下载测速"), "tool:speed")
-	} else {
-		p.button(tr("重新检测"), yn(op == "mediaCheck", "tool:probe:"+service, "tool:"+op))
-	}
-	return p, nil
+func (a *app) aboutPage(back string) page {
+	p := a.frame(tr("关于"))
+	p.backTo(back)
+	p.rows = append(p.rows, item{kind: "image", image: brand.Logo, detail: "brand"})
+	p.heading(tr("快猫"))
+	a.config(&p)
+	p.menu(tr("运行日志"), "", "tool:toolLog")
+	p.groupServiceRows(0)
+	return p
 }

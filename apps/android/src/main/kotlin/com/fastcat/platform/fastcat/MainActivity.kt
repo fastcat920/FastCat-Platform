@@ -6,21 +6,32 @@ import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.*
 import android.widget.*
 import org.json.JSONObject
 
 class MainActivity : Activity() {
     lateinit var host: LinearLayout
-    private lateinit var busyBar: ProgressBar
+    internal val showsRootBar: Boolean get() = ::host.isInitialized && host.getChildAt(0) is RootBars
+    internal lateinit var pages: DetailDeck
+    internal lateinit var rootHost: LinearLayout
+
+    internal fun newPageHost() = stack().apply {
+        gravity = Gravity.TOP
+        setBackgroundColor(surface)
+        insetForSystemBars(window, this)
+    }
     var remote = obj()
     var snapshot = obj()
+    private var overviewFailed = false
+    internal var overviewConnectionFailed = false
+        private set
+    internal val overviewState get() = resolveOverviewState(snapshot.optJSONObject("account") != null, overviewFailed)
     var connectionBase = 0L
     var state = obj()
         set(value) {
@@ -31,21 +42,121 @@ class MainActivity : Activity() {
     private var reopenPage: ProfilePage? = null
     var profilePage = ProfilePage.TOOLS
     var toolBack: (() -> Unit)? = null
+    internal var toolTitle: String? = null
+        set(value) {
+            if (field != value) feedback.clear()
+            field = value
+        }
+    // At most one signed-in root is retained while a profile detail covers it.
+    internal var profileRoot: RootBars? = null
+    internal var returningToParent = false
     var toolResume: (() -> Unit)? = null
+    internal var checkRouteChanged: (() -> Unit)? = null
     var tab = 0
+        set(value) {
+            if (value != field) feedback.clear()
+            field = value
+        }
     var switching = false
+    var connecting = false
     var selected = ""
     var group = ""
     var unifiedRewards = false
     var storeAnnouncement: JSONObject? = null
+    internal var homePreview: HomePreview? = null
+    internal val previewWriter = HomePreviewWriter(this)
+    var homeNews = emptyList<JSONObject>()
+    var homeIndex = 0
+    val homePreviews = android.util.LruCache<String, String>(5)
+    internal val previewWaiters = mutableMapOf<String, MutableList<java.lang.ref.WeakReference<TextView>>>()
     var announcement: JSONObject? = null
     var announcementVersion = ""
     var alertClaim = ""
-    internal var tabCounts = TabCounts()
     var alertUnread = 0
+    internal var homeSampleVersion = ""
+    internal var homeSamples = obj()
+    internal var messageUnread: Int? = null
+    internal var alertLatest = 0L
+    internal var inboxSync: (() -> Unit)? = null
     val inboxUnread get() = alertUnread + if (unifiedRewards) 0 else snapshot.part("marketing").optInt("unread")
     internal var activeChat: (() -> Boolean)? = null
+        set(value) {
+            field = value
+            if (foreground) MobileAlerts.readingChat = value != null
+        }
+    internal val menuCache = MenuCache<JSONObject>()
     var alertSession = 0
+    internal var savedLogin: JSONObject? = null
+    internal fun forgetLogin() {
+        savedLogin = null
+        Core.forgetLogin()
+    }
+    private val counts by lazy { getSharedPreferences("unread-v1", MODE_PRIVATE) }
+    private var scope = ""
+    internal val iconUnread get() = tabUnread(0, inboxUnread, if (features.optBoolean("support")) unread else 0)
+    internal var chatCountReady = false
+    internal var inboxCountReady = false
+    internal fun syncIcon() {
+        if (logged && inboxCountReady && (chatCountReady || !features.optBoolean("support"))) {
+            MobileAlerts.badge(applicationContext, iconUnread)
+        }
+    }
+    internal fun cacheCounts() {
+        syncIcon()
+        if (!logged || scope.isEmpty()) return
+        counts.edit().putString("scope", scope).putInt("chat", unread).putInt("alerts", alertUnread)
+            .putBoolean("unified", unifiedRewards).apply()
+    }
+    internal fun restoreCounts() {
+        chatCountReady = false
+        inboxCountReady = false
+        scope = state.optString("unreadScope")
+        restartPresence()
+        if (scope.isEmpty() || counts.getString("scope", "") != scope) return
+        unread = counts.getInt("chat", 0)
+        alertUnread = counts.getInt("alerts", 0)
+        unifiedRewards = counts.getBoolean("unified", false)
+    }
+    private var listening = false
+    private var feedEpoch = 0
+    private fun stopInbox() {
+        feedEpoch++
+        if (listening) Core.stopChat()
+        listening = false
+    }
+    internal fun watchInbox() {
+        if (listening || !foreground || !logged || !features.optBoolean("support") || mandatory || testing) return
+        listening = true
+        val epoch = ++feedEpoch
+        fun refreshInbox() {
+            if (epoch != feedEpoch || isDestroyed) return
+            if (!foreground || !logged || mandatory || !features.optBoolean("support")) {
+                stopInbox()
+                return
+            }
+            if (activeChat?.invoke() != true) {
+                Core.worker.execute {
+                    val n = runCatching { Core.call("supportStatus").optInt("unread") }.getOrNull()
+                    Core.main.post {
+                        if (epoch == feedEpoch && n != null && logged && activeChat == null) {
+                            chatCountReady = true
+                            if (unread == n) {
+                                syncIcon()
+                                return@post
+                            }
+                            unread = n
+                            cacheCounts()
+                            if (foreground) renderUnread()
+                        }
+                    }
+                }
+            }
+            Core.waitForChat(activeChat != null) { signal ->
+                if (epoch == feedEpoch) Core.main.postDelayed({ refreshInbox() }, if (signal) 80L else 3000L)
+            }
+        }
+        refreshInbox()
+    }
     var alertPolling = false
     var unread = 0
     val logged
@@ -67,6 +178,10 @@ class MainActivity : Activity() {
         get() = remote.part("features")
 
     var modal: Dialog? = null
+        set(value) {
+            if (value != null && field !== value) feedback.clear()
+            field = value
+        }
     var download: Dialog? = null
     var pendingInstall: JSONObject? = null
     var photoHandler: ((Uri) -> Unit)? = null
@@ -76,6 +191,7 @@ class MainActivity : Activity() {
     var receivedGrant = false
     private var vpnPending: (() -> Unit)? = null
     private var sequence = 0
+    private var tabOverview = TabOverview()
     private var polling = false
     private var updateDialog: AlertDialog? = null
     private var syncingLines = false
@@ -86,10 +202,7 @@ class MainActivity : Activity() {
     private var allowAuto = false
 
     override fun attachBaseContext(base: android.content.Context) {
-        val mode = base.getSharedPreferences("interface", 0).getInt("theme", 0)
-        val config = android.content.res.Configuration(base.resources.configuration)
-        if (mode in 1..2) config.uiMode = (config.uiMode and 0x30.inv()) or (mode shl 4)
-        super.attachBaseContext(if (mode in 1..2) base.createConfigurationContext(config) else base)
+        super.attachBaseContext(base.clientAppearance())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -99,52 +212,37 @@ class MainActivity : Activity() {
         allowAuto = savedInstanceState == null && intent.action == Intent.ACTION_MAIN
         super.onCreate(savedInstanceState)
         InterfaceLanguage.load(this)
-        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
-        else {
+        if (Build.VERSION.SDK_INT < 30) {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility =
                 if (dark) 0
                 else
                     View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         }
+        val systemColor = if (Build.VERSION.SDK_INT >= 30) android.graphics.Color.TRANSPARENT else surface
         @Suppress("DEPRECATION")
-        window.statusBarColor = surface
+        window.statusBarColor = systemColor
         @Suppress("DEPRECATION")
-        window.navigationBarColor = surface
-        val root =
-            FrameLayout(this).apply {
-                setBackgroundColor(surface)
-                if (Build.VERSION.SDK_INT >= 30)
-                    setOnApplyWindowInsetsListener { v, i ->
-                        val edge =
-                            i.getInsets(
-                                WindowInsets.Type.systemBars() or
-                                    WindowInsets.Type.displayCutout() or
-                                    WindowInsets.Type.ime()
-                            )
-                        v.setPadding(edge.left, edge.top, edge.right, edge.bottom)
-                        WindowInsets.CONSUMED
-                    }
-            }
-        host = stack().apply { gravity = Gravity.TOP }
-        root.addView(host, FrameLayout.LayoutParams(FILL, FILL))
-        busyBar =
-            ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-                isIndeterminate = true
-                visibility = View.GONE
-            }
-        root.addView(busyBar, FrameLayout.LayoutParams(FILL, dp(5), Gravity.TOP))
-        setContentView(root)
-        if (Build.VERSION.SDK_INT >= 33)
+        window.navigationBarColor = systemColor
+        rootHost = newPageHost()
+        host = rootHost
+        pages = DetailDeck(this).apply {
+            setBackgroundColor(surface)
+            canGoBack = { toolBack != null && !busy && logged && !mandatory }
+            navigateBack = { toolBack?.invoke() }
+            display(rootHost, motion = false)
+        }
+        setContentView(pages)
+        if (Build.VERSION.SDK_INT >= 34) pages.predictive(onBackInvokedDispatcher, ::back)
+        else if (Build.VERSION.SDK_INT >= 33)
             onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { back() }
         startClient()
     }
 
     private fun back() {
-        toolBack?.let { if (!busy) it(); return }
+        if (toolBack != null) { pages.back(); return }
         if (tab != 0 && logged) {
-            tab = 0
-            render()
+            selectRoot(0)
         } else moveTaskToBack(true)
     }
 
@@ -155,9 +253,25 @@ class MainActivity : Activity() {
 
     private fun startClient() {
         host.removeAllViews()
-        host.slot(txtCentered(tr("正在准备 FastCat…")), FILL, FILL)
+        val preparing = host.slot(txtCentered(tr("正在准备快猫…")), FILL, FILL)
+        // Let the platform launch screen hand off directly to the restored
+        // route. Don't keep it waiting on a slow configuration bootstrap.
+        val deadline = SystemClock.uptimeMillis() + 400
+        host.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (preparing.parent === host && SystemClock.uptimeMillis() < deadline) return false
+                host.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        })
+        var preview: HomePreview? = null
         work(
-            { Core.start(applicationContext) },
+            {
+                val initial = Core.start(applicationContext)
+                if (!initial.optBoolean("logged")) savedLogin = Core.savedLogin()
+                else preview = Core.loadHomePreview(initial)
+                initial
+            },
             error = { code ->
                 host.removeAllViews()
                 host.slot(
@@ -174,6 +288,8 @@ class MainActivity : Activity() {
         ) {
             state = it
             remote = it.part("remote")
+            homePreview = preview
+            restoreCounts()
             selected = it.optString("preferred_line")
             group = it.optString("preferred_group")
             initialized = true
@@ -181,13 +297,14 @@ class MainActivity : Activity() {
             if (testing) {
                 exercise(intent.getStringExtra("fcp_test") == "resume")
             } else {
-                render()
-                if (logged && !mandatory) refresh {
+                if (!logged || mandatory) render() else refresh {
                     val page = reopenPage
                     reopenPage = null
                     if (tab == 3) {
                         when (page) {
                             ProfilePage.DOCUMENTS -> documents()
+                            ProfilePage.TRAFFIC -> trafficHistory()
+                            ProfilePage.ABOUT -> aboutTools(fromProfile = true)
                             ProfilePage.PREFERENCES -> preferences()
                             ProfilePage.TOOLS -> tools()
                             null -> Unit
@@ -200,6 +317,8 @@ class MainActivity : Activity() {
                         }
                     }
                 }
+                // Queue the initial overview before optional support and update requests.
+                watchInbox()
                 checkUpdates(false)
             }
         }
@@ -210,15 +329,15 @@ class MainActivity : Activity() {
     val mandatory
         get() = remote.part("update").optBoolean("required")
 
-    fun notice(text: String) {
-        Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
-    }
+    private val feedback = MemberFeedback(this)
+    fun notice(text: String) = feedback.show(text)
+    fun success(text: String) = feedback.show(text, success = true)
 
     fun fail(code: String) {
         if (code == "unauthorized" && logged && Core.engine?.savedSession().isNullOrEmpty()) {
             closeAccount()
         }
-        notice(failText(code))
+        feedback.show(failText(code), error = true)
     }
 
     override fun onNewIntent(newIntent: Intent) {
@@ -237,19 +356,38 @@ class MainActivity : Activity() {
     }
 
     fun closeAccount() {
+        Core.main.removeCallbacks(deviceHeartbeat)
+        feedback.clear()
+        stopInbox()
+        scope = ""
+        counts.edit().clear().apply()
         alertSession++
+        menuCache.clear()
+        tabOverview = TabOverview()
+        Core.main.removeCallbacks(refreshTab)
         activeChat = null
         storeAnnouncement = null
+        previewWriter.clear()
+        homePreview = null
+        homePreviews.evictAll()
+        previewWaiters.clear()
+        homeNews = emptyList()
+        homeIndex = 0
         announcement = null
         announcementVersion = ""
         alertClaim = ""
-        tabCounts = TabCounts()
         alertUnread = 0
+        messageUnread = null
+        homeSampleVersion = ""
+        homeSamples = obj()
+        alertLatest = 0L
+        inboxSync = null
         unifiedRewards = false
         MobileAlerts.clear(applicationContext)
         intent.action = null
         modal?.dismiss()
         snapshot = obj()
+        overviewFailed = false
         refreshOnResume = false
         state = obj()
         tab = 0
@@ -262,18 +400,20 @@ class MainActivity : Activity() {
     fun work(
         block: () -> JSONObject,
         error: (String) -> Unit = ::fail,
+        progress: Button? = null,
         done: (JSONObject) -> Unit,
     ) {
         if (busy || isFinishing || isDestroyed) return
         busy = true
-        busyBar.visibility = View.VISIBLE
+        val button = progress as? ActionButton
+        button?.pending(true)
         val issued = ++sequence
         Core.worker.execute {
             val reply = runCatching(block)
             Core.main.post {
+                button?.pending(false)
                 if (issued != sequence || isDestroyed || isFinishing) return@post
                 busy = false
-                busyBar.visibility = View.GONE
                 reply.fold(done) { error((it as? Failure)?.code ?: "unavailable") }
                 // A notification may arrive while startup or another foreground operation is busy.
                 if (initialized && !busy) openAlert()
@@ -285,11 +425,29 @@ class MainActivity : Activity() {
     fun call(op: String, args: JSONObject = obj(), done: (JSONObject) -> Unit) =
         work({ Core.call(op, args) }, done = done)
 
+    private fun fetchOverview(): JSONObject = Core.call("overview").also {
+        if (it.optJSONObject("account") == null) throw Failure("unavailable")
+    }
+
     fun refresh(done: (() -> Unit)? = null) {
-        if (!logged) return
-        work({ Core.call("overview").put("status", Core.call("status")) }) {
+        if (!logged || busy) return
+        if (overviewState != OverviewState.Ready) {
+            overviewFailed = false
+            render()
+        }
+        work({ fetchOverview().put("status", Core.call("status")) }, error = { code ->
+            overviewConnectionFailed = code in setOf("unavailable", "timeout", "offline", "config_unavailable")
+            fail(code)
+            if (logged && overviewState != OverviewState.Ready) {
+                overviewFailed = true
+                render()
+            }
+        }) {
+            tabOverview.refreshed(SystemClock.elapsedRealtime())
             snapshot = it
             applyStatus(it.getJSONObject("status"))
+            previewWriter.planReceived()
+            syncIcon()
             reconcileLines()
             render()
             done?.invoke()
@@ -297,10 +455,48 @@ class MainActivity : Activity() {
         }
     }
 
+    // A burst of taps is one read at most. Checkout, VPN actions, account
+    // changes and explicit reloads take precedence over this optional read.
+    internal fun scheduleTabRefresh() {
+        Core.main.removeCallbacks(refreshTab)
+        Core.main.postDelayed(refreshTab, 250L)
+    }
+
+    private fun canRefreshTab() = foreground && logged && !busy && !mandatory &&
+        !isDestroyed && !isFinishing && modal == null && toolBack == null
+
+    private val refreshTab = Runnable {
+        val gate = tabOverview
+        if (!canRefreshTab() || !gate.begin(SystemClock.elapsedRealtime())) return@Runnable
+        val issued = sequence
+        val version = network.optString("version")
+        Core.worker.execute {
+            val result = runCatching { fetchOverview() }
+            Core.main.post {
+                if (gate !== tabOverview) return@post
+                val current = issued == sequence && canRefreshTab()
+                val fresh = result.getOrNull()
+                val accept = current && fresh != null && network.optString("version") == version
+                gate.finish(SystemClock.elapsedRealtime(), accept)
+                if (accept) {
+                    snapshot = fresh
+                    overviewFailed = false
+                    previewWriter.planReceived()
+                    reconcileLines()
+                    syncIcon()
+                    render()
+                } else if (current && (result.exceptionOrNull() as? Failure)?.code == "unauthorized") {
+                    fail("unauthorized")
+                }
+            }
+        }
+    }
+
     fun applyStatus(next: JSONObject) {
         state = next
         selected = next.optString("preferred_line")
         group = next.optString("preferred_group")
+        checkRouteChanged?.invoke()
     }
 
     private fun reconcileLines() {
@@ -323,12 +519,14 @@ class MainActivity : Activity() {
         val version = network.optString("version")
         val offers = snapshot.part("marketing").optString("version")
         val force = refreshOnResume
+        val previousLine = selected
+        val previousGroup = group
         val issued = sequence
         refreshOnResume = false
         syncingLines = true
         Core.worker.execute {
             val result = runCatching {
-                Core.call("networkSync", obj("version" to version, "force" to force))
+                Core.call("networkSync", obj("version" to version, "force" to force, "line" to previousLine, "group" to previousGroup))
                     .put("status", Core.call("status"))
             }
             Core.main.post {
@@ -338,7 +536,12 @@ class MainActivity : Activity() {
                     result.onSuccess { delta ->
                         if (delta.optBoolean("changed") && network.optString("version") == version) {
                             val status = delta.getJSONObject("status")
-                            if (status.optBoolean("connected") || !connected) applyStatus(status)
+                            if (!delta.optBoolean("reset_selection") && (status.optBoolean("connected") || !connected)) applyStatus(status)
+                            if (delta.optBoolean("reset_selection") && selected == previousLine && group == previousGroup) {
+                                selected = ""
+                                group = ""
+                                state.put("preferred_line", "").put("preferred_group", "").put("preferred_name", "")
+                            }
                             applyLines(delta.part("network"))
                         }
                     }.onFailure {
@@ -362,33 +565,37 @@ class MainActivity : Activity() {
     }
 
     fun showPage(build: LinearLayout.() -> Unit) {
-        val view =
-            ScrollView(this).apply {
-                isFillViewport = true
-                isVerticalScrollBarEnabled = false
-                val frame = FrameLayout(context)
-                val column =
-                    stack().apply {
-                        pad(20, 12)
-                        build()
-                    }
-                frame.addView(
-                    column,
-                    FrameLayout.LayoutParams(
-                        minOf(resources.displayMetrics.widthPixels, dp(620)),
-                        AUTO,
-                        Gravity.CENTER_HORIZONTAL,
-                    ),
-                )
-                addView(frame)
+        host.slot(ScrollView(this).apply {
+            populatePage(false, build)
+            memberEdges()
+        }, FILL, 0, 1f)
+    }
+
+    internal fun rootScroll(fill: Boolean, build: LinearLayout.() -> Unit): RootScroll =
+        RootScroll(this).apply { populatePage(fill, build) }
+
+    private fun ScrollView.populatePage(fill: Boolean, build: LinearLayout.() -> Unit) {
+        isFillViewport = true
+        isVerticalScrollBarEnabled = false
+        val frame = FrameLayout(context)
+        val column =
+            stack().apply {
+                pad(16, if (fill) HOME_PADDING else 8)
+                build()
             }
-        host.slot(view, FILL, 0, 1f)
+        frame.addView(
+            column,
+            FrameLayout.LayoutParams(
+                if (logged && tab == 1 && !mandatory) FILL else minOf(resources.displayMetrics.widthPixels, dp(620)),
+                if (fill) FILL else AUTO,
+                Gravity.CENTER_HORIZONTAL,
+            ),
+        )
+        addView(frame)
     }
 
     fun sheet(
         title: String,
-        onDismiss: (() -> Unit)? = null,
-        expanded: Boolean = false,
         build: LinearLayout.() -> Unit,
     ): Dialog {
         modal?.dismiss()
@@ -396,7 +603,6 @@ class MainActivity : Activity() {
         val d = Dialog(this).apply { requestWindowFeature(Window.FEATURE_NO_TITLE) }
         val pane =
             stack().apply {
-                background = box(card, 24)
                 pad(20, 18)
             }
         pane.row {
@@ -419,7 +625,7 @@ class MainActivity : Activity() {
         )
         d.setContentView(pane)
         d.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            sheetSurface(this@MainActivity)
             setGravity(Gravity.BOTTOM)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             attributes =
@@ -429,7 +635,6 @@ class MainActivity : Activity() {
                 }
         }
         d.setOnDismissListener {
-            onDismiss?.invoke()
             if (modal === d) {
                 modal = null
                 rebuildLines = null
@@ -441,7 +646,7 @@ class MainActivity : Activity() {
         d.window?.setLayout(minOf(dm.widthPixels - dp(20), dp(560)), AUTO)
         pane.post {
             val limit = (dm.heightPixels * 0.89f).toInt()
-            if (expanded || pane.height > limit)
+            if (pane.height > limit)
                 d.window?.setLayout(minOf(dm.widthPixels - dp(20), dp(560)), limit)
         }
         modal = d
@@ -468,10 +673,12 @@ class MainActivity : Activity() {
             .onFailure { notice(tr("没有可用的浏览器")) }
     }
 
-    fun copy(label: String, s: String) {
-        getSystemService(ClipboardManager::class.java)
-            .setPrimaryClip(ClipData.newPlainText(label, s))
-        if (Build.VERSION.SDK_INT < 33) notice(tr("已复制"))
+    fun copy(label: String, s: String, confirmation: String = FCInteraction.copied) {
+        // Do not read back clipboard contents. Android 13+ may additionally show its own preview.
+        val copied = s.isNotBlank() && runCatching {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, s))
+        }.isSuccess
+        if (copied) success(tr(confirmation)) else feedback.show(tr(FCInteraction.failed), error = true)
     }
 
     fun showPrefetchedUpdate() {
@@ -540,6 +747,7 @@ class MainActivity : Activity() {
                 val previousFeatures = features.toString()
                 val hideStore = remote.optBoolean("hide_store")
                 val hideInvite = remote.optBoolean("hide_invite")
+                val wasMandatory = mandatory
                 val wasSupport = features.optBoolean("support")
                 val before = remote.optLong("revision")
                 val releases = remote.optLong("update_revision")
@@ -549,7 +757,9 @@ class MainActivity : Activity() {
                     releases != remote.optLong("update_revision")) {
                     updateDialog?.dismiss()
                     if (mandatory || (wasSupport && !features.optBoolean("support"))) modal?.dismiss()
-                    render()
+                    if (wasMandatory && !mandatory && logged && !busy && overviewState == OverviewState.Loading)
+                        refresh()
+                    else render()
                 }
                 if (foreground && result.isSuccess && download == null) ApkPrefetch.check(this, remote)
                 if (manual && result.isFailure)
@@ -560,7 +770,7 @@ class MainActivity : Activity() {
                     val due = Core.offered != update.optLong("build") ||
                         System.currentTimeMillis() - Core.offeredAt >= hours * 3_600_000L
                     if (!mandatory && (manual || (remote.optBoolean("remind") && due && modal == null))) updatePrompt()
-                } else if (manual) notice(tr("已是最新版本"))
+                } else if (manual) success(tr("已是最新版本"))
             }
         }
     }
@@ -573,17 +783,14 @@ class MainActivity : Activity() {
                 if (!initialized || testing || busy) return
                 // The engine applies the same refresh interval as every other host.
                 checkUpdates(false)
+                if (overviewState == OverviewState.Failed) scheduleTabRefresh()
                 syncLines()
+                watchInbox()
                 syncAlerts()
                 val issued = sequence
                 if (logged)
                     Core.worker.execute {
                         val r = runCatching { Core.call("health") }
-                        val count =
-                            if (features.optBoolean("support"))
-                                runCatching { Core.call("supportStatus").optInt("unread") }
-                                    .getOrNull()
-                            else 0
                         Core.main.post {
                             if (!foreground || !logged || busy || isDestroyed || issued != sequence) return@post
                             val next = r.getOrNull()
@@ -591,9 +798,7 @@ class MainActivity : Activity() {
                             val redraw = connected != next?.optBoolean("connected") ||
                                 state.optString("name") != next?.optString("name") ||
                                 state.optString("route_mode") != next?.optString("route_mode") ||
-                                state.optBoolean("recovering") != next?.optBoolean("recovering") ||
-                                count != null && unread != count
-                            unread = count ?: unread
+                                state.optBoolean("recovering") != next?.optBoolean("recovering")
                             if (next != null) applyStatus(next) else state.put("connected", false)
                             if (redraw) render()
                             val failure = (r.exceptionOrNull() as? Failure)?.code ?: Core.tunnelFailure
@@ -604,18 +809,35 @@ class MainActivity : Activity() {
             }
         }
 
+    private val deviceHeartbeat = object : Runnable {
+        override fun run() {
+            if (!foreground || !logged || scope.isEmpty() || isDestroyed || isFinishing) return
+            Core.reportPresence(scope, true)
+            Core.main.postDelayed(this, 60_000)
+        }
+    }
+
+    private fun restartPresence() {
+        Core.main.removeCallbacks(deviceHeartbeat)
+        deviceHeartbeat.run()
+    }
+
     override fun onResume() {
         super.onResume()
+        MobileAlerts.appInForeground = true
         foreground = true
+        restartPresence()
+        MobileAlerts.readingChat = activeChat != null
         toolResume?.invoke()
         UpdateResult.active = java.lang.ref.WeakReference(this)
         showPrefetchedUpdate()
         if (initialized) {
             checkUpdates(false)
-            activeChat?.invoke()
+            watchInbox()
             openAlert()
         }
         refreshOnResume = initialized && logged
+        if (refreshOnResume && overviewState == OverviewState.Failed) scheduleTabRefresh()
         if (refreshOnResume) syncLines()
         syncAlerts()
         Core.main.removeCallbacks(poll)
@@ -629,12 +851,24 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         foreground = false
+        MobileAlerts.appInForeground = false
+        Core.main.removeCallbacks(deviceHeartbeat)
+        if (logged) Core.reportPresence(scope, false)
+        MobileAlerts.readingChat = false
+        Core.main.removeCallbacks(refreshTab)
+        stopInbox()
         Core.main.removeCallbacks(poll)
         super.onPause()
     }
 
     override fun onDestroy() {
+        Core.main.removeCallbacks(deviceHeartbeat)
+        feedback.clear()
+        profileRoot = null
+        menuCache.clear()
+        previewWriter.clear()
         sequence++
+        Core.main.removeCallbacks(refreshTab)
         if (UpdateResult.active?.get() === this) UpdateResult.active = null
         updateDialog?.dismiss()
         download?.dismiss()
@@ -665,19 +899,20 @@ class MainActivity : Activity() {
             val args = obj("mode" to "vpn", "line" to selected, "group" to group,
                 "onlySelected" to apps.only, "exclude" to org.json.JSONArray(apps.ids))
             busy = true
-            busyBar.visibility = View.VISIBLE
+            connecting = true
+            if (tab == 0) render()
             Core.pending = { message ->
                 Core.main.post {
                     applied?.invoke(runCatching { !JSONObject(message).has("error") }.getOrDefault(false))
                     if (!isDestroyed && !isFinishing) {
+                        connecting = false
                         busy = false
-                        busyBar.visibility = View.GONE
                         runCatching { Core.read(message) }
                             .onSuccess {
                                 applyStatus(it)
                                 render()
                             }
-                            .onFailure { routeError((it as? Failure)?.code ?: "unavailable") }
+                            .onFailure { render(); routeError((it as? Failure)?.code ?: "unavailable") }
                     }
                 }
             }

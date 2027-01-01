@@ -8,25 +8,61 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
+var signupDomain = regexp.MustCompile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?([.][a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
+
+func (c *signupPolicy) normalizeDomains() bool {
+	if len(c.EmailDomains) > 8192 {
+		return false
+	}
+	var domains []string
+	for _, d := range strings.FieldsFunc(strings.ToLower(c.EmailDomains), func(r rune) bool { return strings.ContainsRune(",，;； \t\n\r", r) }) {
+		d = strings.TrimPrefix(d, "@")
+		if len(d) > 253 || !signupDomain.MatchString(d) {
+			return false
+		}
+		if !slices.Contains(domains, d) {
+			domains = append(domains, d)
+		}
+	}
+	c.EmailDomains = strings.Join(domains, ",")
+	return !c.WhitelistEnabled || len(domains) > 0
+}
+
+func (c signupPolicy) checkAddress(address string) error {
+	local, domain, _ := strings.Cut(address, "@")
+	if c.BlockAliases && strings.ContainsAny(local, ".+") {
+		return api.Error{Code: "email_alias_blocked"}
+	}
+	if c.WhitelistEnabled && !slices.Contains(strings.Split(c.EmailDomains, ","), domain) {
+		return api.Error{Code: "email_domain_blocked"}
+	}
+	return nil
+}
+
 type signupPolicy struct {
-	Revision int64  `json:"revision"`
-	Enabled  bool   `json:"enabled"`
-	Invite   bool   `json:"invite"`
-	Verify   bool   `json:"verify"`
-	Plan     string `json:"plan"`
-	Days     int    `json:"days"`
-	Mail     bool   `json:"mail"`
+	BlockAliases     bool   `json:"block_aliases"`
+	WhitelistEnabled bool   `json:"whitelist_enabled"`
+	EmailDomains     string `json:"email_domains"`
+	Revision         int64  `json:"revision"`
+	Enabled          bool   `json:"enabled"`
+	Invite           bool   `json:"invite"`
+	Verify           bool   `json:"verify"`
+	Plan             string `json:"plan"`
+	Days             int    `json:"days"`
+	Mail             bool   `json:"mail"`
 }
 
 func (s *Server) readSignup(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }) (signupPolicy, error) {
 	c := signupPolicy{Mail: s.mailEnabled(ctx, db)}
-	err := db.QueryRow(ctx, "SELECT revision,enabled,invite,verify,coalesce(plan,''),days FROM registration_settings WHERE singleton").Scan(&c.Revision, &c.Enabled, &c.Invite, &c.Verify, &c.Plan, &c.Days)
+	err := db.QueryRow(ctx, "SELECT revision,enabled,invite,verify,coalesce(plan,''),days,block_aliases,whitelist_enabled,email_domains FROM registration_settings WHERE singleton").Scan(&c.Revision, &c.Enabled, &c.Invite, &c.Verify, &c.Plan, &c.Days, &c.BlockAliases, &c.WhitelistEnabled, &c.EmailDomains)
 	if errors.Is(err, pgx.ErrNoRows) {
 		c.Enabled = s.SignupPlan != ""
 		return c, nil
@@ -42,6 +78,9 @@ func (s *Server) registration(q *request) (any, error) {
 		return nil, bad
 	}
 
+	if !c.normalizeDomains() {
+		return nil, api.Error{Code: "invalid_email_domains"}
+	}
 	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		if e := lockPlan(q, tx); e != nil {
 			return e
@@ -54,9 +93,9 @@ func (s *Server) registration(q *request) (any, error) {
 				return e
 			}
 		}
-		tag, e := tx.Exec(q, `INSERT INTO registration_settings AS r (revision,enabled,invite,verify,plan,days)
- SELECT $1::bigint+1,$2,$3,$4,NULLIF($5,''),$6 WHERE ($1=0 OR EXISTS(SELECT 1 FROM registration_settings WHERE revision=$1)) AND ($5='' OR EXISTS(SELECT 1 FROM plans WHERE id=$5))
- ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,enabled=$2,invite=$3,verify=$4,plan=excluded.plan,days=$6 WHERE r.revision=$1`, c.Revision, c.Enabled, c.Invite, c.Verify, c.Plan, c.Days)
+		tag, e := tx.Exec(q, `INSERT INTO registration_settings AS r (revision,enabled,invite,verify,plan,days,block_aliases,whitelist_enabled,email_domains)
+ SELECT $1::bigint+1,$2,$3,$4,NULLIF($5,''),$6,$7,$8,$9 WHERE ($1=0 OR EXISTS(SELECT 1 FROM registration_settings WHERE revision=$1)) AND ($5='' OR EXISTS(SELECT 1 FROM plans WHERE id=$5))
+ ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,enabled=$2,invite=$3,verify=$4,plan=excluded.plan,days=$6,block_aliases=$7,whitelist_enabled=$8,email_domains=$9 WHERE r.revision=$1`, c.Revision, c.Enabled, c.Invite, c.Verify, c.Plan, c.Days, c.BlockAliases, c.WhitelistEnabled, c.EmailDomains)
 		if e == nil && tag.RowsAffected() != 1 {
 			return conflict
 		}
@@ -77,6 +116,9 @@ func (s *Server) signupCode(q *request) (any, error) {
 	}
 	if !c.Enabled || !c.Verify {
 		return nil, forbidden
+	}
+	if e := c.checkAddress(email(v.Email)); e != nil {
+		return nil, e
 	}
 	if !c.Mail {
 		return nil, api.Error{Code: "mail_disabled"}
@@ -107,13 +149,16 @@ func (s *Server) signup(q *request) (any, error) {
 	if q.decode(&v) != nil || email(v.Email) == "" || len(v.Password) < 10 || len(v.Password) > 72 || len(v.Invite) > 48 {
 		return nil, bad
 	}
-	to, invite := email(v.Email), strings.ToLower(strings.TrimSpace(v.Invite))
+	to, invite := email(v.Email), strings.TrimSpace(v.Invite)
 	c, e := s.readSignup(q, s.DB)
 	if e != nil {
 		return nil, e
 	}
 	if !c.Enabled {
 		return nil, forbidden
+	}
+	if e := c.checkAddress(to); e != nil {
+		return nil, e
 	}
 	if c.Invite && invite == "" {
 		return nil, api.Error{Code: "invalid_invite"}
@@ -179,7 +224,12 @@ func (s *Server) signup(q *request) (any, error) {
 		uid := id()
 		var sponsor *string
 		if invite != "" {
-			err := tx.QueryRow(q, "SELECT id FROM accounts WHERE invite_code=$1 AND NOT suspended AND closed_at=0 AND NOT promoter_disabled FOR SHARE", invite).Scan(&sponsor)
+			lookup := "SELECT id FROM accounts WHERE invite_code=$1 AND NOT suspended AND closed_at=0 AND NOT promoter_disabled FOR SHARE"
+			if s.FCBoard.enabled() {
+				lookup = `SELECT a.id FROM accounts a WHERE NOT a.suspended AND a.closed_at=0 AND NOT a.promoter_disabled AND
+     (a.invite_code=$1 OR EXISTS(SELECT FROM fcboard_invites f WHERE f.code=$1 AND f.account_id=a.id AND f.active AND f.canonical=a.invite_code)) FOR SHARE OF a`
+			}
+			err := tx.QueryRow(q, lookup, invite).Scan(&sponsor)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return api.Error{Code: "invalid_invite"}
 			}
@@ -188,7 +238,7 @@ func (s *Server) signup(q *request) (any, error) {
 			}
 		}
 		_, e = tx.Exec(q, `INSERT INTO accounts(id,email,secret,plan_id,expires,inviter,invite_code,reset_at,registered_at,referral_override)
- VALUES ($1,$2,$3,$4,$7,$5,$6,$8,$9,false)`, uid, to, h, plan, sponsor, id()[:12], expiry, reset, now)
+ VALUES ($1,$2,$3,$4,$6,$5,DEFAULT,$7,$8,false)`, uid, to, h, plan, sponsor, expiry, reset, now)
 		if e == nil {
 			if _, err := tx.Exec(q, "SELECT notify_enqueue('account.welcome',$1,$1,'{}',$2)", uid, now); err != nil {
 				return err

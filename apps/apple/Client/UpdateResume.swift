@@ -37,7 +37,6 @@
               continue
             }
             pendingRestore = false
-            systemProxy = result["system"].flag
             applyLink(result["state"])
             restoreChoice(result["state"])
             return

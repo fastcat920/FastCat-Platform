@@ -71,7 +71,8 @@ func (a *app) identityForm(op string) page {
 		p.note(tr("更改后将退出所有设备，需要重新登录。"))
 		p.primary(yn(reset, tr("重置密码"), tr("确认修改邮箱")), "verify")
 	}
-	p.button(tr("返回"), yn(op == "recover", "login", "profile"))
+	p.groupServiceRows(0)
+	p.backTo(yn(op == "recover", "login", "identity"))
 	return p
 }
 func (a *app) identityAction(op string, f map[string]string) (page, error) {

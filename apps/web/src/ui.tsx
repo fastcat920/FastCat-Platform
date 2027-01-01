@@ -1,6 +1,16 @@
+import { webText, webLocale, brandName, LanguagePicker } from './web-language'
+import { LegalLinks, policyLinks } from './member-preferences'
 const brandLogo = new URL('../../../design/brand/drawable-nodpi/fastcat_logo.png', import.meta.url).href
 import { createPortal } from 'react-dom'
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import {
   ArrowLeft,
@@ -25,49 +35,58 @@ import type { Features } from './api'
 export const money = (cents: number) => '¥' + (cents / 100).toFixed(2)
 export const bytes = (count: number) =>
   count >= 1 << 30
-    ? (count / 2 ** 30).toLocaleString('zh-CN', { maximumFractionDigits: 2 }) + ' GB'
+    ? (count / 2 ** 30).toLocaleString(webLocale, { maximumFractionDigits: 2 }) + ' GB'
     : count >= 1048576
       ? (count / 1048576).toFixed(1) + ' MB'
       : count >= 1024
         ? (count / 1024).toFixed(1) + ' KB'
         : count + ' B'
 export const at = (seconds: number) =>
-  seconds ? new Date(seconds * 1000).toLocaleDateString('zh-CN') : '未开通'
+  seconds ? new Date(seconds * 1000).toLocaleDateString(webLocale) : webText('未开通', 'Inactive')
+export const deviceTime = (seconds: number) =>
+  new Date(seconds * 1000).toLocaleString('zh-CN', { hour12: false })
 export const now = () => Math.floor(Date.now() / 1000)
 export const cycle = (m: number) =>
-  (({ 0: '重置流量', 1: '月付', 3: '季付', 6: '半年付', 12: '年付' }) as Record<number, string>)[m] ??
-  m + ' 个月'
+  (
+    ({
+      0: webText('重置流量', 'Reset data'),
+      1: webText('月付', 'Monthly'),
+      3: webText('季付', 'Quarterly'),
+      6: webText('半年付', 'Every 6 months'),
+      12: webText('年付', 'Yearly'),
+    }) as Record<number, string>
+  )[m] ?? m + webText(' 个月', ' months')
 export const label = (s: string) =>
   (
     ({
-      paid: '已支付',
-      pending: '待支付',
-      reserved: '已锁定',
-      expired: '已失效',
-      available: '可使用',
-      used: '已使用',
-      cancelled: '已取消',
-      requested: '待审核',
-      declined: '已退回',
-      approved: '已通过',
-      withdraw: '申请提现',
-      gift: '礼品卡兑入',
-      referral: '邀请返佣',
-      deposit: '充值',
-      purchase: '购买套餐',
-      transfer: '佣金划转',
-      reset: '重置流量',
-      reserve: '订单预扣',
-      release: '取消预扣',
-      change_return: '套餐变更差额返还',
-      refund: '退款',
-      reward: '佣金奖励',
-      commission: '邀请返佣',
-      withdraw_refund: '提现退回',
-      withdrawal_return: '提现退回',
-      void: '已作废',
-      referral_refund: '返佣退款',
-      commission_offset: '返佣抵扣',
+      paid: webText('已支付', 'Paid'),
+      pending: webText('待支付', 'Awaiting payment'),
+      reserved: webText('已锁定', 'Reserved'),
+      expired: webText('已失效', 'Expired'),
+      available: webText('可使用', 'Available'),
+      used: webText('已使用', 'Used'),
+      cancelled: webText('已取消', 'Cancelled'),
+      requested: webText('待审核', 'Pending review'),
+      declined: webText('已退回', 'Returned'),
+      approved: webText('已通过', 'Approved'),
+      withdraw: webText('申请提现', 'Withdraw'),
+      gift: webText('礼品卡兑入', 'Gift card credit'),
+      referral: webText('邀请返佣', 'Referral commission'),
+      deposit: webText('充值', 'Top up'),
+      purchase: webText('购买套餐', 'Plan purchase'),
+      transfer: webText('佣金划转', 'Commission transfer'),
+      reset: webText('重置流量', 'Reset data'),
+      reserve: webText('订单预扣', 'Payment hold'),
+      release: webText('取消预扣', 'Hold released'),
+      change_return: webText('套餐变更差额返还', 'Plan change credit'),
+      refund: webText('退款', 'Refund'),
+      reward: webText('佣金奖励', 'Commission reward'),
+      commission: webText('邀请返佣', 'Referral commission'),
+      withdraw_refund: webText('提现退回', 'Withdrawal returned'),
+      withdrawal_return: webText('提现退回', 'Withdrawal returned'),
+      void: webText('已作废', 'Voided'),
+      referral_refund: webText('返佣退款', 'Reversed commission'),
+      commission_offset: webText('返佣抵扣', 'Commission offset'),
     }) as Record<string, string>
   )[s] ?? s
 export const cents = (raw: string) => {
@@ -84,6 +103,7 @@ type Scope = {
   revision: number
   reload: () => void
   signOut: () => void
+  dismissFeedback: () => void
   notify: (message: string, error?: boolean) => void
 }
 export const AppScope = createContext<Scope | null>(null)
@@ -91,6 +111,13 @@ export function useApp() {
   const app = useContext(AppScope)
   if (!app) throw Error('context')
   return app
+}
+// Capture the location at the time of an action, not at render time.
+// A permission prompt or network request can outlive its page.
+export function feedbackOrigin() {
+  const href = location.href
+  const { member, key } = history.state ?? {}
+  return () => href === location.href && member === history.state?.member && key === history.state?.key
 }
 export function useTask() {
   const { notify } = useApp()
@@ -100,8 +127,11 @@ export function useTask() {
     if (working.current) return
     working.current = true
     set(true)
+    const active = feedbackOrigin()
     task()
-      .catch((e) => notify(describe(e), true))
+      .catch((e) => {
+        if (active()) notify(describe(e), true)
+      })
       .finally(() => {
         working.current = false
         set(false)
@@ -117,10 +147,13 @@ export function useTask() {
     },
   }
 }
-export function useLoad<T>(path: string | null, refreshMs = 0, wakeOnFocus = false) {
+export function useLoad<T>(path: string | null, refreshMs = 0, wakeOnFocus = false, query?: object) {
+  // Read-only POST searches keep filters out of URLs. Never render cached
+  // rows from a different query while the next page is in flight.
+  const requestKey = query ? path + JSON.stringify(query) : path
   const { api, revision } = useApp()
   const [cache, set] = useState<{ path: string; data: T }>()
-  const data = cache?.path === path ? cache.data : undefined
+  const data = cache?.path === requestKey ? cache.data : undefined
   const [lastOK, remember] = useState(0)
   const [error, fail] = useState('')
   const [loading, waiting] = useState(true)
@@ -145,15 +178,15 @@ export function useLoad<T>(path: string | null, refreshMs = 0, wakeOnFocus = fal
     }
   }, [path, loading, refreshMs, wakeOnFocus, lastOK, retry])
   useEffect(() => {
-    if (!path) return
+    if (!path || !requestKey) return
     let current = true
     waiting(true)
     fail('')
     api
-      .request<T>(path)
+      .request<T>(path, query)
       .then((x) => {
         if (current) {
-          set({ path, data: x })
+          set({ path: requestKey, data: x })
           remember(Date.now())
         }
       })
@@ -166,20 +199,22 @@ export function useLoad<T>(path: string | null, refreshMs = 0, wakeOnFocus = fal
     return () => {
       current = false
     }
-  }, [path, api, revision, retry])
+  }, [path, requestKey, api, revision, retry])
   const message = !path ? null : error ? (
     <div className="empty" role="alert">
       <CircleAlert />
       {error}
-      {lastOK && data ? ' · 上次成功 ' + new Date(lastOK).toLocaleTimeString() : ''}
-      <button onClick={() => again((v) => v + 1)}>重试</button>
+      {lastOK && data
+        ? webText(' · 上次成功 ', ' · Last synced ') + new Date(lastOK).toLocaleTimeString()
+        : ''}
+      <button onClick={() => again((v) => v + 1)}>{webText('重试', 'Retry')}</button>
     </div>
   ) : !data && loading ? (
     <p className="empty" role="status">
-      正在加载…
+      {webText('正在加载…', 'Loading…')}
     </p>
   ) : null
-  return { data, message, loading }
+  return { data, message, loading, refresh: () => again((v) => v + 1) }
 }
 export const InsideOptions = createContext(false)
 import './detail.css'
@@ -195,7 +230,7 @@ export function EditorBar({ busy, children }: { busy: boolean; children: ReactNo
           e.currentTarget.closest('dialog')?.dispatchEvent(new Event('cancel', { cancelable: true }))
         }
       >
-        取消
+        {webText('取消', 'Cancel')}
       </button>
       {children}
     </footer>
@@ -223,7 +258,8 @@ export function Modal({
   locked?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
+  // Close while still mounted so native focus restoration also works for nested drawers.
+  useLayoutEffect(() => {
     const d = ref.current!
     const unbind = dismissOnBackdrop(d)
     d.showModal()
@@ -267,7 +303,14 @@ export function Modal({
       ))
   const dirty = useRef(false)
   const dismiss = () => {
-    if (!locked && (!editor || !dirty.current || window.confirm('有未保存的修改，确定放弃并关闭？')))
+    if (
+      !locked &&
+      (!editor ||
+        !dirty.current ||
+        window.confirm(
+          webText('有未保存的修改，确定放弃并关闭？', 'Discard your unsaved changes and close?'),
+        ))
+    )
       close()
   }
   const modal = (
@@ -318,8 +361,8 @@ export function Modal({
             <button
               className="detailBack"
               disabled={locked}
-              aria-label={'返回' + origin}
-              title={'返回' + origin}
+              aria-label={webText('返回', 'Back') + origin}
+              title={webText('返回', 'Back') + origin}
               onClick={() => history.back()}
             >
               <ArrowLeft />
@@ -327,7 +370,13 @@ export function Modal({
           )}
           <h2>{title}</h2>
           {!editor && actions}
-          <button type="button" aria-label="关闭" className="icon" disabled={locked} onClick={dismiss}>
+          <button
+            type="button"
+            aria-label={webText('关闭', 'Close')}
+            className="icon"
+            disabled={locked}
+            onClick={dismiss}
+          >
             <X />
           </button>
         </header>
@@ -335,7 +384,7 @@ export function Modal({
         {editor && actions && (
           <footer className="editorBar">
             <button type="button" disabled={locked} onClick={dismiss}>
-              取消
+              {webText('取消', 'Cancel')}
             </button>
             {actions}
           </footer>
@@ -421,7 +470,15 @@ export function Card({
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty">{children}</div>
 }
-export function Feedback({ message, error }: { message: string; error: boolean }) {
+export function Feedback({
+  message,
+  error,
+  member,
+}: {
+  message: string
+  error: boolean
+  member?: boolean
+}) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const el = ref.current
@@ -433,7 +490,7 @@ export function Feedback({ message, error }: { message: string; error: boolean }
     <div
       ref={ref}
       popover="manual"
-      className={'toast ' + (error ? 'danger' : '')}
+      className={'toast' + (member ? ' memberFeedback' : '') + (error ? ' danger' : '')}
       role={error ? 'alert' : 'status'}
     >
       {error ? <CircleAlert /> : <CheckCircle2 />}
@@ -443,16 +500,16 @@ export function Feedback({ message, error }: { message: string; error: boolean }
 }
 export function Brand() {
   return (
-    <div className="brand">
+    <span className="brand">
       <img src={brandLogo} height="36" width="36" alt="" />
-      FastCat
-    </div>
+      {brandName}
+    </span>
   )
 }
 export function UnreadBadge({ count = 0 }: { count?: number }) {
   if (count <= 0) return null
   return (
-    <span className="memberUnread" aria-label={count + ' 条未读'}>
+    <span className="memberUnread" aria-label={count + webText(' 条未读', ' unread')}>
       {count > 99 ? '99+' : count}
     </span>
   )
@@ -466,6 +523,7 @@ export function Shell({
   children,
   refreshing = false,
   staffTools,
+  memberTitle,
 }: {
   menu: Screen[]
   unread?: number[]
@@ -474,6 +532,7 @@ export function Shell({
   children: ReactNode
   refreshing?: boolean
   staffTools?: ReactNode
+  memberTitle?: ReactNode
 }) {
   const { features, signOut, api, reload } = useApp()
   const [compact, setCompact] = useState(false)
@@ -498,7 +557,10 @@ export function Shell({
     return () => observer.disconnect()
   }, [index])
   return (
-    <div className={admin ? 'layout adminShell' + (compact ? ' compactRail' : '') : 'layout'}>
+    <div
+      className={admin ? 'layout adminShell' + (compact ? ' compactRail' : '') : 'layout memberShell'}
+      data-subpage={memberTitle ? 'true' : undefined}
+    >
       <aside>
         <Brand />
         {admin && (
@@ -506,20 +568,26 @@ export function Shell({
             {admin && (
               <button
                 className="icon railToggle"
-                aria-label={compact ? '展开菜单' : '收起菜单'}
+                aria-label={
+                  compact ? webText('展开菜单', 'Expand menu') : webText('收起菜单', 'Collapse menu')
+                }
                 onClick={() => setCompact(!compact)}
               >
                 {compact ? <PanelLeftOpen /> : <PanelLeftClose />}
               </button>
             )}
             {admin && (
-              <button className="icon mobileOnly" aria-label="全部分区" onClick={() => setChoose(true)}>
+              <button
+                className="icon mobileOnly"
+                aria-label={webText('全部分区', 'All sections')}
+                onClick={() => setChoose(true)}
+              >
                 <PanelLeftOpen />
               </button>
             )}
 
             {admin && choose && (
-              <Modal title="业务分区" close={() => setChoose(false)}>
+              <Modal title={webText('业务分区', 'Sections')} close={() => setChoose(false)}>
                 <div className="two">
                   {menu.map(([name, Icon], i) => (
                     <button
@@ -538,23 +606,30 @@ export function Shell({
               </Modal>
             )}
             <div className="actions">
-              {features.simulation && <span className="pill warn">本地演练</span>}
+              {features.simulation && (
+                <span className="pill warn">{webText('本地演练', 'Local test')}</span>
+              )}
               {staffTools}
-              <button className="icon" disabled={refreshing} onClick={reload} aria-label="刷新">
+              <button
+                className="icon"
+                disabled={refreshing}
+                onClick={reload}
+                aria-label={webText('刷新', 'Refresh')}
+              >
                 <RefreshCw />
               </button>
               <button
                 className="icon mobileOnly"
                 data-sign-out=""
                 onClick={signOut}
-                aria-label="退出登录"
+                aria-label={webText('退出登录', 'Sign out')}
               >
                 <LogOut />
               </button>
             </div>
           </header>
         )}
-        <p className="caption">{api.staff?.name || '用户中心'}</p>
+        {admin && <p className="caption">{api.staff?.name || webText('用户中心', 'Account')}</p>}
         <nav ref={navigation}>
           {menu.map(([name, Icon], i) => (
             <button
@@ -563,7 +638,7 @@ export function Shell({
               onClick={() => select(i)}
               title={admin ? name : undefined}
               aria-label={admin || unread?.[i] ? name : undefined}
-              aria-description={unread?.[i] ? unread[i] + ' 条未读' : undefined}
+              aria-description={unread?.[i] ? unread[i] + webText(' 条未读', ' unread') : undefined}
             >
               <Icon />
               {admin ? <span>{name}</span> : name}
@@ -575,34 +650,45 @@ export function Shell({
           className="exit"
           data-sign-out=""
           onClick={signOut}
-          aria-label="退出登录"
-          title="退出登录"
+          aria-label={webText('退出登录', 'Sign out')}
+          title={webText('退出登录', 'Sign out')}
         >
           <LogOut />
-          <span>退出登录</span>
+          <span>{webText('退出登录', 'Sign out')}</span>
         </button>
       </aside>
       <main>
         {!admin && (
           <header className="title">
-            <h1>{menu[index][0]}</h1>
+            {memberTitle || (
+              <h1 tabIndex={-1}>
+                {index === 0 && (
+                  <span className="mobileBrand">
+                    <Brand />
+                  </span>
+                )}
+                <span className={index === 0 ? 'homeName' : undefined}>{menu[index][0]}</span>
+              </h1>
+            )}
             <div className="actions">
-              {features.simulation && <span className="pill warn">本地演练</span>}
-              {staffTools}
-              <button className="icon" disabled={refreshing} onClick={reload} aria-label="刷新">
+              {features.simulation && (
+                <span className="pill warn">{webText('本地演练', 'Local test')}</span>
+              )}
+              <button
+                className="icon"
+                disabled={refreshing}
+                onClick={reload}
+                aria-label={webText('刷新', 'Refresh')}
+              >
                 <RefreshCw />
               </button>
-              <button
-                className="icon mobileOnly"
-                data-sign-out=""
-                onClick={signOut}
-                aria-label="退出登录"
-              >
-                <LogOut />
-              </button>
+              {staffTools}
             </div>
           </header>
         )}{' '}
+        {!admin && features.simulation && (
+          <span className="memberLab pill warn">{webText('本地演练', 'Local test')}</span>
+        )}
         {children}
       </main>
     </div>
@@ -652,18 +738,39 @@ export function LoginForm({
         register && features.verify_email ? field(data, 'code') : undefined,
         admin && data.has('remember'),
       )
-      if (!linked) notify('已登录，访客记录合并未确认，请查看客服会话', true)
-      else if (!api.session.id) notify('浏览器未能保存登录状态，刷新后需重新登录', true)
+      if (!linked)
+        notify(
+          webText(
+            '已登录，访客记录合并未确认，请查看客服会话',
+            'You are signed in. Check your support chat to see whether your guest messages were transferred.',
+          ),
+          true,
+        )
+      else if (!api.session.id)
+        notify(
+          webText(
+            '浏览器未能保存登录状态，刷新后需重新登录',
+            'Your browser could not save this session. Sign in again after refreshing.',
+          ),
+          true,
+        )
       enter()
     } catch (e) {
-      fail(e instanceof Fault && e.code === 'unauthorized' ? '登录信息有误，请检查后重试' : describe(e))
+      fail(
+        e instanceof Fault && e.code === 'unauthorized'
+          ? admin
+            ? webText('账号或密码错误', 'Incorrect account or password.')
+            : webText('登录信息有误，请检查后重试', 'Check your sign-in details and try again.')
+          : describe(e),
+      )
     } finally {
       send(false)
     }
   }
   const admin = api.consoleMode
+  const { privacy, terms } = policyLinks(features)
   return (
-    <div className="access">
+    <div className={admin ? 'access' : 'access memberLogin'}>
       <section className="intro">
         <Brand />
         <div className="orbital" aria-hidden="true">
@@ -679,20 +786,45 @@ export function LoginForm({
           </svg>
         </div>
         <div>
-          <p>{admin ? 'FASTCAT  /  OPERATIONS' : 'FASTCAT  /  ACCOUNT'}</p>
-          <h1>{admin ? '运营工作台' : 'FastCat 会员中心'}</h1>
-          <span>{admin ? '管理套餐、账务和线路运行状态。' : '管理设备、查看用量，为套餐续费。'}</span>
+          {admin && <p>FASTCAT / OPERATIONS</p>}
+          <h1>{admin ? '运营工作台' : brandName + webText(' 会员中心', ' member area')}</h1>
+          <span>
+            {admin
+              ? '管理套餐、账务和线路运行状态。'
+              : webText(
+                  '管理设备、查看用量，为套餐续费。',
+                  'Manage your devices, check usage and renew your plan.',
+                )}
+          </span>
         </div>
       </section>
       <section className="signin">
         <form onSubmit={submit} className="stack">
+          {!admin && (
+            <div className="loginTools">
+              <a href="#/site" className="access-home">
+                <ArrowLeft />
+                {webText('官网', 'Website')}
+              </a>
+              <LanguagePicker compact />
+              {guest?.(busy)}
+            </div>
+          )}
           <Brand />
           <header>
-            <h2>{admin ? '管理登录' : register ? '注册账号' : '欢迎回来'}</h2>
-            {features.simulation && <span className="pill warn">本地演练</span>}
+            <h2>
+              {admin
+                ? '管理登录'
+                : register
+                  ? webText('注册账号', 'Create account')
+                  : webText('欢迎回来', 'Welcome back')}
+            </h2>
+            {features.simulation && (
+              <span className="pill warn">{webText('本地演练', 'Local test')}</span>
+            )}
           </header>
           <label>
-            邮箱
+            {webText('邮箱', 'Email')}{' '}
             <input
               type="email"
               autoComplete="username"
@@ -702,20 +834,22 @@ export function LoginForm({
             />
           </label>
           <label>
-            密码
+            {webText('密码', 'Password')}{' '}
             <span className="secret">
               <input
                 name="password"
                 required
-                minLength={10}
+                minLength={register || admin ? 10 : 1}
                 type={visible ? 'text' : 'password'}
                 autoComplete={admin ? 'off' : register ? 'new-password' : 'current-password'}
-                placeholder="至少 10 个字符"
+                placeholder={register || admin ? webText('至少 10 个字符', 'At least 10 characters') : undefined}
               />
               <button
                 type="button"
                 className="icon"
-                aria-label={visible ? '隐藏密码' : '显示密码'}
+                aria-label={
+                  visible ? webText('隐藏密码', 'Hide password') : webText('显示密码', 'Show password')
+                }
                 onClick={() => see(!visible)}
               >
                 {visible ? <EyeOff /> : <Eye />}
@@ -725,7 +859,7 @@ export function LoginForm({
           {register && features.verify_email && (
             <>
               <label>
-                邮箱验证码
+                {webText('邮箱验证码', 'Email verification code')}{' '}
                 <input
                   name="code"
                   autoComplete="one-time-code"
@@ -745,7 +879,9 @@ export function LoginForm({
                   try {
                     await api.request('/v1/auth/register/code', { email: input.value.trim() })
                     tick(60)
-                    notify('验证码已发送，10 分钟内有效')
+                    notify(
+                      webText('验证码已发送，10 分钟内有效', 'Code sent. It expires in 10 minutes.'),
+                    )
                   } catch (e) {
                     fail(describe(e))
                   } finally {
@@ -753,13 +889,15 @@ export function LoginForm({
                   }
                 }}
               >
-                {wait ? wait + ' 秒后重发' : '发送验证码'}
+                {wait ? wait + webText(' 秒后重发', ' s to resend') : webText('发送验证码', 'Send code')}
               </button>
             </>
           )}
           {register && (
             <label>
-              {features.invite_required ? '邀请码（必填）' : '邀请码（选填）'}
+              {features.invite_required
+                ? webText('邀请码（必填）', 'Invite code (required)')
+                : webText('邀请码（选填）', 'Invite code (optional)')}
               <input
                 name="invite"
                 defaultValue={invite}
@@ -771,7 +909,16 @@ export function LoginForm({
           {admin && (
             <label className="check">
               <input type="checkbox" name="remember" />
-              在此设备上保持登录 7 天
+              {webText('在此设备上保持登录 7 天', 'Stay signed in for 7 days on this device')}
+            </label>
+          )}
+          {!admin && (privacy || terms) && (
+            <label className="check loginConsent" key={String(register) + privacy + terms}>
+              <input type="checkbox" name="agree" required />
+              <span>
+                {webText('我已阅读并同意', 'I have read and agree to the')}{' '}
+                <LegalLinks features={features} />
+              </span>
             </label>
           )}
           {error && (
@@ -780,7 +927,11 @@ export function LoginForm({
             </p>
           )}
           <button className="primary" disabled={busy}>
-            {busy ? '请稍候…' : register ? '注册并登录' : '登录'}
+            {busy
+              ? webText('请稍候…', 'Please wait…')
+              : register
+                ? webText('注册并登录', 'Create account and sign in')
+                : webText('登录', 'Sign in')}
             <ArrowRight />
           </button>
           {!admin && (
@@ -797,30 +948,25 @@ export function LoginForm({
                   {register ? (
                     <>
                       <ArrowLeft />
-                      返回登录
+                      {webText('返回登录', 'Back to sign in')}
                     </>
                   ) : (
-                    '注册账号'
+                    webText('注册账号', 'Create account')
                   )}
                 </button>
               )}
               {!register && (
                 <button type="button" className="ghost" disabled={busy} onClick={() => reset(true)}>
-                  忘记密码
+                  {webText('忘记密码', 'Forgot password?')}
                 </button>
               )}
             </div>
           )}
-          {!admin && guest?.(busy)}
-          {!admin && (
-            <a className="access-home" href="#/site">
-              <ArrowLeft />
-              返回官网
-            </a>
-          )}
           <p className="foot">
             <LockKeyhole />
-            {admin ? '请勿在共享设备上登录' : '网页登录不占用设备名额'}
+            {admin
+              ? webText('请勿在共享设备上登录', 'Avoid signing in on shared devices')
+              : webText('网页登录不占用设备名额', 'Signing in here does not use a device slot')}
           </p>
         </form>
       </section>
@@ -864,7 +1010,11 @@ export function VerifyIdentity({ purpose, close }: { purpose: 'email' | 'reset';
     }
   }, [seconds])
   return (
-    <Modal title={reset ? '找回密码' : '修改邮箱'} close={close} locked={busy}>
+    <Modal
+      title={reset ? webText('找回密码', 'Recover password') : webText('修改邮箱', 'Change email')}
+      close={close}
+      locked={busy}
+    >
       <form
         className="stack"
         onSubmit={submit(async () => {
@@ -874,11 +1024,15 @@ export function VerifyIdentity({ purpose, close }: { purpose: 'email' | 'reset';
             signOut()
           }
           close()
-          notify(reset ? '密码已重置，请重新登录' : '邮箱已修改，请重新登录')
+          notify(
+            reset
+              ? webText('密码已重置，请重新登录', 'Password reset. Sign in again.')
+              : webText('邮箱已修改，请重新登录', 'Email changed. Sign in again.'),
+          )
         })}
       >
         <label>
-          {reset ? '登录邮箱' : '新邮箱'}
+          {reset ? webText('登录邮箱', 'Sign-in email') : webText('新邮箱', 'New email')}
           <input
             type="email"
             required
@@ -893,7 +1047,7 @@ export function VerifyIdentity({ purpose, close }: { purpose: 'email' | 'reset';
         </label>
         {!reset && (
           <label>
-            当前密码
+            {webText('当前密码', 'Current password')}{' '}
             <input
               type="password"
               required
@@ -905,11 +1059,11 @@ export function VerifyIdentity({ purpose, close }: { purpose: 'email' | 'reset';
         )}
         <div className="row">
           <input
-            aria-label="六位验证码"
+            aria-label={webText('六位验证码', 'Six-digit code')}
             type="text"
             inputMode="numeric"
             autoComplete="one-time-code"
-            placeholder="六位验证码"
+            placeholder={webText('六位验证码', 'Six-digit code')}
             value={code}
             onChange={(e) => fill(e.target.value.replace(/\D/g, '').slice(0, 6))}
             required
@@ -927,22 +1081,30 @@ export function VerifyIdentity({ purpose, close }: { purpose: 'email' | 'reset';
               })
             }
           >
-            {seconds > 0 ? seconds + ' 秒后重发' : '发送验证码'}
+            {seconds > 0
+              ? seconds + webText(' 秒后重发', ' s to resend')
+              : webText('发送验证码', 'Send code')}
           </button>
         </div>
         {sent && sent === email && (
           <small role="status" className="caption">
             {reset
-              ? '若该邮箱已注册，请查收验证码，10 分钟内有效。'
-              : '请前往新邮箱查看验证码，10 分钟内有效。'}
+              ? webText(
+                  '若该邮箱已注册，请查收验证码，10 分钟内有效。',
+                  'If you have an account, check your inbox for a code. It expires in 10 minutes.',
+                )
+              : webText(
+                  '请前往新邮箱查看验证码，10 分钟内有效。',
+                  'Check your new inbox for a code. It expires in 10 minutes.',
+                )}
           </small>
         )}
         {reset && (
           <label>
-            新密码
+            {webText('新密码', 'New password')}{' '}
             <input
               type="password"
-              placeholder="至少 10 个字符"
+              placeholder={webText('至少 10 个字符', 'At least 10 characters')}
               minLength={10}
               required
               autoComplete="new-password"
@@ -951,21 +1113,26 @@ export function VerifyIdentity({ purpose, close }: { purpose: 'email' | 'reset';
             />
           </label>
         )}
-        <small className="caption">更改后将退出所有设备，需要重新登录。</small>
+        <small className="caption">
+          {webText(
+            '更改后将退出所有设备，需要重新登录。',
+            'All devices will be signed out after this change.',
+          )}
+        </small>
         <button
           className="primary"
           disabled={
             busy || code.length !== 6 || !email.trim() || !password || (reset && password.length < 10)
           }
         >
-          {reset ? '重置密码' : '确认修改邮箱'}
+          {reset ? webText('重置密码', 'Reset password') : webText('确认修改邮箱', 'Update email')}
         </button>
       </form>
     </Modal>
   )
 }
 
-export function useQuery<T>(path: string, input: unknown) {
+export function useQuery<T>(path: string | null, input: unknown) {
   const { api, revision } = useApp()
   const [cache, set] = useState<{ key: string; value: T }>()
   const [error, fail] = useState('')
@@ -976,6 +1143,7 @@ export function useQuery<T>(path: string, input: unknown) {
     key = path + ' ' + raw
   const data = cache?.key === key ? cache.value : undefined
   useEffect(() => {
+    if (!path) return
     let alive = true
     wait(true)
     fail('')
@@ -1000,13 +1168,15 @@ export function useQuery<T>(path: string, input: unknown) {
   const message = error ? (
     <div role="alert" className="stale">
       {error}
-      {time > 0 && data ? ' · 上次成功 ' + new Date(time).toLocaleTimeString() : ''}{' '}
-      <button onClick={() => again((i) => i + 1)}>重试</button>
+      {time > 0 && data
+        ? webText(' · 上次成功 ', ' · Last synced ') + new Date(time).toLocaleTimeString()
+        : ''}{' '}
+      <button onClick={() => again((i) => i + 1)}>{webText('重试', 'Retry')}</button>
     </div>
   ) : !data && loading ? (
     <p role="status" className="caption">
-      正在加载…
+      {webText('正在加载…', 'Loading…')}
     </p>
   ) : null
-  return { data, loading, message }
+  return { data, loading: !!path && loading, message: path ? message : null }
 }

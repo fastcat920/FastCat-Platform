@@ -3,6 +3,7 @@ import Foundation
 // Retry the exact payload with its original key. Any edit is a new message.
 struct ChatDraft {
   var text = ""
+  var sentAt = 0
   var textFile = false
   var image: Data?
   var serial = UUID().uuidString

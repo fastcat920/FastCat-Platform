@@ -11,13 +11,14 @@ export const copy = {
   "plans": "查看套餐",
   "routes": "选择线路",
   "auto": "自动选择",
-  "group": "分组优选",
-  "fixed": "指定线路",
+  "group": "选择组",
+  "fixed": "手动指定",
   "connected": "已连接",
   "offline": "未连接"
 } as const
 export const palette = {
-  "brand": "#284CCA",
+  "brand": "#4566AE",
+  "attention": "#CC1F36",
   "success": "#048569",
   "text": "#16223A",
   "secondary": "#566982",
@@ -29,15 +30,15 @@ export const english = {
   "store": "Store",
   "invite": "Invite",
   "account": "Account",
-  "orders": "Orders",
+  "orders": "Order records",
   "devices": "Devices",
   "support": "Support",
   "inbox": "Messages",
   "plans": "View plans",
   "routes": "Choose a route",
   "auto": "Automatic",
-  "group": "Select within a group",
-  "fixed": "Specific route",
+  "group": "Select group",
+  "fixed": "Manual",
   "connected": "Connected",
   "offline": "Disconnected"
 } as const

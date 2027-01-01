@@ -6,6 +6,53 @@ import (
 	"time"
 )
 
+func TestSignupEmailPolicy(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	ctx := t.Context()
+	mailer := &testMailer{}
+	f.svc.Mailer = mailer
+	client := f.device(t)
+	const path = "/v1/admin/registration"
+	policy := map[string]any{"revision": 0, "enabled": true, "verify": true, "block_aliases": true, "whitelist_enabled": true}
+	save := func() error { return f.admin.Do(ctx, "POST", path, policy, nil) }
+	for _, bad := range []string{"", "*.example.com", "bad..example.com", "https://mail.example.org"} {
+		policy["email_domains"] = bad
+		expect(t, save() != nil, "invalid whitelist accepted")
+	}
+	policy["email_domains"] = "@Example.Org, example.org，test.invalid\nqq.com"
+	must(t, save())
+	var cfg struct {
+		Domains string `json:"email_domains"`
+	}
+	must(t, f.admin.Do(ctx, "GET", path, nil, &cfg))
+	expect(t, cfg.Domains == "example.org,test.invalid,qq.com", "normalization %s", cfg.Domains)
+	send := func(to string) error {
+		return client.Do(ctx, "POST", "/v1/auth/register/code", map[string]string{"email": to}, nil)
+	}
+	register := func(to string) error {
+		return client.Do(ctx, "POST", "/v1/auth/register", api.Signup{Email: to, Password: pass}, nil)
+	}
+	blocked := []string{"a+b@example.org", "a.b@EXAMPLE.ORG", "n@badexample.org", "n@sub.example.org", "n@example.org.bad"}
+	for _, to := range blocked {
+		expect(t, send(to) != nil, "code sent to blocked address %s", to)
+	}
+	noticeCount(t, f, "SELECT count(*) FROM registration_codes", 0)
+	must(t, send("alice@Example.Org"))
+	expect(t, mailer.message.Recipient == "alice@example.org", "accepted address not mailed")
+	policy["revision"] = 1
+	policy["verify"] = false
+	must(t, save())
+	for _, to := range blocked {
+		expect(t, register(to) != nil, "blocked signup accepted %s", to)
+	}
+	must(t, register("bob@TEST.invalid"))
+	policy["revision"] = 2
+	policy["block_aliases"] = false
+	policy["whitelist_enabled"] = false
+	must(t, save())
+	must(t, register("a.b+1@other.invalid"))
+}
+
 func TestRegistrationSettings(t *testing.T) {
 	ctx := t.Context()
 	f := newFixture(t, time.Minute)

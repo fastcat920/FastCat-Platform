@@ -8,7 +8,7 @@ python3 tools/android-lab-ui.py verify
 test -s "$FCP_LAB_DIR/test.json"
 test -s "$FCP_LAB_DIR/candidate.json"
 export FCP_OS_PROBE=1 FCP_MODE=Debug
-app=com.fastcat.platform.fastcat.local
+app=com.fastcat.app
 probe=com.fastcat.platform.osprobe
 run_probe(){
  local expected="PASS no VPN" result
@@ -31,7 +31,7 @@ trap 'adb shell am force-stop "$app" >/dev/null' EXIT
 python3 tools/android-lab-ui.py lines
 python3 tools/android-lab-ui.py connect
 python3 tools/android-lab-ui.py modes
-python3 tools/android-lab-ui.py lines
+python3 tools/android-lab-ui.py lines-connected
 run_probe up
 adb exec-out screencap -p >build/ui/android-vpn-connected.png
 if [[ "${FCP_BG_CHECK:-0}" == 1 ]];then

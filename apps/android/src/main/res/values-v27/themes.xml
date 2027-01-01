@@ -1,0 +1,5 @@
+<resources>
+    <style name="FastCat" parent="FastCatBase">
+        <item name="android:windowLightNavigationBar">@bool/fcLightNavigation</item>
+    </style>
+</resources>

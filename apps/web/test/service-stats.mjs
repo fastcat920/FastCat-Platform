@@ -1,4 +1,4 @@
-// After npm run build. Local fixtures only, including guest tokens and anonymous ratings.
+// After npm run build. Local fixtures only, including guest tokens and historical ratings.
 import assert from 'node:assert/strict'
 import { supportPage } from './support-page.mjs'
 const thread = {
@@ -27,8 +27,8 @@ const summary = {
   satisfied: 4,
 }
 const empty = Object.fromEntries(Object.keys(summary).map((k) => [k, 0]))
-const votes = []
 const ranges = []
+let request = {}
 const { page, browser, login, origin, button, failures } = await supportPage(
   ['serviceStats'],
   (p, req, ok, unhandled) => {
@@ -46,19 +46,8 @@ const { page, browser, login, origin, button, failures } = await supportPage(
     if (p === '/v1/support/guest')
       return ok({ token: 'visitor', expires: Math.floor(Date.now() / 1000) + 3600 })
     if (p === '/v1/support/open') return ok(thread)
-    if (p === '/v1/support/messages') return ok({ thread, messages: [], more: false })
+    if (p === '/v1/support/messages') return ok({ thread, messages: [], more: false, ...request })
     if (p === '/v1/support/presence') return ok({ ok: true })
-    if (p === '/v1/support/rating') {
-      const vote = req.postDataJSON()
-      votes.push(vote)
-      if (votes.length === 1) return ok({ code: 'temporarily_unavailable' }, 503)
-      if (votes.length === 3) {
-        Object.assign(thread, { can_rate: false, rating: 3 })
-        return ok({ code: 'conflict' }, 409)
-      }
-      Object.assign(thread, { can_rate: false, rating: vote.rating })
-      return ok({ ok: true })
-    }
     return unhandled()
   },
 )
@@ -68,7 +57,8 @@ const metrics = page.locator('.serviceMetrics')
 const goGuest = async () => {
   await page.goto(origin + '/?guest=' + thread.round + '#/login')
   await button('访客咨询').click()
-  await page.getByText('会话已结束，发送新消息可重新咨询').waitFor()
+  if (thread.closed) await page.getByText('会话已结束，发送新消息可重新咨询').waitFor()
+  else if (thread.state === 'ai') await button('转人工').waitFor()
 }
 try {
   await login('serviceStats')
@@ -88,31 +78,40 @@ try {
   await goGuest()
   const draft = page.getByLabel('消息', { exact: true })
   await draft.fill('保留用户草稿')
-  assert.ok(await button('提交评价').isDisabled())
-  await button('4 分').click()
-  await button('提交评价').click()
-  await page.locator('.chatRating [role=alert]').waitFor()
-  assert.equal(await button('4 分').getAttribute('aria-pressed'), 'true')
-  await button('提交评价').click()
-  await page.getByText('已评价 4 分，感谢反馈。').waitFor()
   assert.equal(await draft.inputValue(), '保留用户草稿')
   assert.equal(await button('提交评价').count(), 0)
-  assert.deepEqual(votes, [
-    { thread: thread.id, round: 4, rating: 4 },
-    { thread: thread.id, round: 4, rating: 4 },
-  ])
+  assert.equal(await button('5 分').count(), 0)
   await fit()
-  Object.assign(thread, { round: 5, can_rate: true, rating: 0 })
+  Object.assign(thread, { round: 5, can_rate: false, rating: 3 })
   await goGuest()
-  await button('5 分').click()
-  await button('提交评价').click()
-  await page.getByText('已评价 3 分，感谢反馈。').waitFor()
-  assert.deepEqual(votes[2], { thread: thread.id, round: 5, rating: 5 })
-  Object.assign(thread, { round: 6, can_rate: false, rating: 0 })
+  await draft.waitFor()
+  assert.equal(await page.getByText(/已评价/).count(), 0)
+  Object.assign(thread, { round: 6, state: 'ai', closed: false, rating: 0 })
   await goGuest()
-  assert.equal(await button('提交评价').count(), 0)
+  await draft.waitFor()
+  for (const label of ['套餐信息', '剩余流量', '订单状态', '我的设备', '可用节点']) {
+    assert.equal(await button(label).count(), 0)
+  }
+  Object.assign(thread, { round: 7, state: 'human', assigned: true, member: true, owner_id: 'seat', owner: '坐席一' })
+  await goGuest()
+  await draft.waitFor()
+  assert.equal(await button('授权客服诊断').count(), 0)
+  for (const scope of ['diagnose', 'refresh']) {
+    const seq = ++thread.round
+    const text = '授权提示 ' + seq
+    request = { assistance: scope, assistance_seq: seq,
+      messages: [{ seq, text, staff: true, source: 'human', round: seq, at: Math.floor(Date.now()/1000) }] }
+    await goGuest()
+    await page.getByText(text, { exact: true }).waitFor()
+    const allow = button(scope === 'diagnose' ? '允许查看 5 分钟' : '仅允许一次')
+    request = {}
+    await page.waitForTimeout(2400)
+    assert.equal(await allow.count(), 0)
+    await allow.waitFor({ timeout: 2500 })
+    await button('暂不允许').click()
+  }
   assert.deepEqual(failures, [])
-  console.log('Service stats ranges, empty samples, guest rating retry, conflict and eligibility passed')
+  console.log('Service stats and simplified guest conversation passed')
 } finally {
   await browser.close()
 }

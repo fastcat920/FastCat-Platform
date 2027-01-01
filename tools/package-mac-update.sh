@@ -12,7 +12,7 @@ case "$arch" in amd64) slice=x86_64; arch=x64;;arm64) slice=arm64;;*) exit 2;;es
 app="${FCP_MAC_APP:-build/Apple-macosx/Build/Products/Release/FastCatMac.app}"
 plist="$app/Contents/Info.plist"
 field() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist"; }
-[[ "$(field CFBundleIdentifier)" == com.fastcat.platform.mac && "$(field SUPublicEDKey)" == "$FCP_SPARKLE_PUBLIC_KEY" &&
+[[ "$(field CFBundleIdentifier)" == com.fastcat.app && "$(field SUPublicEDKey)" == "$FCP_SPARKLE_PUBLIC_KEY" &&
    "$(field CFBundleVersion)" == "$FCP_BUILD" && "$(field CFBundleShortVersionString)" == "$FCP_VERSION" &&
    "$(field SUVerifyUpdateBeforeExtraction)" == true ]] || { echo 'Wrong direct Mac build, version or Sparkle identity' >&2; exit 2; }
 lipo -verify_arch "$slice" "$app/Contents/MacOS/FastCatMac"
@@ -38,7 +38,12 @@ case "$1" in
   [[ "$actual" == "$FCP_SPARKLE_PUBLIC_KEY" ]] || { echo 'Incorrect Sparkle signing key' >&2;exit 1; }
   signature=$(build/sparkle/bin/sign_update --ed-key-file "$FCP_SPARKLE_KEY_FILE" -p "$dmg")
   build/sparkle/bin/sign_update --verify --ed-key-file "$FCP_SPARKLE_KEY_FILE" "$dmg" "$signature"
-  go run ./cmd/fcp-update-sign -platform macos -format dmg -arch "$arch" -file "$dmg" -version "$FCP_VERSION" -build "$FCP_BUILD" -os 12.0 -sparkle "$signature"
+  minimum=$(field LSMinimumSystemVersion)
+  extension="$app/Contents/Library/SystemExtensions/com.fastcat.app.PacketTunnel.systemextension"
+  if [[ -d "$extension" ]]; then
+    [[ "$minimum" == "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$extension/Contents/Info.plist")" ]] || exit 2
+  fi
+  go run ./cmd/fcp-update-sign -platform macos -format dmg -arch "$arch" -file "$dmg" -version "$FCP_VERSION" -build "$FCP_BUILD" -os "$minimum" -sparkle "$signature"
   ;;
  *) echo 'Use image or sign' >&2; exit 2;;
 esac

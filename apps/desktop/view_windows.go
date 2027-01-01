@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"errors"
-	"golang.org/x/sys/windows"
 	"image"
 	"image/color"
 	_ "image/jpeg"
@@ -14,6 +13,9 @@ import (
 	"strings"
 	"time"
 	"unsafe"
+
+	"fastcat.local/platform/design/brand"
+	"golang.org/x/sys/windows"
 )
 
 var user = windows.NewLazySystemDLL("user32.dll")
@@ -59,14 +61,28 @@ type class struct {
 	menu, name                         *uint16
 }
 type widget struct {
-	badge        uintptr
-	hwnd         uintptr
-	r            item
-	y, h         int
-	caption      string
-	font, bitmap uintptr
+	layout            winRecordLayout
+	cardX, cardWidth  int
+	badge, disclosure uintptr
+	hwnd              uintptr
+	r                 item
+	y, h              int
+	planWidth         int
+	caption           string
+	font, bitmap      uintptr
 }
 type winUI struct {
+	winRecordStyle
+	authForm                    bool
+	colors                      winPalette
+	currentTab                  string
+	home                        *winHome
+	glyph, detailFont, homeFont uintptr
+	feedbackLabel               uintptr
+	feedbackVisible             bool
+	winLauncher
+	cardFrames                  []rect
+	textScale                   int
 	badges                      badgeCounts
 	small                       uintptr
 	theme                       string
@@ -138,19 +154,27 @@ func (v *winUI) picture(data []byte, detail string) (handle uintptr, width, heig
 		return
 	}
 	scale := min(float64(v.dp(320))/float64(cfg.Width), float64(v.dp(280))/float64(cfg.Height), 1.0)
-	if detail == "speaker" {
+	if detail == "home-brand" {
+		scale = float64(v.dp(36)) / float64(cfg.Width)
+	} else if detail == "speaker" {
 		scale = float64(v.dp(30)) / float64(cfg.Width)
+	} else if detail == "avatar" {
+		scale = float64(v.dp(52)) / float64(max(cfg.Width, cfg.Height))
 	} else if detail == "brand" {
 		scale = float64(v.dp(76)) / float64(cfg.Width)
 	}
 	width = max(1, int(scale*float64(cfg.Width)))
 	height = max(1, int(scale*float64(cfg.Height)))
 	pixels := make([]byte, width*height*4)
+	backdrop := uintptr(0xffffff)
+	if detail == "home-brand" {
+		backdrop = v.home.background
+	}
 	for y := 0; y < height; y++ {
 		for x := 0; x < width; x++ {
 			c := color.RGBAModel.Convert(im.At(x*cfg.Width/width, y*cfg.Height/height)).(color.RGBA)
 			off := (y*width + x) * 4
-			pixels[off], pixels[off+1], pixels[off+2], pixels[off+3] = c.B+(255-c.A), c.G+(255-c.A), c.R+(255-c.A), 255
+			pixels[off], pixels[off+1], pixels[off+2], pixels[off+3] = c.B+byte((backdrop>>16&255)*uintptr(255-c.A)/255), c.G+byte((backdrop>>8&255)*uintptr(255-c.A)/255), c.R+byte((backdrop&255)*uintptr(255-c.A)/255), 255
 		}
 	}
 	handle, _, _ = gdi.NewProc("CreateBitmap").Call(uintptr(width), uintptr(height), 1, 32, uintptr(unsafe.Pointer(&pixels[0])))
@@ -161,8 +185,28 @@ func (v *winUI) make(r item, id int) widget {
 	style := uintptr(0x50000000)
 	parent := v.body
 	var ex uintptr
+	original := r
+	if r.menuRow {
+		if r.hasCaption() {
+			r.text += "    " + r.menuIndicator()
+			if r.value != "" {
+				r.text += "\r\n" + r.menuCaption()
+			}
+		} else {
+			if r.value != "" {
+				r.text += "    " + r.value
+			}
+			r.text += "    " + r.menuIndicator()
+		}
+	}
 	ctrl := widget{r: r, font: v.font}
 	switch r.kind {
+	case "record", "summary":
+		style |= 0x0D // SS_OWNERDRAW, keep the full accessible name
+	case "metric":
+		style |= 1 // SS_CENTER
+		r.text += "\r\n" + r.value
+		ctrl.r.text = r.text
 	case "planText":
 		if richEdit.Load() == nil {
 			kind = "RICHEDIT50W"
@@ -171,13 +215,16 @@ func (v *winUI) make(r item, id int) widget {
 		}
 	case "title":
 		ctrl.font = v.large
+		if r.detail == "home-brand" {
+			ctrl.bitmap, _, _ = v.picture(brand.Logo, "home-brand")
+			style |= 0x0D
+		}
 	case "heading":
 		ctrl.font = v.bold
-	case "nav", "button", "primary":
-		if r.hasDelay() {
-			ctrl.badge = create(0, "STATIC", r.detail, style|2|0x200|0x80, parent, 0, v.owner)
-			send.Call(ctrl.badge, 0x30, ctrl.font, 1)
+		if r.detail == "connection-status" || r.detail == "connection-online" {
+			style |= 1 // SS_CENTER
 		}
+	case "nav", "button", "primary":
 		kind = "BUTTON"
 		style |= 0x10000 | 0x4000 | 0x2000
 		if r.detail == "banner-title" {
@@ -191,10 +238,29 @@ func (v *winUI) make(r item, id int) widget {
 		if strings.HasPrefix(r.id, "routing-mode:") {
 			style = 0x50011004 // BS_PUSHLIKE | BS_RADIOBUTTON | WS_TABSTOP
 		}
-		if r.powerButton() || r.badged() {
+		if r.period != nil {
+			if v.colors.contrast {
+				style |= 0x0100 | 4 // BS_LEFT | BS_RADIOBUTTON
+			} else {
+				style = 0x5001000B // BS_OWNERDRAW, same native keyboard handling as menu rows
+				if r.period.selected {
+					r.text = tr("已选择") + "  " + r.text
+				}
+			}
+		}
+		if r.listButton() {
+			if r.routeRow() {
+				r.text = r.routeLabel()
+			}
+			ctrl.r = original
+			if r.routeSelected || r.hasCaption() {
+				ctrl.font = v.homeFont
+			}
+		}
+		if r.record != nil || r.powerButton() || r.badged() || r.capsule() || r.listButton() || v.homeControl(r) {
 			style = 0x5001000B // WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW
 		}
-		if r.kind == "nav" {
+		if r.kind == "nav" || r.footerButton() || r.detail == "home-tool" {
 			parent = v.window
 		}
 	case "progress":
@@ -206,6 +272,9 @@ func (v *winUI) make(r item, id int) widget {
 		ctrl.r.text = r.text
 		ctrl.badge = create(0, "STATIC", yn(r.id == "valid", tr("有效邀请"), tr("待首购")), style|2|0x200|0x80, parent, 0, v.owner)
 		send.Call(ctrl.badge, 0x30, ctrl.font, 1)
+	case "checkbox":
+		kind = "BUTTON"
+		style |= 0x10000 | 3 | 0x2000
 	case "receipt":
 		kind = "EDIT"
 		// Selectable, read-only receipt. Never include it in submitted fields.
@@ -213,7 +282,7 @@ func (v *winUI) make(r item, id int) widget {
 	case "entry", "password":
 		kind = "EDIT"
 		ex = 0x200
-		if r.kind == "entry" && r.id == "text" && r.text == tr("消息") {
+		if r.id == "addresses" || r.kind == "entry" && r.id == "text" && r.text == tr("消息") {
 			style |= 0x10000 | 0x4 | 0x40 | 0x1000 | 0x200000
 		} else {
 			style |= 0x10000 | 0x80
@@ -222,14 +291,33 @@ func (v *winUI) make(r item, id int) widget {
 			style |= 0x20
 		}
 		r.text = r.detail
+		if r.id == "addresses" {
+			r.text = strings.ReplaceAll(r.detail, "\n", "\r\n")
+		}
 	case "image":
 		style |= 0x0e | 0x200
 		ctrl.bitmap, _, ctrl.h = v.picture(r.image, r.detail)
 	}
+	if r.detail == "home-brand" {
+		parent = v.window
+	}
+	if r.inCard() {
+		if r.kind == "note" || r.kind == "label" {
+			ctrl.font = v.detailFont
+		}
+		if r.detail == "plan-cost" {
+			ctrl.font = v.bold
+		}
+		if r.kind == "heading" {
+			ctrl.font = v.homeFont
+		}
+	}
 	if kind == "STATIC" && r.kind != "image" {
 		style |= 0x80
 		if r.kind == "label" || r.kind == "note" {
-			if r.detail == "outgoing" {
+			if r.chatBubble() {
+				style |= 0x000D // SS_OWNERDRAW keeps the accessible static text
+			} else if r.detail == "outgoing" {
 				style |= 2
 			} else if r.detail == "notice" {
 				style |= 1
@@ -240,13 +328,32 @@ func (v *winUI) make(r item, id int) widget {
 		r.text = v.badgeLabel(r)
 	}
 	ctrl.hwnd = create(ex, kind, r.text, style, parent, uintptr(id), v.owner)
+	if r.disabled {
+		enable.Call(ctrl.hwnd, 0)
+	}
+	if r.hasDelay() {
+		// Keep tab order in reading order: choice, measurement, disclosure.
+		secondary := func(name string) uintptr {
+			b := create(0, "BUTTON", name, 0x5001400b, parent, 0, v.owner) // WS_TABSTOP | BS_NOTIFY | BS_OWNERDRAW
+			send.Call(b, 0x30, ctrl.font, 1)
+			return b
+		}
+		ctrl.badge = secondary(r.detail)
+		if r.foldAction() != "" {
+			ctrl.disclosure = secondary(r.foldLabel())
+		}
+	}
 	if kind == "RICHEDIT50W" && ctrl.hwnd == 0 {
 		ctrl.hwnd = create(0, "STATIC", ctrl.r.text, 0x50000080, parent, uintptr(id), v.owner)
 		kind = "STATIC"
 	}
 	send.Call(ctrl.hwnd, 0x30, ctrl.font, 1)
-	if strings.HasPrefix(r.id, "routing-mode:") && r.kind == "primary" {
-		send.Call(ctrl.hwnd, 0xf1, 1, 0) // BM_SETCHECK
+	if r.kind == "checkbox" && r.detail == "on" {
+		send.Call(ctrl.hwnd, 0xf1, 1, 0)
+	}
+
+	if r.period != nil && v.colors.contrast && r.period.selected {
+		send.Call(ctrl.hwnd, 0xf1, 1, 0)
 	}
 	if kind == "RICHEDIT50W" {
 		v.formatPlan(&ctrl)
@@ -255,7 +362,7 @@ func (v *winUI) make(r item, id int) widget {
 		pct, _ := strconv.Atoi(r.detail)
 		send.Call(ctrl.hwnd, 0x402, uintptr(pct), 0)
 	}
-	if ctrl.bitmap != 0 {
+	if ctrl.bitmap != 0 && r.kind == "image" {
 		send.Call(ctrl.hwnd, 0x172, 0, ctrl.bitmap)
 	}
 	if kind == "EDIT" {
@@ -270,6 +377,9 @@ func (v *winUI) clear() {
 			if c.badge != 0 {
 				destroy.Call(c.badge)
 			}
+			if c.disclosure != 0 {
+				destroy.Call(c.disclosure)
+			}
 			destroy.Call(c.hwnd)
 			if c.bitmap != 0 {
 				deleteObject.Call(c.bitmap)
@@ -280,13 +390,24 @@ func (v *winUI) clear() {
 	v.rows = nil
 }
 func (v *winUI) badgeLabel(r item) string {
+	if r.kind == "nav" && r.id == v.currentTab {
+		r.text = tr("已选择") + "  " + r.text
+	}
 	if n := v.badges.count(r.id); n > 0 {
 		return r.text + " " + strings.Replace(tr("{0} 条未读"), "{0}", strconv.Itoa(n), 1)
 	}
 	return r.text
 }
 func (v *winUI) display(p page) {
-	if v.badges != p.badges {
+	if p.keep && p.slide != nil {
+		v.updateBulletin(p.slide)
+		return
+	}
+	winText(v.window, tr("快猫"))
+	if p.delays == nil && v.badges != p.badges {
+		if v.badges.count("home") != p.badges.count("home") {
+			v.showBadge(p.badges.count("home"))
+		}
 		v.badges = p.badges
 		if p.keep {
 			for _, group := range [][]widget{v.tabs, v.rows} {
@@ -302,6 +423,9 @@ func (v *winUI) display(p page) {
 	if p.delays != nil {
 		for i := range v.rows {
 			c := &v.rows[i]
+			if c.r.hasDelay() && c.badge != 0 {
+				enable.Call(c.badge, map[bool]uintptr{true: 0, false: 1}[p.measuring])
+			}
 			if value, ok := p.delays[c.r.id]; ok && c.badge != 0 && value != c.r.detail {
 				c.r.detail = value
 				winText(c.badge, value)
@@ -335,45 +459,78 @@ func (v *winUI) display(p page) {
 	}
 	send.Call(v.window, 11, 0, 0)
 	v.clear()
-	if p.theme != v.theme {
+	v.home = nil
+	if p.theme != v.theme || p.records != v.records {
+		v.records = p.records
 		v.theme = p.theme
 		if v.brush != 0 {
 			gdi.NewProc("DeleteObject").Call(v.brush)
 			v.brush = 0
 		}
-		if v.theme != "" {
+		if v.theme != "" || v.records {
 			v.bg, v.fg = 0xfbf6f4, 0x3a2216
 			if v.theme == "dark" {
 				v.bg, v.fg = 0x1d1410, 0xfff2ed
 			}
+			if v.records {
+				v.bg = colorRef(recordRGB("page", v.theme == "dark"))
+				v.fg = colorRef(recordRGB("", v.theme == "dark"))
+			}
 			v.brush, _, _ = gdi.NewProc("CreateSolidBrush").Call(v.bg)
 		}
 	}
-	if p.focus == "" && active == "" {
+	v.colors = v.panelPalette()
+	v.currentTab = p.tab()
+	v.authForm = p.section == "login" || p.section == "register"
+	if !p.preserveScroll && p.focus == "" && active == "" {
 		v.pos = 0
 	}
 	for i, r := range p.tabs {
-		if p.tab() == r.id {
-			r.text = "●   " + r.text
-		}
 		v.tabs = append(v.tabs, v.make(r, 100+i))
 	}
 	add := func(r item) { v.rows = append(v.rows, v.make(r, 1000+len(v.rows))) }
-	add(item{kind: "title", text: p.title})
-	if p.shortcut.id != "" {
-		add(p.shortcut)
+	if p.homePage() {
+		v.makeHome(p, add)
+	} else {
+		add(item{kind: "title", text: p.title})
+	}
+	if !p.homePage() && p.shortcut.id != "" {
+		if p.support.id != "" {
+			p.shortcut.detail = "pair-left"
+			p.support.detail = "pair-right"
+			add(p.shortcut)
+			add(p.support)
+		} else {
+			add(p.shortcut)
+		}
+	} else if !p.homePage() && p.support.id != "" {
+		add(p.support)
 	}
 	var focus uintptr
-	for _, r := range p.rows {
-		if r.kind == "entry" || r.kind == "password" {
-			add(item{kind: "note", text: r.text})
+	for _, r := range p.displayRows() {
+		if r.homeCard && p.slide != nil {
+			continue
+		}
+		if !p.records && (r.kind == "entry" || r.kind == "password") && !(p.section == "support" && r.id == "text") {
+			add(item{kind: "note", text: r.text, serviceCard: r.serviceCard})
 		}
 		add(r)
 		if p.focus != "" && r.id == p.focus || active != "" && r.id == active {
 			focus = v.rows[len(v.rows)-1].hwnd
+		} else if p.focus != "" && r.foldAction() == p.focus {
+			focus = v.rows[len(v.rows)-1].disclosure
+		}
+		if r.hasDelay() && p.measuring {
+			enable.Call(v.rows[len(v.rows)-1].badge, 0)
 		}
 		if r.id == "latency" && p.measuring {
 			enable.Call(v.rows[len(v.rows)-1].hwnd, 0)
+		}
+		if r.id == "email" && p.loginEmail != "" {
+			winText(v.rows[len(v.rows)-1].hwnd, p.loginEmail)
+		}
+		if r.id == "password" && p.loginPassword != "" {
+			winText(v.rows[len(v.rows)-1].hwnd, p.loginPassword)
 		}
 		if value, ok := draft[r.id]; ok {
 			winText(v.rows[len(v.rows)-1].hwnd, value)
@@ -395,6 +552,53 @@ func (v *winUI) display(p page) {
 		}
 	}
 }
+
+// A passive, non-activating status over the right pane. Never move
+// the form, steal keyboard focus, or cover the fixed payment action.
+func (v *winUI) showFeedback(text string) {
+	if v.feedbackLabel == 0 {
+		return
+	}
+	v.feedbackVisible = text != ""
+	if text == "" {
+		user.NewProc("ShowWindow").Call(v.feedbackLabel, 0)
+		return
+	}
+	winText(v.feedbackLabel, text)
+	var r rect
+	getRect.Call(v.window, uintptr(unsafe.Pointer(&r)))
+	v.placeFeedback(v.sidebarWidth(int(r.right)), int(r.right), int(r.bottom))
+}
+
+func (v *winUI) sidebarWidth(width int) int {
+	if len(v.tabs) == 0 {
+		return 0
+	}
+	return min(width/3, max(v.dp(161), v.sp(144)))
+}
+
+func (v *winUI) placeFeedback(side, width, height int) {
+	if !v.feedbackVisible || width <= side || height <= 0 {
+		return
+	}
+	w, h := min(v.sp(255), width-side), max(v.dp(40), v.sp(34))
+	bottom := v.dp(22)
+	for _, c := range v.rows {
+		if c.r.footerButton() {
+			bottom += c.h + v.dp(fcActionGap)
+			break
+		}
+	}
+	x, y := side+(width-side-w)/2, max(height-h-bottom, 0)
+	// Win32 owns the region only after a successful SetWindowRgn.
+	if region, _, _ := gdi.NewProc("CreateRoundRectRgn").Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(h), uintptr(h)); region != 0 {
+		if ok, _, _ := user.NewProc("SetWindowRgn").Call(v.feedbackLabel, region, 1); ok == 0 {
+			deleteObject.Call(region)
+		}
+	}
+	user.NewProc("SetWindowPos").Call(v.feedbackLabel, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0x50) // SWP_NOACTIVATE | SWP_SHOWWINDOW
+}
+
 func (v *winUI) layout() {
 	if v.body == 0 {
 		return
@@ -405,21 +609,27 @@ func (v *winUI) layout() {
 	if ww < 1 || hh < 1 {
 		return
 	}
-	side := 0
-	if len(v.tabs) > 0 {
-		side = v.dp(153)
+	side := v.sidebarWidth(ww)
+	if side > 0 {
 		for i, c := range v.tabs {
-			move(c.hwnd, v.dp(12), v.dp(26+i*53), side-v.dp(24), v.dp(44))
+			move(c.hwnd, v.dp(12), v.dp(26+i*(fcHeightAction+9)), side-v.dp(24), v.dp(fcHeightAction))
 		}
 	}
+	v.placeFeedback(side, ww, hh)
 	move(v.status, side+v.dp(18), v.dp(9), ww-side-v.dp(32), v.dp(27))
-	view := max(hh-v.dp(39), 1)
-	move(v.body, side, v.dp(39), ww-side, view)
+	bar := v.dp(39)
+	if v.home != nil {
+		bar = v.layoutHomeHeader(ww, side)
+	}
+	view := max(hh-bar, 1)
 	width := max(ww-side-v.dp(74), 1)
+	if v.records {
+		width = min(v.dp(760), max(ww-side-v.dp(52), 1))
+	}
 	// Keep the connection controls and route options visible together on wide windows.
 	split := -1
 	gap := v.dp(32)
-	if width >= v.dp(800) {
+	if v.home == nil && width >= v.dp(800) {
 		for i, row := range v.rows {
 			if (row.r.id == "routing-mode:rule" || (row.r.kind == "heading" && row.r.text == tr("帮助与设置"))) && i > 0 {
 				split = i
@@ -427,25 +637,90 @@ func (v *winUI) layout() {
 			}
 		}
 	}
+	planCount := 0
+	for _, row := range v.rows {
+		planCount = max(planCount, row.r.planCard)
+	}
+	gridGap := v.dp(fcActionGap)
+	grid := fitPlans(width, planCount, v.dp(fcPlanMin), v.dp(fcPlanMax), gridGap)
 	if split >= 0 {
 		width = min(width, v.dp(1080))
-	} else {
+	} else if v.home != nil {
+		width = min(width, v.dp(homeWidth))
+	} else if v.authForm {
+		width = min(width, v.dp(authFormWidth))
+	} else if planCount == 0 && !v.records {
 		width = min(width, v.dp(640))
 	}
+	hadFrames := len(v.cardFrames) != 0
+	v.cardFrames = v.cardFrames[:0]
 	x := (ww - side - width - v.dp(20)) / 2
 	if split >= 0 {
 		width = (width - gap) / 2
 	}
+	// Match the native toolbar when there is space. On narrow windows keep
+	// the two actions on their own row, with room for both counters.
+	headerPair := v.home == nil && len(v.rows) > 2 && v.rows[1].r.toolbar && v.rows[2].r.toolbar && width >= v.dp(472)
+	actionWidth, actionGap := v.dp(152), v.dp(8)
 	dc, _, _ := getDC.Call(v.body)
 	firstHeight := 0
 	y := v.dp(8)
+	rowTop, rowBottom, rowFirst := 0, 0, 0
 	for i := range v.rows {
 		c := &v.rows[i]
+		width, x := width, x
+		if v.home != nil {
+			if i < v.home.header {
+				continue
+			}
+			if c.r.homeCard {
+				if i == v.home.header {
+					v.cardFrames = append(v.cardFrames, rect{left: int32(x), top: int32(y), right: int32(x + width)})
+					y += v.dp(10)
+				}
+				inset := min(v.dp(16), width/8)
+				x, width = x+inset, width-inset*2
+				c.cardX, c.cardWidth = x, width
+			}
+		}
+		if index := c.r.serviceCard; index > 0 {
+			inset := min(v.dp(14), width/8)
+			if v.records {
+				inset = min(v.dp(c.r.cardPad), width/8)
+			}
+			if i == 0 || v.rows[i-1].r.serviceCard != index {
+				v.cardFrames = append(v.cardFrames, rect{left: int32(x), right: int32(x + width), top: int32(y)})
+				y += inset
+			}
+			x, width = x+inset, width-2*inset
+			c.cardX, c.cardWidth = x, width
+		}
+		if index := c.r.planCard; index > 0 {
+			col := (index - 1) % grid.columns
+			inset := min(v.dp(14), grid.card/5)
+			x += grid.offset + col*(grid.card+gridGap)
+			width = max(1, grid.card-2*inset)
+			if i == 0 || v.rows[i-1].r.planCard != index {
+				if col == 0 {
+					rowTop, rowBottom, rowFirst = y, y, i
+				}
+				y = rowTop + inset
+				v.cardFrames = append(v.cardFrames, rect{left: int32(x), right: int32(x + grid.card), top: int32(rowTop)})
+			}
+			x += inset
+			c.cardX, c.cardWidth = x, width
+		}
 		if i == split {
 			firstHeight, y = y, v.dp(8)
 		}
 		c.y = y
 		switch {
+		case c.r.detail == "home-title", c.r.detail == "home-date":
+			c.h = v.dp(32)
+		case c.r.detail == "home-body":
+			c.h = max(v.dp(52), v.sp(52))
+		case c.r.detail == "home-dot":
+			c.h = v.dp(24)
 		case c.r.detail == "banner-title", c.r.detail == "banner-close":
 			c.h = v.dp(40)
 			if c.r.detail == "banner-title" {
@@ -453,10 +728,27 @@ func (v *winUI) layout() {
 				winText(c.hwnd, fitBannerText(dc, c.r.text, width-v.dp(144)))
 				selectObject.Call(dc, prev)
 			}
+		case c.r.record != nil:
+			c.h = v.recordLayout(dc, c, c.r.recordWidth(width, v.dp))
+		case c.r.summary != nil:
+			c.h = v.layoutService(dc, width, c.r.summary, false, c.r.inCard())
+		case c.r.period != nil && !v.colors.contrast:
+			c.h = max(v.dp(c.r.minHeight()), v.sp(54)+v.dp(12))
+		case c.r.listButton() && !v.homeControl(c.r):
+			limit := width
+			if c.r.hasDelay() {
+				limit -= v.dp(routeDisclosureColumn) + v.routeDelayWidth() + v.dp(8)
+			}
+			c.h = v.layoutListRow(dc, max(1, limit), *c, nil)
 		case c.r.kind == "progress":
 			c.h = v.dp(9)
 		case c.r.kind == "entry", c.r.kind == "password", c.r.kind == "receipt":
 			c.h = v.dp(33)
+			if c.r.id == "addresses" {
+				c.h = max(v.dp(154), v.sp(128))
+			} else if v.records {
+				c.h = v.dp(44)
+			}
 			if c.r.kind == "entry" && c.r.id == "text" && c.r.text == tr("消息") {
 				c.h = v.dp(78)
 			}
@@ -464,12 +756,13 @@ func (v *winUI) layout() {
 			c.h = max(c.h, v.dp(2))
 		default:
 			limit := width
-			if c.r.detail == "device-name" {
-				limit = max(1, width-v.dp(118))
-			} else if c.r.detail == "device-remove" {
-				limit = v.dp(110)
+			if headerPair && i < 3 {
+				limit = actionWidth
+				if i == 0 {
+					limit = width - 2*(actionWidth+actionGap)
+				}
 			} else if c.r.detail == "pair-left" || c.r.detail == "pair-right" {
-				limit = (width - v.dp(10)) / 2
+				limit = (width - v.dp(fcActionGap)) / 2
 			} else if c.r.detail == "tab-first" || c.r.detail == "tab-middle" || c.r.detail == "tab-last" {
 				limit = max(1, (width-v.dp(16))/3)
 			}
@@ -479,32 +772,71 @@ func (v *winUI) layout() {
 			button := c.r.kind == "button" || c.r.kind == "primary"
 			if button {
 				limit = max(1, limit-v.dp(25))
+				if c.r.detail == "unread" {
+					limit = max(1, limit-v.dp(16))
+				}
+			}
+			if c.r.chatBubble() {
+				limit = chatTextWidth(width, v.dp)
 			}
 			calc := rect{right: int32(limit)}
 			prev, _, _ := selectObject.Call(dc, c.font)
-			drawText.Call(dc, uintptr(unsafe.Pointer(wide(c.r.text))), ^uintptr(0), uintptr(unsafe.Pointer(&calc)), 0x400|0x10|0x800)
+			drawText.Call(dc, uintptr(unsafe.Pointer(wide(c.r.noticeLabel()))), ^uintptr(0), uintptr(unsafe.Pointer(&calc)), 0x400|0x10|0x800)
 			selectObject.Call(dc, prev)
 			c.h = max(v.dp(23), int(calc.bottom)+v.dp(5))
+			if c.r.chatBubble() {
+				c.h += v.dp(13)
+			}
 			if c.r.kind == "planText" {
-				move(c.hwnd, x, c.y-v.pos, width, c.h)
-				send.Call(c.hwnd, 0x441, 0, 0) // EM_REQUESTRESIZE measures the formatted paragraphs.
-				inset := max(v.dp(8), (v.dp(72)-c.h)/2)
+				// First measure natural formatted line widths without wrapping, then
+				// request the height at the constrained display width.
+				c.planWidth = 0
+				send.Call(c.hwnd, 0x448, 0, 1) // EM_SETTARGETDEVICE, no wrapping
+				send.Call(c.hwnd, 0x441, 0, 0) // EM_REQUESTRESIZE
+				w := c.planWidth
+				if c.r.detail == "article" || w <= 0 || w > width {
+					w = width
+				}
+				send.Call(c.hwnd, 0x448, 0, 0)
+				move(c.hwnd, x+(width-w)/2, c.y-v.pos, w, c.h)
+				send.Call(c.hwnd, 0x441, 0, 0)
+				c.planWidth = w
+				inset := v.dp(8)
+				if c.r.detail != "article" {
+					inset = max(inset, (v.dp(fcHeightDescription)-c.h)/2)
+				}
 				c.y += inset
 				y += inset * 2
 			}
-			if button {
-				c.h = max(v.dp(43), c.h+v.dp(12))
-				if c.r.kind == "primary" {
-					c.h += v.dp(8)
-				}
+			if button || c.r.kind == "metric" {
+				c.h = max(v.dp(c.r.minHeight()), int(calc.bottom)+v.dp(12))
 			}
 		}
-		if c.r.powerButton() {
-			c.h = min(width, v.dp(146))
+		if c.r.footerButton() {
+			view = max(1, view-c.h-2*v.dp(fcActionGap))
+			continue
 		}
-		if c.r.id == "chat-emoji" && i > 0 {
+		if c.r.powerButton() {
+			c.h = min(width, v.dp(homePowerSize))
+		}
+		if c.r.homeCard {
+			if c.r.detail == "home-date" || c.r.detail == "home-dot" && i > 0 && v.rows[i-1].r.detail == "home-dot" {
+				c.y = v.rows[i-1].y
+			}
+			y = c.y + c.h + v.dp(4)
+		} else if headerPair && (i == 1 || i == 2) {
+			c.y = v.rows[0].y
+			c.h = max(c.h, v.rows[i-1].h)
+			if i == 2 {
+				v.rows[1].h = c.h
+			}
+			y = max(y, c.y+c.h+v.dp(fcActionGap))
+		} else if c.r.id == "text" && i > 0 && v.rows[i-1].r.id == "chat-photo" {
 			c.y = v.rows[i-1].y
-		} else if (c.r.detail == "pair-right" || c.r.detail == "banner-close" || c.r.detail == "device-remove" || c.r.detail == "tab-middle" || c.r.detail == "tab-last") && i > 0 {
+			y = c.y + c.h + v.dp(fcActionGap)
+		} else if c.r.id == "chat-emoji" && i > 0 {
+			c.y = v.rows[i-1].y
+		} else if (c.r.detail == "pair-right" || c.r.detail == "banner-close" || c.r.iconAction || c.r.detail == "segment-right" || c.r.detail == "tab-middle" || c.r.detail == "tab-last") && i > 0 {
 			first := &v.rows[i-1]
 			c.y = first.y
 			c.h = max(c.h, first.h)
@@ -512,15 +844,63 @@ func (v *winUI) layout() {
 			if c.r.detail == "tab-last" && i >= 2 {
 				v.rows[i-2].h = c.h
 			}
-			y = c.y + c.h + v.dp(11)
-		} else if i == 1 && width >= v.dp(350) && c.r.topAction() {
+			y = c.y + c.h + v.dp(fcActionGap)
+		} else if i == 1 && width >= v.dp(350) && c.r.toolbar && c.r.detail != "pair-left" {
 			c.y = v.rows[0].y
-			y = max(y, c.y+c.h+v.dp(11))
+			y = max(y, c.y+c.h+v.dp(fcActionGap))
 		} else {
-			y += c.h + v.dp(11)
+			y += c.h + v.dp(fcActionGap)
+		}
+		if v.records && c.r.serviceCard > 0 {
+			y = c.y + c.h + v.dp(c.r.cardGap)
+		}
+		if index := c.r.planCard; index > 0 && (i+1 == len(v.rows) || v.rows[i+1].r.planCard != index) {
+			rowBottom = max(rowBottom, y+v.dp(2))
+			if index%grid.columns == 0 || index == planCount {
+				for j := rowFirst; j <= i; j++ {
+					row := &v.rows[j]
+					v.cardFrames[row.r.planCard-1].bottom = int32(rowBottom)
+					if row.r.kind == "primary" {
+						row.y = rowBottom - v.dp(2) - gridGap - row.h
+					}
+				}
+				y = rowBottom + gridGap
+			}
+		}
+		if id := c.r.serviceCard; id > 0 && (i+1 == len(v.rows) || v.rows[i+1].r.serviceCard != id) {
+			if v.records {
+				y = c.y + c.h + v.dp(c.r.cardPad)
+			} else {
+				y += v.dp(3)
+			}
+			v.cardFrames[len(v.cardFrames)-1].bottom = int32(y)
+			y += v.dp(fcActionGap)
+		}
+		if c.r.homeCard && (i+1 == len(v.rows) || !v.rows[i+1].r.homeCard) {
+			first := i
+			for first > 0 && v.rows[first-1].r.homeCard {
+				first--
+			}
+			frame := &v.cardFrames[len(v.cardFrames)-1]
+			bottom := max(int(frame.top)+v.dp(homeInfoHeight), y+v.dp(6))
+			extra := bottom - y - v.dp(6)
+			for j := first; j <= i; j++ {
+				if v.home.slide == nil {
+					v.rows[j].y += extra / 2
+				} else if v.rows[j].r.detail == "home-dot" {
+					v.rows[j].y += extra
+				}
+			}
+			frame.bottom = int32(bottom)
+			y = bottom + v.dp(fcActionGap)
 		}
 	}
 	releaseDC.Call(v.body, dc)
+	if v.home != nil && y < view {
+		v.spaceHome(view - y)
+		y = view
+	}
+	move(v.body, side, bar, ww-side, view)
 	y = max(y, firstHeight)
 	v.limit = max(0, y-view)
 	v.pos = max(0, min(v.pos, v.limit))
@@ -531,15 +911,42 @@ func (v *winUI) layout() {
 		if i == split {
 			x += width + gap
 		}
-		if c.r.powerButton() {
+		x, width := x, width
+		if c.r.planCard > 0 || c.r.serviceCard > 0 || c.r.homeCard {
+			x, width = c.cardX, c.cardWidth
+		}
+		if v.home != nil && (i < v.home.header || v.placeBulletin(c, x, width)) {
+			continue
+		}
+		if headerPair && i < 3 {
+			left, available := x, width-2*(actionWidth+actionGap)
+			if i > 0 {
+				left, available = x+width-actionWidth-(2-i)*(actionWidth+actionGap), actionWidth
+			}
+			move(c.hwnd, left, c.y-v.pos, available, c.h)
+		} else if c.r.footerButton() {
+			move(c.hwnd, side+x, hh-c.h-v.dp(fcActionGap), width, c.h)
+		} else if c.r.kind == "planText" && c.planWidth > 0 {
+			move(c.hwnd, x+(width-c.planWidth)/2, c.y-v.pos, c.planWidth, c.h)
+		} else if c.r.powerButton() {
 			move(c.hwnd, x+(width-c.h)/2, c.y-v.pos, c.h, c.h)
-		} else if c.r.id == "chat-emoji" && i > 0 {
-			prev := v.rows[i-1]
-			move(prev.hwnd, x, prev.y-v.pos, width-v.dp(90), prev.h)
-			move(c.hwnd, x+width-v.dp(86), prev.y-v.pos, v.dp(86), prev.h)
-		} else if c.r.detail == "banner-title" || c.r.detail == "device-name" {
+		} else if c.r.id == "chat-emoji" && i > 1 && v.rows[i-2].r.id == "chat-photo" {
+			picture, prev := v.rows[i-2], v.rows[i-1]
+			left, right := v.dp(46), min(v.dp(86), width/4)
+			gap := v.dp(6)
+			top := prev.y - v.pos
+			move(picture.hwnd, x, top+(prev.h-left)/2, left, left)
+			move(prev.hwnd, x+left+gap, top, max(1, width-left-right-2*gap), prev.h)
+			move(c.hwnd, x+width-right, top+(prev.h-left)/2, right, left)
+		} else if c.r.record != nil {
+			recordWidth := c.r.recordWidth(width, v.dp)
+			if c.r.iconAction || c.r.detail == "segment-right" {
+				x += width - recordWidth
+			}
+			move(c.hwnd, x, c.y-v.pos, recordWidth, c.h)
+		} else if c.r.detail == "banner-title" {
 			move(c.hwnd, x, c.y-v.pos, max(1, width-v.dp(118)), c.h)
-		} else if c.r.detail == "banner-close" || c.r.detail == "device-remove" {
+		} else if c.r.detail == "banner-close" {
 			move(c.hwnd, x+width-v.dp(110), c.y-v.pos, v.dp(110), c.h)
 		} else if c.r.detail == "tab-first" || c.r.detail == "tab-middle" || c.r.detail == "tab-last" {
 			third := max(1, (width-v.dp(16))/3)
@@ -551,8 +958,11 @@ func (v *winUI) layout() {
 			}
 			move(c.hwnd, left, c.y-v.pos, third, c.h)
 		} else if c.r.detail == "pair-left" || c.r.detail == "pair-right" {
-			gap := v.dp(10)
+			gap := v.dp(fcActionGap)
 			if strings.HasPrefix(c.r.id, "routing-mode:") {
+				span := min(width, max(v.dp(homeSegmentWidth), v.sp(260)))
+				x += (width - span) / 2
+				width = span
 				gap = 0
 			}
 			half := max(1, (width-gap)/2)
@@ -561,10 +971,18 @@ func (v *winUI) layout() {
 				left += width - half
 			}
 			move(c.hwnd, left, c.y-v.pos, half, c.h)
-		} else if i == 1 && width >= v.dp(350) && c.r.topAction() {
+		} else if i == 1 && width >= v.dp(350) && c.r.toolbar && c.r.detail != "pair-left" {
 			move(c.hwnd, x+width-v.dp(170), c.y-v.pos, v.dp(170), c.h)
-		} else if i == 0 && width >= v.dp(350) && len(v.rows) > 1 && v.rows[1].r.topAction() && v.rows[1].r.detail != "pair-left" {
+		} else if i == 0 && width >= v.dp(350) && len(v.rows) > 1 && v.rows[1].r.toolbar && v.rows[1].r.detail != "pair-left" {
 			move(c.hwnd, x, c.y-v.pos, width-v.dp(178), c.h)
+		} else if c.r.hasDelay() {
+			limit := width - v.dp(routeDisclosureColumn)
+			size := v.routeDelayWidth()
+			move(c.hwnd, x, c.y-v.pos, max(1, limit-size-v.dp(8)), c.h)
+			move(c.badge, x+limit-size, c.y-v.pos, size, c.h)
+			if c.disclosure != 0 {
+				move(c.disclosure, x+limit+v.dp(8), c.y-v.pos, v.dp(routeDisclosureColumn-8), c.h)
+			}
 		} else if c.badge != 0 {
 			move(c.hwnd, x, c.y-v.pos, max(1, width-v.dp(122)), c.h)
 			move(c.badge, x+width-v.dp(114), c.y-v.pos, v.dp(114), c.h)
@@ -572,33 +990,76 @@ func (v *winUI) layout() {
 			move(c.hwnd, x, c.y-v.pos, width, c.h)
 		}
 	}
+	if hadFrames || len(v.cardFrames) > 0 {
+		user.NewProc("InvalidateRect").Call(v.body, 0, 1)
+	}
 }
 func (v *winUI) atChatEnd() bool { return v.limit-v.pos <= v.dp(28) }
 func (v *winUI) running(on bool) {
+	if v.home != nil {
+		if !on && v.home.connecting {
+			v.home.connecting = false
+			v.animateHome()
+		}
+		for _, row := range v.rows[:v.home.header] {
+			if row.r.toolbar {
+				enable.Call(row.hwnd, map[bool]uintptr{true: 0, false: 1}[on])
+			}
+		}
+	}
 	if on {
 		winText(v.status, tr("正在处理…"))
 	} else {
 		winText(v.status, "")
 	}
 	enable.Call(v.body, uintptr(map[bool]int{true: 0, false: 1}[on]))
+	for _, c := range v.rows {
+		if c.r.footerButton() {
+			enable.Call(c.hwnd, uintptr(ynWeight(on || c.r.disabled, 0, 1)))
+		}
+	}
 }
 func (v *winUI) command(handle uintptr) {
+	for _, c := range v.tabs {
+		if c.hwnd == handle && v.w != nil {
+			v.w.send("@tab:"+c.r.id, nil)
+			return
+		}
+	}
 	fields := map[string]string{}
 	id := ""
 	for _, c := range v.rows {
 		if c.r.kind == "password" || c.r.kind == "entry" {
 			fields[c.r.id] = readControl(c.hwnd)
 		}
+		if c.r.kind == "checkbox" {
+			checked, _, _ := send.Call(c.hwnd, 0xf0, 0, 0)
+			if checked == 1 {
+				fields[c.r.id] = "yes"
+			} else if c.hwnd == handle && c.r.id == "remember" {
+				v.w.send("forget-login", nil)
+				return
+			}
+		}
+		if c.disclosure != 0 && c.disclosure == handle {
+			id = c.r.foldAction()
+		}
+		if c.badge == handle && c.r.hasDelay() {
+			id = "latency:" + c.r.id
+		}
 		if c.hwnd == handle && (c.r.kind == "button" || c.r.kind == "primary") {
 			id = c.r.id
 		}
 	}
-	for _, c := range v.tabs {
-		if c.hwnd == handle {
-			id = c.r.id
-		}
-	}
 	if id != "" && v.w != nil {
+		if id == "@more" {
+			v.showHomeOptions(handle)
+			return
+		}
+		if id == "chat-photo" {
+			v.openPhoto()
+			return
+		}
 		if id == "chat-emoji" {
 			for _, c := range v.rows {
 				if c.r.kind != "entry" || c.r.id != "text" {
@@ -628,17 +1089,6 @@ func (v *winUI) command(handle uintptr) {
 			}
 			return
 		}
-		if text, ok := queryDraft(id, fields); ok {
-			for _, c := range v.rows {
-				if c.r.id == "text" && c.r.kind == "entry" && text != "" {
-					winText(c.hwnd, text)
-					user.NewProc("SetFocus").Call(c.hwnd)
-					send.Call(c.hwnd, 0xb1, ^uintptr(0), ^uintptr(0))
-					break
-				}
-			}
-			return
-		}
 		v.w.send(id, fields)
 	}
 }
@@ -648,6 +1098,13 @@ func (v *winUI) activate(id string, fields map[string]string) bool {
 		for _, c := range set {
 			if c.r.id == id {
 				button = c.hwnd
+			} else if c.disclosure != 0 && id == c.r.foldAction() {
+				button = c.disclosure
+			} else if c.r.hasDelay() && id == "latency:"+c.r.id {
+				button = c.badge
+			}
+			if c.r.id == "agree" && fields["agree"] == "yes" {
+				send.Call(c.hwnd, 0xf1, 1, 0)
 			}
 			if s, ok := fields[c.r.id]; ok && (c.r.kind == "entry" || c.r.kind == "password") {
 				winText(c.hwnd, s)
@@ -683,17 +1140,27 @@ func (v *winUI) drawBadged(d *powerDraw, row widget) {
 	defer gdi.NewProc("RestoreDC").Call(dc, saved)
 	box := d.bounds
 	fg := v.fg
-	if v.brush == 0 {
+	nav := row.r.kind == "nav"
+	if !v.colors.contrast {
+		roundFill(dc, box, 0, v.colors.background)
+		fg = v.colors.ink
+		if nav && row.r.id == v.currentTab {
+			roundFill(dc, box, v.dp(24), fcBrandRef)
+			fg = 0xffffff
+		} else if !nav || d.state&1 != 0 {
+			fill := v.colors.card
+			if d.state&1 != 0 {
+				fill = v.colors.track
+			}
+			roundFill(dc, box, v.dp(40), fill)
+		}
+	} else {
 		flags := uintptr(0x10)
 		if d.state&1 != 0 {
 			flags |= 0x200
 		}
 		user.NewProc("DrawFrameControl").Call(dc, uintptr(unsafe.Pointer(&box)), 4, flags)
 		fg, _, _ = user.NewProc("GetSysColor").Call(18)
-	} else {
-		user.NewProc("FillRect").Call(dc, uintptr(unsafe.Pointer(&box)), v.brush)
-		edge, _, _ := user.NewProc("GetSysColorBrush").Call(16)
-		user.NewProc("FrameRect").Call(dc, uintptr(unsafe.Pointer(&box)), edge)
 	}
 	if d.state&4 != 0 {
 		fg, _, _ = user.NewProc("GetSysColor").Call(17)
@@ -712,9 +1179,13 @@ func (v *winUI) drawBadged(d *powerDraw, row widget) {
 		pill := box
 		pill.top = (box.top + box.bottom - dp(20)) / 2
 		pill.bottom = pill.top + dp(20)
-		pill.left = pill.right - dp(20+7*(len(label)-1))
+		pill.left = pill.right - int32(v.sp(20+7*(len(label)-1)))
 		box.right = pill.left - dp(3)
-		brush, _, _ := gdi.NewProc("CreateSolidBrush").Call(0x361fcc)
+		color := uintptr(fcBrandRef)
+		if row.r.kind == "nav" {
+			color = fcAttentionRef
+		}
+		brush, _, _ := gdi.NewProc("CreateSolidBrush").Call(color)
 		nullPen, _, _ := gdi.NewProc("GetStockObject").Call(8)
 		old, _, _ := selectObject.Call(dc, brush)
 		selectObject.Call(dc, nullPen)
@@ -725,62 +1196,43 @@ func (v *winUI) drawBadged(d *powerDraw, row widget) {
 		gdi.NewProc("SetTextColor").Call(dc, 0xffffff)
 		drawText.Call(dc, uintptr(unsafe.Pointer(wide(label))), ^uintptr(0), uintptr(unsafe.Pointer(&pill)), 0x825)
 	}
+	if nav {
+		if v.colors.contrast && v.currentTab == row.r.id {
+			row.r.text = "✓ " + row.r.text
+		}
+		if sym, ok := menuSymbols[row.r.id]; ok && box.right-box.left > dp(78) {
+			icon := box
+			icon.left += dp(4)
+			icon.right = icon.left + dp(22)
+			homeText(dc, v.glyph, fg, sym.windows, icon, 0x25)
+			box.left = icon.right + dp(7)
+		}
+		homeText(dc, v.homeFont, fg, row.r.text, box, 0x24)
+		return
+	}
 	selectObject.Call(dc, row.font)
 	gdi.NewProc("SetTextColor").Call(dc, fg)
 	drawText.Call(dc, uintptr(unsafe.Pointer(wide(row.r.text))), ^uintptr(0), uintptr(unsafe.Pointer(&box)), 0x8825)
 }
 
-func (v *winUI) drawPower(d *powerDraw, row widget) {
-	dc := d.dc
-	saved, _, _ := gdi.NewProc("SaveDC").Call(dc)
-	bg := v.brush
-	if bg == 0 {
-		bg, _, _ = user.NewProc("GetSysColorBrush").Call(5)
-	}
-	user.NewProc("FillRect").Call(dc, uintptr(unsafe.Pointer(&d.bounds)), bg)
-	fill := uintptr(0xca4c28)
-	if !row.r.started.IsZero() {
-		fill = 0x698504
-	}
-	if d.state&1 != 0 { // ODS_SELECTED
-		fill = (fill & 0xfefefe) >> 1
-	}
-	brush, _, _ := gdi.NewProc("CreateSolidBrush").Call(fill)
-	pen, _, _ := gdi.NewProc("CreatePen").Call(0, uintptr(v.dp(4)), 0xffffff)
-	selectObject.Call(dc, brush)
-	nullPen, _, _ := gdi.NewProc("GetStockObject").Call(8)
-	selectObject.Call(dc, nullPen)
-	side := uintptr(d.bounds.right)
-	pad := uintptr(v.dp(3))
-	gdi.NewProc("Ellipse").Call(dc, pad, pad, side-pad, side-pad)
-	selectObject.Call(dc, pen)
-	x, y := side/2, side/2
-	caption := row.r.powerCaption(time.Now())
-	if caption != "" {
-		y -= side / 10
-	}
-	r := side / 7
-	gdi.NewProc("Arc").Call(dc, x-r, y-r, x+r, y+r, x-r/2, y-r, x+r/2, y-r)
-	gdi.NewProc("MoveToEx").Call(dc, x, y-r-r/5, 0)
-	gdi.NewProc("LineTo").Call(dc, x, y+r/8)
-	if caption != "" {
-		box := d.bounds
-		box.top, box.bottom = box.bottom*57/100, box.bottom*83/100
-		selectObject.Call(dc, row.font)
-		gdi.NewProc("SetBkMode").Call(dc, 1)
-		gdi.NewProc("SetTextColor").Call(dc, 0xffffff)
-		drawText.Call(dc, uintptr(unsafe.Pointer(wide(caption))), ^uintptr(0), uintptr(unsafe.Pointer(&box)), 0x825)
-	}
-	if d.state&0x10 != 0 {
-		user.NewProc("DrawFocusRect").Call(dc, uintptr(unsafe.Pointer(&d.bounds)))
-	}
-	gdi.NewProc("RestoreDC").Call(dc, saved)
-	deleteObject.Call(brush)
-	deleteObject.Call(pen)
-}
-
 func (v *winUI) proc(hwnd uintptr, message uint32, w, l uintptr) uintptr {
+	if v.taskbarReady != 0 && message == v.taskbarReady && hwnd == v.window {
+		v.connectTaskbar()
+		return 0
+	}
 	switch message {
+	case 0x1a: // WM_SETTINGCHANGE
+		if hwnd == v.window && v.status != 0 {
+			colors := v.panelPalette()
+			if v.refreshFonts() || colors != v.colors {
+				v.colors = colors
+				if v.home != nil {
+					v.home.winPalette = colors
+				}
+				v.layout()
+				user.NewProc("RedrawWindow").Call(v.window, 0, 0, 0x85)
+			}
+		}
 	case 0x4e: // WM_NOTIFY
 		if hwnd == v.body {
 			v.planNotification(w, l)
@@ -793,12 +1245,43 @@ func (v *winUI) proc(hwnd uintptr, message uint32, w, l uintptr) uintptr {
 		case w >= 1000 && w-1000 < uintptr(len(v.rows)):
 			row = v.rows[w-1000]
 		}
-		if row.r.powerButton() || row.r.badged() {
+		if w == 0 || row.r.record != nil || row.r.period != nil || row.r.listButton() || v.homeControl(row.r) || row.r.summary != nil || row.r.powerButton() || row.r.badged() || row.r.capsule() || row.r.chatBubble() {
 			var d powerDraw
 			var copied uintptr
-			if l != 0 && windows.ReadProcessMemory(windows.CurrentProcess(), l, (*byte)(unsafe.Pointer(&d)), unsafe.Sizeof(d), &copied) == nil && copied == unsafe.Sizeof(d) && d.window == row.hwnd {
-				if row.r.powerButton() {
+			if l != 0 && windows.ReadProcessMemory(windows.CurrentProcess(), l, (*byte)(unsafe.Pointer(&d)), unsafe.Sizeof(d), &copied) == nil && copied == unsafe.Sizeof(d) {
+				if w == 0 && d.window != 0 {
+					for _, c := range v.rows {
+						if c.disclosure == d.window {
+							ink := v.listBackdrop(&d, true)
+							homeText(d.dc, v.glyph, ink, yn(c.r.routeOpen, "\ue70e", "\ue70d"), d.bounds, 0x25)
+							return 1
+						}
+						if c.badge == d.window && c.r.hasDelay() {
+							v.drawDelay(&d, c.r.detail)
+							return 1
+						}
+					}
+					break
+				}
+				if d.window == 0 || d.window != row.hwnd {
+					break
+				}
+				if row.r.record != nil {
+					v.drawRecord(&d, row)
+				} else if v.homeControl(row.r) {
+					v.drawHome(&d, row)
+				} else if row.r.period != nil {
+					v.drawPeriod(&d, row.r.period)
+				} else if row.r.listButton() {
+					v.layoutListRow(d.dc, int(d.bounds.right-d.bounds.left), row, &d)
+				} else if row.r.summary != nil {
+					v.layoutService(d.dc, int(d.bounds.right-d.bounds.left), row.r.summary, true, row.r.inCard())
+				} else if row.r.chatBubble() {
+					v.drawChatBubble(&d, row)
+				} else if row.r.powerButton() {
 					v.drawPower(&d, row)
+				} else if row.r.capsule() {
+					v.drawAction(&d, row)
 				} else {
 					v.drawBadged(&d, row)
 				}
@@ -819,13 +1302,51 @@ func (v *winUI) proc(hwnd uintptr, message uint32, w, l uintptr) uintptr {
 		}
 		return 0
 	case 0x14: // WM_ERASEBKGND
-		if v.brush != 0 {
+		if v.brush != 0 || (hwnd == v.body && len(v.cardFrames) > 0) {
 			var box rect
-			user.NewProc("GetClientRect").Call(hwnd, uintptr(unsafe.Pointer(&box)))
-			user.NewProc("FillRect").Call(w, uintptr(unsafe.Pointer(&box)), v.brush)
+			getRect.Call(hwnd, uintptr(unsafe.Pointer(&box)))
+			bg := v.brush
+			if bg == 0 {
+				bg, _, _ = user.NewProc("GetSysColorBrush").Call(5)
+			}
+			user.NewProc("FillRect").Call(w, uintptr(unsafe.Pointer(&box)), bg)
+			if hwnd == v.body {
+				v.drawCardFrames(w)
+			}
 			return 1
 		}
 	case 0x133, 0x138: // WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC
+		if l != 0 && l == v.feedbackLabel {
+			const fill = 0x312a26
+			gdi.NewProc("SetBkColor").Call(w, fill)
+			gdi.NewProc("SetTextColor").Call(w, 0xffffff)
+			gdi.NewProc("SetDCBrushColor").Call(w, fill)
+			brush, _, _ := gdi.NewProc("GetStockObject").Call(18) // DC_BRUSH
+			return brush
+		}
+		for _, row := range v.rows {
+			if row.hwnd == l && row.r.inCard() {
+				brush := v.colors.staticBrush(w, row.r.kind == "note")
+				if row.r.detail == "plan-cost" {
+					gdi.NewProc("SetTextColor").Call(w, v.colors.tint)
+				}
+				return brush
+			}
+			if row.hwnd == l && row.r.detail == "connection-online" {
+				green := uintptr(0x698504)
+				if v.theme == "dark" {
+					green = 0x9bd36d
+				}
+				gdi.NewProc("SetTextColor").Call(w, green)
+				if v.brush != 0 {
+					gdi.NewProc("SetBkColor").Call(w, v.bg)
+					return v.brush
+				}
+				gdi.NewProc("SetBkMode").Call(w, 1)
+				brush, _, _ := user.NewProc("GetSysColorBrush").Call(5)
+				return brush
+			}
+		}
 		if v.brush != 0 {
 			gdi.NewProc("SetTextColor").Call(w, v.fg)
 			gdi.NewProc("SetBkColor").Call(w, v.bg)
@@ -848,16 +1369,10 @@ func (v *winUI) proc(hwnd uintptr, message uint32, w, l uintptr) uintptr {
 			v.w.focus(w != 0)
 		}
 		return 0
-	case 0x232: // WM_EXITSIZEMOVE. Keep both panes reachable on very narrow windows.
-		if hwnd == v.window {
-			var box rect
-			user.NewProc("GetWindowRect").Call(hwnd, uintptr(unsafe.Pointer(&box)))
-			width, height := int(box.right-box.left), int(box.bottom-box.top)
-			if width < v.dp(540) || height < v.dp(510) {
-				move(hwnd, int(box.left), int(box.top), max(width, v.dp(540)), max(height, v.dp(510)))
-			}
+	case 0x112: // WM_SYSCOMMAND
+		if hwnd == v.window && (w&0xfff0 == 0xf030 || w&0xfff0 == 0xf000) {
+			return 0
 		}
-		return 0
 	case 5:
 		if hwnd == v.window {
 			v.layout()
@@ -873,7 +1388,7 @@ func (v *winUI) proc(hwnd uintptr, message uint32, w, l uintptr) uintptr {
 				var box rect
 				getRect.Call(v.body, uintptr(unsafe.Pointer(&box)))
 				for _, c := range v.rows {
-					if c.hwnd == l && (c.y < v.pos || c.y+c.h > v.pos+int(box.bottom)) {
+					if (c.hwnd == l || c.badge == l || c.disclosure == l) && (c.y < v.pos || c.y+c.h > v.pos+int(box.bottom)) {
 						v.pos = c.y - v.dp(22)
 						v.layout()
 						break
@@ -882,11 +1397,14 @@ func (v *winUI) proc(hwnd uintptr, message uint32, w, l uintptr) uintptr {
 			}
 		}
 		return 0
-	case 0x20A:
+	case 0x20A: // WM_MOUSEWHEEL
+		v.w.rootScrolled()
 		v.pos -= int(int16(w>>16)) * v.dp(65) / 120
 		v.layout()
+		v.recordPaging()
 		return 0
-	case 0x115:
+	case 0x115: // WM_VSCROLL
+		v.w.rootScrolled()
 		switch w & 65535 {
 		case 0:
 			v.pos -= v.dp(32)
@@ -907,10 +1425,20 @@ func (v *winUI) proc(hwnd uintptr, message uint32, w, l uintptr) uintptr {
 			v.pos = v.limit
 		}
 		v.layout()
+		v.recordPaging()
 		return 0
 	case 0x113: // WM_TIMER
+		if w == homeTimer {
+			v.animateHome()
+			return 0
+		}
 		for i := range v.rows {
 			c := &v.rows[i]
+			if c.r.id == "checkout" && c.r.quoteExpired(time.Now()) && c.r.text != tr("刷新报价") {
+				c.r.text = tr("刷新报价")
+				winText(c.hwnd, c.r.text)
+				user.NewProc("InvalidateRect").Call(c.hwnd, 0, 0)
+			}
 			if !c.r.started.IsZero() {
 				label := c.r.powerCaption(time.Now())
 				if label != c.caption {
@@ -994,34 +1522,31 @@ func runWindow(a *app) error {
 		v.dpi = int(dpi)
 	}
 	v.owner, _, _ = kernel.NewProc("GetModuleHandleW").Call(0)
+	v.prepareLauncher()
+	defer v.closeLauncher()
 	cursor, _, _ := user.NewProc("LoadCursorW").Call(0, 32512)
 	name := "FastCatNativeWindow"
-	wc := class{wndproc: windows.NewCallback(v.proc), instance: v.owner, cursor: cursor, background: 6, name: wide(name)}
+	wc := class{icon: v.bigIcon, wndproc: windows.NewCallback(v.proc), instance: v.owner, cursor: cursor, background: 6, name: wide(name)}
 	if h, _, e := user.NewProc("RegisterClassW").Call(uintptr(unsafe.Pointer(&wc))); h == 0 {
 		return e
 	}
-	v.window = create(0, name, "FastCat", 0x02cf0000, 0, 0, v.owner)
+	v.window = create(0, name, tr("快猫"), 0x02ca0000, 0, 0, v.owner)
 	if v.window == 0 {
 		return errors.New("Window creation failed")
 	}
-	v.small = winfont(v.dp(12), 600)
-	defer deleteObject.Call(v.small)
-	v.font = winfont(v.dp(16), 400)
-	v.large = winfont(v.dp(27), 600)
-	v.bold = winfont(v.dp(18), 600)
-	for _, f := range []uintptr{v.font, v.large, v.bold} {
-		defer deleteObject.Call(f)
-	}
+	send.Call(v.window, 0x80, 0, v.smallIcon) // WM_SETICON / ICON_SMALL
+	send.Call(v.window, 0x80, 1, v.bigIcon)
+	v.refreshFonts()
+	defer v.releaseFonts()
 	v.status = create(0, "STATIC", "", 0x50000080, v.window, 5, v.owner)
 	send.Call(v.status, 0x30, v.font, 0)
+	v.feedbackLabel = create(0x08000020, "STATIC", "", 0x40000281, v.window, 7, v.owner)
+	send.Call(v.feedbackLabel, 0x30, v.font, 0)
 	v.body = create(0x10000, name, "", 0x52200000, v.window, 6, v.owner)
 	if v.body == 0 {
 		return errors.New("Content area creation failed")
 	}
-	width, _, _ := user.NewProc("GetSystemMetrics").Call(0)
-	height, _, _ := user.NewProc("GetSystemMetrics").Call(1)
-	ww, hh := min(v.dp(850), int(width)-v.dp(30)), min(v.dp(760), int(height)-v.dp(72))
-	move(v.window, (int(width)-ww)/2, (int(height)-hh)/2, ww, hh)
+	v.fixWindow()
 	v.w = newWindow(a, v)
 	user.NewProc("ShowWindow").Call(v.window, 5)
 	user.NewProc("UpdateWindow").Call(v.window)

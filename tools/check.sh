@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export GOWORK=off
+python3 tools/design-system.py --check
 go mod verify
 go mod tidy -diff
 go vet ./...

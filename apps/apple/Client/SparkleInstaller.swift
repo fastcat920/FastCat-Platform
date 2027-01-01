@@ -17,7 +17,7 @@
     private var ticket = ""
 
     func install(_ owner: Member, request: Fields, silent: Bool) async {
-      guard Bundle.main.bundleIdentifier == "com.fastcat.platform.mac",
+      guard Bundle.main.bundleIdentifier == "com.fastcat.app",
         !owner.installing, owner.update["installation"].string == "verified",
         request["build"]?.int == owner.update["build"].int else { return }
       member = owner

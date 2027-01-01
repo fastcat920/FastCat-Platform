@@ -497,7 +497,7 @@ func (s *Server) RunRoutes(ctx context.Context) {
 			case <-ctx.Done():
 				return nil
 			case <-ticker.C:
-				if e := s.reconcilePaths(ctx); e != nil && ctx.Err() == nil {
+				if e := s.TrackJob(ctx, "入口健康检查", 3, func() error { return s.reconcilePaths(ctx) }); e != nil && ctx.Err() == nil {
 					log.Printf("route failover failed (%T)", e)
 				}
 			}
@@ -514,7 +514,7 @@ func (s *Server) RunRoutes(ctx context.Context) {
 			if e := s.expireTasks(ctx); e != nil && ctx.Err() == nil {
 				log.Printf("maintenance cleanup failed (%T)", e)
 			}
-			if e := s.reconcileDeployments(ctx); e != nil && ctx.Err() == nil {
+			if e := s.TrackJob(ctx, "节点部署同步", 3, func() error { return s.reconcileDeployments(ctx) }); e != nil && ctx.Err() == nil {
 				log.Printf("route rollout failed (%T)", e)
 			}
 		}

@@ -1,4 +1,6 @@
+import { chooseAction } from './row-action.mjs'
 import assert from 'node:assert/strict'
+import { confirmDiscard } from './confirm-discard.mjs'
 import { chromium } from 'playwright-core'
 import { readFile } from 'node:fs/promises'
 const base = process.argv[2]
@@ -60,8 +62,7 @@ const shot = async (name) => {
 }
 const op = async (text, action) => {
   const row = root.locator('tr').filter({ hasText: text }).first()
-  await click('操作', row)
-  await click(action, row.locator('[popover]:popover-open'))
+  await chooseAction(row, action)
 }
 const fill = (name, value) => drawer.locator('[name=' + name + ']').fill(value)
 const ready = () => drawer.waitFor({ state: 'hidden' })
@@ -137,7 +138,9 @@ try {
   assert.equal(await scrollLock(), 'hidden')
   await drawer.locator('input[name=name]').click()
   assert.equal(await drawer.locator('input[name=name]').inputValue(), '未保存')
-  await p.mouse.click(70, 174)
+  await confirmDiscard(p, () => p.mouse.click(70, 174), false)
+  assert.equal(await drawer.locator('input[name=name]').inputValue(), '未保存')
+  await confirmDiscard(p, () => p.mouse.click(70, 174))
   await ready()
   assert.ok(p.url().endsWith('/#/console/cloud'))
   assert.equal(await scrollLock(), originalScroll)
@@ -290,8 +293,17 @@ try {
   await root.locator('#app[aria-busy="false"]').waitFor()
   console.log('PASS DNS filter, change review, provider receipt, certificate references and alert')
   await tab('自定义文件分发')
-  await click('按默认模板新建')
+  assert.equal(await root.locator('[data-action="config.new"]').count(), 1)
+  await click('新建草稿')
+  await drawer.getByLabel('草稿来源').selectOption('template')
+  await click('创建草稿', drawer)
   await root.locator('#config-form').waitFor()
+  await click('新建草稿')
+  assert.equal(await drawer.getByLabel('草稿来源').inputValue(), 'revision')
+  await click('创建草稿', drawer)
+  await root.locator('#config-form [name=summary]').waitFor()
+  await ready()
+  assert.match(await root.locator('#config-form [name=summary]').inputValue(), /基于 r\d+ 新建/)
   await shot('configs')
   await click('预览')
   await drawer.locator('[name=preview]').waitFor()
@@ -299,9 +311,13 @@ try {
   await root.locator('[data-action="tree.add"][data-path="[]"]').click()
   await drawer.locator('select[name=type]').selectOption('boolean')
   await drawer.locator('#parameter-value input[type=checkbox]').waitFor()
-  await click('取消', drawer)
+  await confirmDiscard(p, () => click('取消', drawer))
+  await drawer.waitFor({ state: 'hidden' })
   const summary = root.locator('#config-form [name=summary]')
   await summary.fill('保留修改')
+  await click('新建草稿')
+  await root.getByText('请先保存当前修订，再新建草稿。').waitFor()
+  assert.equal(await summary.inputValue(), '保留修改')
   await click('云主机', p.locator('.sectionBar'))
   await drawer.getByText('确认放弃修改').waitFor()
   await click('取消', drawer)

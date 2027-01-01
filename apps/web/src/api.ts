@@ -1,3 +1,4 @@
+import { webText } from './web-language'
 import type { Login, Session, Staff, StaffAuth } from './contracts'
 import { TabSession } from './tab-session'
 
@@ -26,29 +27,48 @@ function der(bytes: Uint8Array) {
 export const errors: Record<string, string> = {
   telegram_webhook_active: '此机器人已配置 Webhook，请选择专用机器人',
   telegram_unavailable: '无法验证机器人，请检查密钥或连接',
-  unauthorized: '登录信息已失效，请重新登录',
-  invalid_input: '请检查填写内容',
+  unauthorized: webText('登录已过期，请重新登录', 'Your session expired. Sign in again.'),
+  invalid_input: webText('请检查填写内容', 'Check the information you entered.'),
   push_application: '请检查 Key ID、Team ID 和 Bundle ID',
   push_missing: '首次启用面板配置时，请上传凭据文件',
   push_key: '凭据无效，请重新选择 APNs 私钥或 Firebase 服务账号文件',
   push_unreadable: '凭据无法读取，请重新上传或恢复环境配置',
   push_disabled: '请先启用通道并配置凭据',
-  push_file: '文件为空、格式错误或超过大小限制',
-  wrong_password: '当前密码不正确',
-  invalid_invite: '请填写有效的邀请码',
-  invalid_code: '验证码无效或已过期，请重新获取',
+  push_file: webText('文件为空、格式错误或超过大小限制', 'The file is empty, invalid or too large.'),
+  wrong_password: webText('当前密码不正确', 'Incorrect current password'),
+  email_alias_blocked: webText(
+    '邮箱 @ 前不能包含加号或英文句点，请使用主邮箱注册',
+    'Use your primary email without plus signs or dots before the @.',
+  ),
+  email_domain_blocked: webText(
+    '该邮箱后缀不在注册白名单内，请更换邮箱',
+    'This email domain is not allowed. Try a different address.',
+  ),
+  invalid_email_domains: '请填写有效的邮箱后缀，用逗号或换行分隔',
+  payment_method_required: webText('请选择支付方式', 'Choose a payment method.'),
+  invalid_invite: webText('请填写有效的邀请码', 'Enter a valid invite code.'),
+  invalid_code: webText('验证码无效或已过期，请重新获取', 'Invalid or expired code. Request a new one.'),
   smtp_config: '请检查 SMTP 地址、端口、加密方式、账号和发件地址',
   smtp_required: '注册需要邮箱验证，请先设置备用邮件服务或关闭注册邮箱验证',
   smtp_password: '首次配置或更换 SMTP 连接信息时，请重新填写授权码',
   smtp_failed: '发送失败，请检查网络、加密方式、SMTP 授权码和发件地址',
-  mail_disabled: '邮件验证暂未开放，请联系客服',
-  unsettled: '请先结清余额、佣金和待处理的订单或提现。',
+  mail_disabled: webText(
+    '邮件验证暂未开放，请联系客服',
+    'Email verification is currently unavailable. Contact support.',
+  ),
+  unsettled: webText(
+    '请先结清余额和佣金，并处理未完成的订单、退款、提现或未激活的礼品卡。',
+    'Settle any remaining balance, commission, orders, refunds, withdrawals and pending gift cards first.',
+  ),
   publishing_disabled: '请先配置发布公钥',
   untrusted_publication: '请检查配置签名、环境、有效期和修订号',
   immutable_build: '安装包信息有变化，请提高构建号。',
   batch_too_large: '发放范围超过五万人，请缩小范围',
   statement_too_large: '账单超过一万笔，请缩短时间范围',
-  conflict: '记录已存在或状态已变化，请刷新后重试',
+  conflict: webText(
+    '记录已存在或状态已变化，请刷新后重试',
+    'This record already exists or has changed. Refresh and try again.',
+  ),
   machine_offline: '服务器未接入、已停用或心跳超时，请刷新后选择在线服务器。',
   machine_full: '该服务器的托管服务已满，请选择其他服务器。',
   port_taken: '端口已占用，请更换端口或留空自动分配。',
@@ -97,44 +117,91 @@ export const errors: Record<string, string> = {
   ai_model: '模型未能生成有效回复，请检查模型服务。',
   ai_timeout: '自动接待超时，请检查模型响应时间。',
   ai_failed: '模型调用失败，请检查接口地址、模型标识、密钥和服务可用性。',
-  unavailable: '当前套餐不可购买，请检查续费条件',
-  unknown_account: '没有找到该账户',
-  unknown_account_or_plan: '账户或套餐不存在',
-  reconfirm: '价格或权益已变化，请刷新后重新确认',
-  credit_unverified: '原套餐记录不完整，请先联系客服核对折抵',
-  change_disabled: '当前套餐不支持此变更，请选择其他套餐或续费',
-  downgrade_disabled: '当前套餐不支持降级，可在到期后购买',
-  insufficient_balance: '可用余额不足',
-  transfer_disabled: '当前不可划转佣金',
-  withdrawal_disabled: '当前不可提现',
-  withdrawal_minimum: '未达到最低提现金额',
-  commission_debt: '存在退款待抵扣，请先退回申请核对',
-  coupon_unavailable: '优惠券已发完、过期或暂停领取',
+  unavailable: webText(
+    '当前套餐不可购买，请检查续费条件',
+    'This plan is unavailable. Check the renewal terms.',
+  ),
+  unknown_account: webText('没有找到该账户', 'Account not found.'),
+  unknown_account_or_plan: webText('账户或套餐不存在', 'Account or plan not found.'),
+  reconfirm: webText(
+    '价格或权益已变化，请刷新后重新确认',
+    'Prices or benefits changed. Refresh and review the order again.',
+  ),
+  credit_unverified: webText(
+    '原套餐记录不完整，请先联系客服核对折抵',
+    'Contact support to check credit for your previous plan.',
+  ),
+  change_disabled: webText(
+    '当前套餐不支持此变更，请选择其他套餐或续费',
+    'This change is unavailable. Choose another plan or renew.',
+  ),
+  downgrade_disabled: webText(
+    '当前套餐不支持降级，可在到期后购买',
+    'Downgrades are unavailable. You can buy this plan after your current one expires.',
+  ),
+  insufficient_balance: webText('可用余额不足', 'Insufficient balance.'),
+  transfer_disabled: webText('当前不可划转佣金', 'Commission transfer is unavailable'),
+  withdrawal_disabled: webText('当前不可提现', 'Withdrawal is unavailable'),
+  withdrawal_minimum: webText('未达到最低提现金额', 'Below the minimum withdrawal amount'),
+  commission_debt: webText(
+    '存在退款待抵扣，请先退回申请核对',
+    'Review outstanding refund offsets before proceeding.',
+  ),
+  coupon_unavailable: webText(
+    '优惠券已发完、过期或暂停领取',
+    'No coupons are available. The offer may have ended or paused.',
+  ),
   coupon_stock: '剩余数量不足，请缩小发放范围或检查模板状态',
-  coupon_limit: '已达到领取上限，请核对领取记录',
+  coupon_limit: webText(
+    '已达到领取上限，请核对领取记录',
+    'You have reached the claim limit. Check your history.',
+  ),
   batch_card_limit: '每个批次最多生成 5000 张卡，请新建批次',
-  gift_pending_order: '请先完成或取消待支付订单，再兑换套餐或流量权益',
-  gift_already_scheduled: '已有预约生效的套餐卡，请等待生效后再兑换',
-  gift_requires_plan: '这张礼品卡需要有效套餐，请先开通或续费',
-  gift_redeemed: '你已兑换过此卡，可在礼品卡记录中查看',
-  coupon_ineligible: '此优惠券不适用于当前订单',
-  payments_disabled: '尚未开通在线支付',
-  forbidden: '当前账户没有此权限',
-  retry_later: '操作过于频繁，请稍后重试',
+  gift_pending_order: webText(
+    '请先完成或取消待支付订单，再兑换套餐或流量权益',
+    'Complete or cancel pending orders before redeeming plan benefits or data.',
+  ),
+  gift_already_scheduled: webText(
+    '已有预约生效的套餐卡，请等待生效后再兑换',
+    'A plan card is scheduled. Wait for it to take effect before redeeming another.',
+  ),
+  gift_requires_plan: webText(
+    '这张礼品卡需要有效套餐，请先开通或续费',
+    'Activate or renew your plan to use this card.',
+  ),
+  gift_redeemed: webText(
+    '你已兑换过此卡，可在礼品卡记录中查看',
+    'Already redeemed. See your gift card history.',
+  ),
+  coupon_ineligible: webText('此优惠券不适用于当前订单', 'Coupon unavailable for this order.'),
+  payments_disabled: webText('尚未开通在线支付', 'Online payments are unavailable.'),
+  forbidden: webText('当前账户没有此权限', 'You do not have permission to do this.'),
+  retry_later: webText('操作过于频繁，请稍后重试', 'Too many attempts. Try again later.'),
   plan_requires_line: '套餐必须保留一条启用的授权线路，请先配置替代线路',
-  remove_devices_first: '设备数超过目标套餐上限，请先移除设备',
+  remove_devices_first: webText(
+    '设备数超过目标套餐上限，请先移除设备',
+    'Remove some devices to meet the new plan limit.',
+  ),
 }
 export class Fault extends Error {
   constructor(
     readonly code: string,
     readonly objects?: string,
   ) {
-    super((errors[code] || '暂时无法完成，请稍后再试') + (objects ? '（' + objects + '）' : ''))
+    super(
+      (errors[code] || webText('暂时无法完成，请稍后再试', 'Please try again later.')) +
+        (objects ? '（' + objects + '）' : ''),
+    )
   }
 }
 class CloudError extends Error {}
 export const describe = (e: unknown) =>
-  e instanceof Fault || e instanceof CloudError ? e.message : '暂时无法连接服务，请检查网络后重试'
+  e instanceof Fault || e instanceof CloudError
+    ? e.message
+    : webText(
+        '暂时无法连接服务，请检查网络后重试',
+        'Unable to connect. Check your network and try again.',
+      )
 export interface EntryLinks {
   home: 'site' | 'console' | 'member'
   website: string
@@ -153,6 +220,8 @@ export const key = () => crypto.randomUUID()
 
 export class API {
   readonly session: TabSession
+  // A non-secret, tab-local identity for short-lived UI state. Rotate on account change.
+  chatScope: object = {}
   private identity?: CryptoKeyPair
   private token = ''
   constructor(
@@ -168,6 +237,7 @@ export class API {
     const saved = await this.session.read()
     if (!saved) return false
     this.identity = saved.identity
+    this.chatScope = {}
     this.token = saved.token
     try {
       if (this.consoleMode) {
@@ -213,6 +283,9 @@ export class API {
     }
   }
   async chatEvents(admin: boolean, signal: AbortSignal, notify: () => void) {
+    // The composer can mount before a guest credential exists. Let the
+    // stream retry after the handshake instead of issuing an anonymous GET.
+    if (!this.token) throw new Error('offline')
     const path = admin ? '/v1/admin/support/events' : '/v1/support/events'
     const headers = new Headers({ Accept: 'text/event-stream' })
     await this.sign(headers, 'GET', path, '')
@@ -284,6 +357,26 @@ export class API {
       await reader.cancel()
     }
   }
+  async downloadBackup(id: string) {
+    if (!/^[a-f0-9]{48}$/.test(id)) throw new Fault('invalid_input')
+    const path = '/v1/admin/backups/' + id + '/download'
+    const headers = new Headers({ 'Content-Type': 'application/json' })
+    await this.sign(headers, 'POST', path, '{}')
+    const res = await fetch(path, {
+      method: 'POST',
+      headers,
+      body: '{}',
+      credentials: 'omit',
+      mode: 'same-origin',
+      redirect: 'error',
+    })
+    if (!res.ok) throw new Fault('not_found')
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(await res.blob())
+    a.download = 'fastcat-' + id + '.dump.age'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000)
+  }
   async request<T>(
     path: string,
     data?: unknown,
@@ -303,7 +396,7 @@ export class API {
       cache: 'no-store',
       mode: 'same-origin',
       redirect: 'error',
-      credentials: 'omit',
+      credentials: path === '/v1/admin/backups/google' ? 'same-origin' : 'omit',
       signal: AbortSignal.timeout(
         path.startsWith('/v1/admin/cloud-desk/') || path.startsWith('/v1/admin/releases/')
           ? 165000
@@ -360,9 +453,11 @@ export class API {
   async visitor() {
     if (this.consoleMode || (this.token && !this.guest)) throw new Fault('forbidden')
     if (this.guest && this.token) return
+    const scope = this.chatScope
     const session = await this.request<Session>('/v1/support/guest', {
       public_key: await this.publicKey(),
     })
+    if (this.chatScope !== scope || this.token) throw new Fault('forbidden')
     this.token = session.token
     this.guest = true
   }
@@ -375,7 +470,7 @@ export class API {
       const body: Login = {
         email,
         password,
-        name: 'FastCat Web',
+        name: webText('快猫网页版', 'FastCat Web'),
         public_key: await this.publicKey(),
       }
       const session = this.consoleMode
@@ -388,6 +483,7 @@ export class API {
       this.token = visitor
       throw e
     }
+    this.chatScope = {}
     this.guest = false
     if (visitor) {
       try {
@@ -408,6 +504,7 @@ export class API {
     await pending
   }
   clear() {
+    this.chatScope = {}
     this.session.clear()
     this.token = ''
     this.guest = false

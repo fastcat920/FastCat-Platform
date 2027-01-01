@@ -2,10 +2,9 @@ import SwiftUI
 
 struct NotificationPreferences: View {
   @EnvironmentObject private var model: InboxModel
+  @ObservedObject private var bridge = NoticeBridge.shared
   #if !FCP_DESK
-    #if os(macOS)
-      @EnvironmentObject private var navigation: ToolNavigation
-    #else
+    #if !os(macOS)
       @Environment(\.dismiss) private var dismiss
     #endif
   #endif
@@ -13,12 +12,16 @@ struct NotificationPreferences: View {
   @State private var saved = Value.none
   @State private var disabled: Set<String> = []
   @State private var muted: Set<String> = []
+  @State private var messageSound = true
+  @State private var supportSound = true
   @State private var marketingAlerts = false
   @State private var language = "zh"
   @State private var start = 0
   @State private var end = 0
   @State private var offset = 480
-  @State private var busy = false
+  private enum Operation { case save, telegram }
+  @State private var operation: Operation?
+  private var busy: Bool { operation != nil }
   @State private var failed = false
   @State private var telegram = Value.none
   @State private var unlink = false
@@ -46,7 +49,6 @@ struct NotificationPreferences: View {
         ]
       ),
       ("订单与支付", ["order.paid", "order.refund"]),
-      ("在线客服", ["support.reply"]),
       ("系统与公告", ["announcement.normal", "announcement.important", "announcement.maintenance", "announcement.urgent", "account.broadcast", "client.update"]),
       (
         "奖励与权益",
@@ -89,16 +91,42 @@ struct NotificationPreferences: View {
   var body: some View {
     InboxPage {
       if failed {
-        Button(tr("重试")) { Task { await load() } }
+        Button(tr("重试")) { Task { await load() } }.fcAction(.secondary, size: .small)
       } else if saved.fields.isEmpty {
         ProgressView()
       } else {
         Block(title: tr("本机通知")) {
           Text(model.pushDescription).foregroundStyle(.secondary)
           Button(model.pushOptIn ? tr("关闭本机通知") : tr("开启本机通知")) {
-            Task { await NoticeBridge.shared.change(model, enable: !model.pushOptIn) }
-          }
-          Text(tr("出于隐私保护，锁屏仅显示提醒。")).font(.footnote).foregroundStyle(.secondary)
+            Task { await bridge.change(model, enable: !model.pushOptIn) }
+          }.fcAction(.secondary, size: .medium)
+            .disabled(bridge.changing || bridge.tokenInFlight)
+          #if os(iOS)
+            if bridge.needsSettings, let url = URL(string: UIApplication.openSettingsURLString) {
+              SwiftUI.Link(tr("前往系统设置"), destination: url)
+            }
+            if model.pushOptIn && bridge.previewSupported {
+              Toggle(tr("显示聊天消息预览"), isOn: Binding(
+                get: { bridge.chatPreview },
+                set: { enabled in Task { await bridge.changePreview(enabled) } }
+              )).disabled(bridge.changing || bridge.tokenInFlight)
+              Text(tr("开启后，系统通知可显示发送者和消息摘要。锁屏显示遵循 iOS 预览设置。"))
+                .font(.footnote).foregroundStyle(.secondary)
+            } else if model.pushOptIn {
+              Text(tr("出于隐私保护，锁屏仅显示提醒。")).font(.footnote).foregroundStyle(.secondary)
+            }
+          #else
+            Text(tr("出于隐私保护，锁屏仅显示提醒。")).font(.footnote).foregroundStyle(.secondary)
+          #endif
+        }
+        Block(title: tr("提示音")) {
+          Toggle(tr("消息提示音"), isOn: $messageSound)
+          #if FCP_DESK
+            Toggle(tr("客户消息提示音"), isOn: $supportSound)
+          #else
+            Toggle(tr("客服消息提示音"), isOn: $supportSound)
+          #endif
+          Text(tr("关闭声音后仍会收到消息和未读提醒。")).font(.footnote).foregroundStyle(.secondary)
         }
         Block(title: tr("接收通知")) {
           Toggle(tr("客户端推送"), isOn: receive(["push"], in: $disabled))
@@ -128,27 +156,37 @@ struct NotificationPreferences: View {
               String(
                 format: "%@%02d:%02d", offset < 0 ? "-" : "+", abs(offset) / 60, abs(offset) % 60)))
           Button(tr("使用本机时区")) { offset = TimeZone.current.secondsFromGMT() / 60 }
+            .fcAction(.neutral, size: .small)
           Text(tr("时间相同时关闭免打扰，消息中心仍会保留提醒。")).font(.footnote).foregroundStyle(.secondary)
         }
-        Button(tr("保存设置")) { saveTask = Task { await save() } }.buttonStyle(.borderedProminent).disabled(busy)
+        Button(tr("保存设置")) { saveTask = Task { await save() } }
+          #if os(iOS) && !FCP_DESK
+            .fcAction(.primary, loading: operation == .save).fcStandalone()
+          #elseif FCP_DESK
+            .buttonStyle(.borderedProminent)
+          #else
+            .clientPrimaryAction(loading: operation == .save)
+          #endif
+          .disabled(busy)
         if telegram["enabled"].flag || telegram["linked"].flag {
           Block(title: "Telegram") {
             Text(telegram["linked"].flag ? tr("已绑定") : tr("未绑定"))
             if telegram["linked"].flag {
               Button(unlink ? tr("确认解绑") : tr("解除 Telegram 绑定")) {
                 if unlink { Task { await bot(true) } } else { unlink = true }
-              }.disabled(busy)
-              if unlink { Button(tr("取消")) { unlink = false } }
+              }.fcAction(.destructive, size: .medium, loading: operation == .telegram).disabled(busy)
+              if unlink { Button(tr("取消")) { unlink = false }.fcAction(.neutral, size: .medium) }
             } else {
               #if !os(tvOS)
-                Button(tr("绑定 Telegram")) { Task { await bot(false) } }.disabled(busy)
+                Button(tr("绑定 Telegram")) { Task { await bot(false) } }
+                  .fcAction(.secondary, size: .medium, loading: operation == .telegram).disabled(busy)
                 if let ticket {
                   Text(tr("请在 5 分钟内通过 Telegram 确认绑定。"))
-                  SwiftUI.Link(tr("打开 Telegram"), destination: ticket)
+                  SwiftUI.Link(tr("打开 Telegram"), destination: ticket).fcAction(.secondary, size: .medium)
                 }
               #endif
             }
-            Button(tr("刷新")) { Task { await refreshBot() } }
+            Button(tr("刷新")) { Task { await refreshBot() } }.fcAction(.neutral, size: .small)
           }
         }
       }
@@ -167,6 +205,8 @@ struct NotificationPreferences: View {
       saved = profile
       disabled = Set(prefs["disabled"].items.map(\.string))
       muted = Set(prefs["muted"].items.map(\.string))
+      messageSound = prefs["messageSound"] != .bool(false)
+      supportSound = prefs["supportSound"] != .bool(false)
       marketingAlerts = prefs["announcementMarketing"].flag
       language = prefs["language"].string
       start = prefs["quietStart"].int
@@ -183,8 +223,8 @@ struct NotificationPreferences: View {
   }
   private func save() async {
     guard !busy else { return }
-    busy = true
-    defer { busy = false }
+    operation = .save
+    defer { operation = nil }
     let generation = model.sessionGeneration
     do {
       _ = try await model.api.call(
@@ -194,6 +234,7 @@ struct NotificationPreferences: View {
           "preferences": .object([
             "disabled": .array(disabled.sorted().map(Value.string)),
             "muted": .array(muted.sorted().map(Value.string)),
+            "messageSound": .bool(messageSound), "supportSound": .bool(supportSound),
             "announcementMarketing": .bool(marketingAlerts),
             "language": .string(language), "offset": .number(offset), "quietStart": .number(start),
             "quietEnd": .number(end),
@@ -203,7 +244,7 @@ struct NotificationPreferences: View {
       #if FCP_DESK
         if model.sheet == .noticeSettings { model.sheet = .notices }
       #elseif os(macOS)
-        if navigation.stack.last == .noticeSettings { navigation.stack.removeLast() }
+        model.back(from: .tool(.noticeSettings))
       #else
         dismiss()
       #endif
@@ -218,8 +259,8 @@ struct NotificationPreferences: View {
   }
   private func bot(_ removing: Bool) async {
     guard !busy else { return }
-    busy = true
-    defer { busy = false }
+    operation = .telegram
+    defer { operation = nil }
     let generation = model.sessionGeneration
     do {
       let result = try await model.api.call(

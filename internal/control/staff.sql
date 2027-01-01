@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS staff_sessions (
  digest text PRIMARY KEY, staff_id text NOT NULL REFERENCES staff, public_key bytea NOT NULL, expires bigint NOT NULL
 );
 ALTER TABLE staff_sessions ADD COLUMN IF NOT EXISTS renew_until bigint NOT NULL DEFAULT 0;
+ALTER TABLE staff_sessions ADD COLUMN IF NOT EXISTS desk_app boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS staff_session_owner ON staff_sessions(staff_id);
 CREATE TABLE IF NOT EXISTS audit_events (
  id text PRIMARY KEY, occurred timestamptz NOT NULL DEFAULT clock_timestamp(), actor text NOT NULL, role text NOT NULL,

@@ -82,8 +82,17 @@ func (s *Supervisor) Reconcile(parent context.Context) (api.Observation, error) 
 	o.Reason = "config"
 	start := time.Now()
 	report := func() (api.Observation, error) {
+		var active *[]string
 		if s.current.alive() {
 			o.Applied = s.last.Revision
+			var sessions []api.EntrySessions
+			if node := s.current.node; node != nil && (h.Port != 0 || d.DevicePresence) {
+				var grants []string
+				sessions, grants = node.Snapshot(d.DevicePresence)
+				if d.DevicePresence {
+					active = &grants
+				}
+			}
 			if h.Port != 0 {
 				st := &api.ServiceStats{}
 				if o.Applied == o.Desired {
@@ -102,8 +111,7 @@ func (s *Supervisor) Reconcile(parent context.Context) (api.Observation, error) 
 					st.Failed = c.Failed
 					st.Dropped = c.Dropped
 				}
-				if node := s.current.node; node != nil {
-					sessions := node.Sessions()
+				if s.current.node != nil {
 					st.Sessions = &sessions
 					for _, b := range sessions {
 						st.Active += b.Active
@@ -112,7 +120,7 @@ func (s *Supervisor) Reconcile(parent context.Context) (api.Observation, error) 
 				o.Stats = st
 			}
 		}
-		return o, h.Remote.Do(parent, "POST", "/v1/agent/status", o, nil)
+		return o, h.Remote.Do(parent, "POST", "/v1/agent/status", api.AgentReport{Observation: o, ActiveGrants: active}, nil)
 	}
 	if s.current.alive() && s.last.Revision == d.Revision {
 		if err := h.probe(parent, s.current); err == nil {

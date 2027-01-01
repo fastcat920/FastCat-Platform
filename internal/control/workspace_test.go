@@ -9,6 +9,24 @@ import (
 	"time"
 )
 
+func TestWorkspaceTaskPriority(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	noticeExec(t, f, `INSERT INTO audit_events(id,actor,role,action,outcome,occurred)
+  SELECT 'dashboard-test-'||n, 'manager', 'manager', 'POST /v1/admin/maintenance/apply',
+    CASE WHEN n=1 THEN 'failed' ELSE 'ok' END, to_timestamp(n)
+  FROM generate_series(1,12) n`)
+	var data struct {
+		Tasks []struct {
+			ID, Result string
+			Total      int
+		}
+	}
+	must(t, f.admin.Do(t.Context(), "POST", "/v1/admin/workbench", map[string]int64{"from": 1, "until": 12}, &data))
+	expect(t, len(data.Tasks) == 11 && data.Tasks[0].Total == 11 && data.Tasks[0].ID == "dashboard-test-11" && data.Tasks[10].Result == "failed", "chronological task feed changed: %+v", data)
+	must(t, f.admin.Do(t.Context(), "POST", "/v1/admin/workbench", map[string]any{"from": 1, "until": 12, "task_preview": true}, &data))
+	expect(t, len(data.Tasks) == 5 && data.Tasks[0].Total == 11 && data.Tasks[0].Result == "failed" && data.Tasks[1].ID == "dashboard-test-11", "task preview has wrong order or scope: %+v", data)
+}
+
 func TestWorkspaceJobIsolation(t *testing.T) {
 	f := newFixture(t, time.Minute)
 	ctx := t.Context()
@@ -19,7 +37,7 @@ func TestWorkspaceJobIsolation(t *testing.T) {
 		name string
 		size int
 	}{
-		{"manager", 47}, {"operator", 8}, {"finance", 5}, {"support", 7}, {"ops", 15}, {"publisher", 7},
+		{"manager", 51}, {"operator", 8}, {"finance", 5}, {"support", 7}, {"ops", 15}, {"publisher", 7},
 	} {
 		staff, _ := f.staffAccount(t, r.name, r.name)
 		var m menu
@@ -28,6 +46,9 @@ func TestWorkspaceJobIsolation(t *testing.T) {
 		for _, p := range m.Pages {
 			expect(t, !seen[p], "duplicate %s", p)
 			seen[p] = true
+		}
+		for _, key := range []string{"systemJobs", "backups", "deviceStats", "assistance"} {
+			expect(t, seen[key] == (r.name == "manager"), "%s system access %s", r.name, key)
 		}
 		expect(t, !seen["site"], "retired site editor visible")
 		expect(t, !seen["domains"] && !seen["costs"], "%s has retired cloud pages", r.name)

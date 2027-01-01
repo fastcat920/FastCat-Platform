@@ -34,13 +34,20 @@ const profile = {
 }
 const base = '/v1/admin/support/'
 let filters = []
+const devices = ['iOS', 'Android'].map((platform, i) => ({
+  target: String(i + 1).repeat(48),
+  platform,
+  seen: 1798290000,
+}))
+let grant
+const requests = []
 const { page, browser, login, button, failures } = await supportPage(['desk'], (path, req, ok, fail) => {
   const p = path.slice(base.length)
   if (p === 'heartbeat' || p === 'duty')
     return ok({
       allowed: true,
       active: true,
-      capabilities: ['orders', 'profile'],
+      capabilities: ['orders', 'profile', 'diagnose'],
       settings: { mode: 'on', capacity: 2 },
     })
   if (p === 'queue') return ok({ items: [thread], total: 1, counts: { open: 1, mine: 1 } })
@@ -61,6 +68,36 @@ const { page, browser, login, button, failures } = await supportPage(['desk'], (
       more: false,
     })
   if (p === 'presence' || p === 'read') return ok(true)
+  if (p === 'member-chat/assist') {
+    const { action, round, scope, key, target, operation, request } = req.postDataJSON()
+    if (round !== thread.round) return fail()
+    if (action === 'request') {
+      if (
+        !key ||
+        target !== devices[1].target ||
+        scope !== 'repair' ||
+        operation !== 'refresh_routes' ||
+        grant
+      )
+        return fail()
+      requests.push(key)
+      grant = {
+        id: 'demo',
+        target,
+        state: 'pending',
+        scope,
+        operation,
+        name: '客服',
+        title: '刷新线路列表 · 等待确认',
+        explanation: '请用户在设备上确认。',
+        expires: 1798290300,
+      }
+    } else if (action === 'cancel') {
+      if (!grant || request !== grant.id) return fail()
+      grant = null
+    } else if (action !== 'state') return fail()
+    return ok({ now: 1798290000, devices, scopes: ['basic', 'deep', 'repair'], grants: grant ? [grant] : [] })
+  }
   if (p === 'member-chat/context')
     return ok({
       channel: 'client',
@@ -86,8 +123,7 @@ const { page, browser, login, button, failures } = await supportPage(['desk'], (
       messages: [{ seq: 6, at: 14, text: '历史咨询内容', source: 'human' }],
       more: false,
     })
-  if (p === 'ai/retrieve')
-    return ok([{ name: '接入指南', body: '请检查网络', chunk: 1, document: 'd1' }])
+  if (p === 'ai/retrieve') return ok([{ name: '接入指南', body: '请检查网络', chunk: 1, document: 'd1' }])
   if (p === 'reply-categories') return ok(['连接问题'])
   if (p === 'snippets') {
     filters = req.postDataJSON().conditions
@@ -105,7 +141,13 @@ try {
   await page.getByText('Safari 18.2').waitFor()
   await page.getByText('macOS', { exact: true }).waitFor()
   await page.evaluate(() => {
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (s) => { window.copiedEmail = s } } })
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (s) => {
+          window.copiedEmail = s
+        },
+      },
+    })
   })
   await page.getByRole('button', { name: '复制邮箱' }).click()
   assert.equal(await page.evaluate(() => window.copiedEmail), profile.email)
@@ -116,6 +158,26 @@ try {
     .evaluateAll((nodes) => nodes.map((n) => n.getBoundingClientRect().top))
   assert.equal(new Set(ys).size, 1)
   if (process.env.FCP_DESK_PREVIEW) await page.screenshot({ path: process.env.FCP_DESK_PREVIEW })
+  const assist = page.getByRole('dialog', { name: '远程协助' })
+  await page.locator('.deskContextPane').getByRole('button', { name: '远程协助' }).click()
+  const choose = assist.getByRole('combobox')
+  await choose.waitFor()
+  assert.equal(await choose.inputValue(), '')
+  const refresh = assist
+    .locator('.assistRow')
+    .filter({ hasText: '刷新线路列表' })
+    .getByRole('button', { name: '请求授权' })
+  assert.ok(await refresh.isDisabled())
+  await choose.selectOption(devices[1].target)
+  await refresh.click()
+  await assist.getByText(/222222.*等待确认/).waitFor()
+  assert.equal(await assist.locator('button:enabled').filter({ hasText: '请求授权' }).count(), 0)
+  await assist.getByRole('button', { name: '停止协助' }).click()
+  await assist.getByText(/222222.*等待确认/).waitFor({ state: 'hidden' })
+  assert.equal(requests.length, 1)
+  assert.equal(grant, null)
+  await page.keyboard.press('Escape')
+  await assist.waitFor({ state: 'hidden' })
   await button('历史').click()
   await page.getByText('历史咨询内容').waitFor()
   await button('知识').click()

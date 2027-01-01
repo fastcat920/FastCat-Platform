@@ -165,7 +165,7 @@ func (s *Server) sendMail(ctx context.Context, key string, msg any) error {
 
 func (s *Server) queueReminders(ctx context.Context) error {
 	_, err := s.DB.Exec(ctx, `WITH due AS (
- SELECT a.id,k.kind,k.cycle FROM accounts a JOIN plans p ON a.plan_id=p.id CROSS JOIN mail_channel m
+ SELECT a.id,k.kind,k.cycle FROM accounts a JOIN account_plans p ON p.account_id=a.id CROSS JOIN mail_channel m
  CROSS JOIN LATERAL (VALUES ('expire',a.expires,a.expires<=$1::bigint+86400),('traffic',a.period,a.used::numeric*100>=(p.quota+a.bonus_bytes)::numeric*95 AND a.used<(p.quota+a.bonus_bytes))) k(kind,cycle,needed)
  WHERE m.enabled AND m.settings->>k.kind='true' AND a.closed_at=0 AND NOT a.suspended AND a.expires>$1 AND k.needed
  AND NOT EXISTS(SELECT FROM notification_rules n WHERE n.kind=CASE k.kind WHEN 'expire' THEN 'plan.expiring' ELSE 'traffic.low' END)

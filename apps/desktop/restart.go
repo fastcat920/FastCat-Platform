@@ -25,10 +25,9 @@ func (a *app) resumeConnection() (page, error) {
 		return keep, nil
 	}
 	var r struct {
-		State  state
-		Retry  int
-		Mode   string
-		System bool
+		State state
+		Retry int
+		Mode  string
 	}
 	err := a.call("updateReconnect", nil, &r)
 	if err != nil {
@@ -54,7 +53,7 @@ func (a *app) resumeConnection() (page, error) {
 	a.status = r.State
 	a.selected, a.group = r.State.PreferredLine, r.State.PreferredGroup
 	a.fullTunnel = r.Mode == "tun"
-	a.adapter, a.system = a.fullTunnel || r.Mode == "adapter", r.System
+	a.adapter = a.fullTunnel || r.Mode == "adapter"
 	if a.page == "home" {
 		p, e := a.home()
 		p.notice = tr("已恢复连接")

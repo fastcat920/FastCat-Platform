@@ -54,6 +54,31 @@ iOS 15 使用单栏导航、原生列表下拉刷新、系统相册选择器和 
 
 正式发布前，分别在 iOS 15、macOS 12 和 tvOS 17 上安装并启动。iOS 和 Apple TV 需验证系统 VPN 授权、连通与断开，iOS 还需验证真机扫码、相册和客服会话。Mac 需覆盖 Intel 和 Apple Silicon 的系统代理设置与恢复。新版模拟器上的兼容分支测试单独记录。
 
+## iOS 用户端按钮
+
+在 SwiftUI 的 `Button` 上使用 `.fcAction`。配色表达操作含义，尺寸由按钮所在位置决定。表单导航行、系统确认框和首页连接按钮保留各自的交互方式。
+
+| 场景 | 默认可见高度 | 用法 |
+| --- | --- | --- |
+| 购买、续费、提交订单 | 48 pt | `.fcAction(.primary)` |
+| 同行的次要操作，如开启新周期 | 48 pt | `.fcAction(.secondary)` |
+| 发送验证码、兑换 | 40 pt | `.fcAction(.secondary, size: .medium)` |
+| 复制、重试、编辑 | 32 pt | `.fcAction(.neutral, size: .small)` |
+| 消息、客服、刷新、关闭 | 44 pt | `.buttonStyle(FCIconButton())`，提供可读的操作名称 |
+| 模式切换 | 40 pt | `FCSegmentedPicker` |
+
+- 默认字号下使用表中高度。触控范围至少 44 × 44 pt。大字号或长文案可换行增高。
+- 卡片内边距 16 pt。并排操作用 `FCButtonGroup`，等宽、间隔 12 pt。空间不足时减少列数，超大字号和 iOS 15 使用单列。图标与文字间隔 8 pt。
+- 需要确认的移除和取消订单操作保留 `role: .destructive` 和原有确认流程。异步操作传入 `loading:`，加载期间保持尺寸并禁止重复点击。
+- 模拟器回归工程只引用客户端按钮和语言文件。它使用独立应用标识，点击不会产生订单或调用 VPN 服务。将 `FCP_IOS_SIM` 设为 iOS 17 或更新版本的 iPhone 模拟器 UDID 后，在仓库根目录运行以下命令。
+
+```sh
+xcodegen generate --spec labs/apple/Buttons/project.yml
+xcodebuild -project labs/apple/Buttons/FastCatButtonChecks.xcodeproj \
+  -scheme ButtonChecks -destination "platform=iOS Simulator,id=${FCP_IOS_SIM}" \
+  -derivedDataPath "$PWD/build/Apple-button-checks" -parallel-testing-enabled NO test
+```
+
 ## 生成和发布
 
 在隔离签名环境操作，私钥文件留在那里。初次运行需要一个不存在的新目录。下面的域名是占位示例。

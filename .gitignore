@@ -24,5 +24,9 @@ coverage.out
 *.prof
 *.log
 
-/docs/acceptance-local.json
-/docs/acceptance-native.json
+/apps/android/google-services.json
+/output/playwright/
+__pycache__/
+
+/tests/migration/dart/.dart_tool/
+/tests/migration/dart/pubspec.lock

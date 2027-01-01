@@ -79,6 +79,15 @@ func TestMemberNumberPaging(t *testing.T) {
 	query := api.MemberFilter{Query: "page"}
 	must(t, f.admin.Do(ctx, "POST", "/v1/admin/members/search", query, &first))
 	expect(t, len(first.Members) == 30 && first.Next != "", "missing first page")
+	var summary struct {
+		Total   int
+		Members []api.MemberInfo
+	}
+	filter := map[string]any{"query": "page", "count_only": true}
+	must(t, f.admin.Do(ctx, "POST", "/v1/admin/members/search", filter, &summary))
+	expect(t, summary.Total == 32 && summary.Members == nil, "count only must cover all matching pages")
+	filter["after"] = first.Next
+	expect(t, f.admin.Do(ctx, "POST", "/v1/admin/members/search", filter, nil) != nil, "partial page must not be reported as a full count")
 	query.After = first.Next
 	must(t, f.admin.Do(ctx, "POST", "/v1/admin/members/search", query, &second))
 	expect(t, len(second.Members) == 2 && second.Next == "", "missing second page")

@@ -21,6 +21,15 @@ func (a *app) open(name string) (page, error) {
 		return a.login(name == "register"), nil
 	}
 	if !a.status.Logged {
+		if name == "support" && a.status.Remote.Features.Support && (a.page == "login" || a.page == "support" || a.page == "chat-image") {
+			old := a.page
+			a.page = "support"
+			p, err := a.chat(0)
+			if err != nil && a.page == "support" {
+				a.page = old
+			}
+			return p, err
+		}
 		return a.login(false), nil
 	}
 	switch name {
@@ -47,37 +56,51 @@ func (a *app) open(name string) (page, error) {
 	if name == "store" && a.status.Remote.HideStore || name == "invite" && a.status.Remote.HideInvite {
 		name = "home"
 	}
+	if name == "devices" && a.page != "devices" {
+		a.historyExpanded = false
+	}
 	a.page = name
 	switch name {
-	case "home":
-		return a.home()
-	case "store":
-		return a.store(), nil
+	case "home", "store", "invite", "profile":
+		return a.rootPage(name), nil
 	case "identity":
 		return a.identity(), nil
 	case "wallet":
 		p := a.frame(tr("钱包余额"))
 		p.heading(money(a.overview.Wallet.Balance))
-		p.button(tr("充值"), "deposit")
-		p.button(tr("兑换礼品卡"), "redeem")
-		p.button(tr("礼品卡记录"), "giftHistory")
-		p.button(tr("收支明细"), "history")
-		p.button(tr("返回"), "profile")
+		p.primary(tr("充值"), "deposit")
+		p.groupServiceRows(0)
+		p.menu(tr("收支明细"), "", "history")
+		p.groupServiceRows(len(p.rows) - 1)
+		p.backTo("profile")
 		return p, nil
 	case "validity":
 		p := a.frame(tr("有效邀请"))
 		p.label(tr("受邀人首次完成金额大于零的套餐订单后计为有效，每人只计一次。实际返佣请查看佣金明细。"))
-		p.button(tr("返回"), "invite")
+		p.groupServiceRows(0)
+		p.backTo("invite")
 		return p, nil
-	case "invite":
-		return a.invites(), nil
-	case "profile":
-		return a.profile(), nil
 	case "lines":
-		a.expanded = nil
+		a.resetDirectory()
 		return a.measureRoutes("lines")
 	case "devices":
 		return a.devices(), nil
+	case "traffic":
+		var report trafficReport
+		if err := a.call("traffic", nil, &report); err != nil {
+			if err.Error() == "unauthorized" || a.saved.Session == "" {
+				return page{}, err
+			}
+			p := a.frame(tr("流量明细"))
+			p.err, p.notice = true, message(err)
+			p.button(tr("同步失败，点此重试"), "traffic")
+			p.backTo("profile")
+			return p, nil
+		}
+		return a.trafficPage(report), nil
+	case "version":
+		a.page = "tools"
+		return a.aboutPage("profile"), nil
 	case "coupons":
 		return a.coupons(), nil
 	case "emailChange", "avatar", "closeAccount":
@@ -190,7 +213,7 @@ func (a *app) start() (page, error) {
 	}
 	return a.open(a.page)
 }
-func (a *app) tick() (page, error) {
+func (a *app) tick(chatPreview bool) (page, error) {
 	unchanged := page{keep: true}
 	if a.core == nil {
 		return unchanged, nil
@@ -201,7 +224,7 @@ func (a *app) tick() (page, error) {
 	{
 		var next public
 		if e := a.call("updatePulse", nil, &next); e == nil {
-			changed := next.Features != a.status.Remote.Features || next.HideStore != a.status.Remote.HideStore || next.HideInvite != a.status.Remote.HideInvite || next.Revision != a.status.Remote.Revision || next.UpdateRevision != a.status.Remote.UpdateRevision
+			changed := next.LegacyLogin != a.status.Remote.LegacyLogin || next.Features != a.status.Remote.Features || next.HideStore != a.status.Remote.HideStore || next.HideInvite != a.status.Remote.HideInvite || next.Revision != a.status.Remote.Revision || next.UpdateRevision != a.status.Remote.UpdateRevision
 			a.status.Remote = next
 			if a.page != "update" && a.promptUpdate(now) {
 				return a.updatePage(), nil
@@ -248,7 +271,7 @@ func (a *app) tick() (page, error) {
 	if !a.status.Logged && a.page == "qr" && a.challenge != "" {
 		return a.claim()
 	}
-	if !a.status.Logged {
+	if !a.status.Logged && (a.page != "support" || !a.status.Remote.Features.Support || a.chatSnapshot.ID == "") {
 		return unchanged, nil
 	}
 	previous := a.status
@@ -262,12 +285,19 @@ func (a *app) tick() (page, error) {
 	if a.status.Remote.Features.Support {
 		var thread api.Thread
 		if e := a.call("supportStatus", nil, &thread); e != nil {
-			if a.saved.Session == "" {
+			// A visitor never has a saved account session. Transient network
+			// errors should keep their conversation and unsent draft in place.
+			if a.page == "login" && a.saved.Session == "" {
 				return a.open("login")
 			}
+			if a.page == "support" {
+				return page{}, e
+			}
 		} else {
-			a.unread = thread.Unread
-			if a.page == "support" && chatChanged(a.chatSnapshot, thread) {
+			if a.status.Logged {
+				a.unread = thread.Unread
+			}
+			if a.page == "support" && (chatPreview || chatChanged(a.chatSnapshot, thread)) {
 				if a.before == 0 && !a.viewingHistory {
 					return a.chat(0)
 				}
@@ -280,6 +310,9 @@ func (a *app) tick() (page, error) {
 			}
 		}
 	}
+	if !a.status.Logged {
+		return unchanged, nil
+	}
 	// A recovered group can switch lines without changing the network version.
 	routeChanged := previous.RouteMode != a.status.RouteMode || previous.Line != a.status.Line || previous.Name != a.status.Name || previous.Connected != a.status.Connected || previous.Recovering != a.status.Recovering
 	if a.page == "lines" && routeChanged {
@@ -289,6 +322,9 @@ func (a *app) tick() (page, error) {
 		fresh, err := a.home()
 		fresh.notice = unchanged.notice
 		return fresh, err
+	}
+	if routeChanged {
+		a.patchRoots(&unchanged, "home")
 	}
 	return unchanged, nil
 }
@@ -307,10 +343,28 @@ func (a *app) claim() (page, error) {
 	return a.open("home")
 }
 func (a *app) handle(ev event) (page, error) {
+	// Cached tab switches are synchronous on the UI thread. Adopt the visible
+	// root before routing a toolbar action, heartbeat or account refresh.
+	if ev.origin != "" && ev.origin != a.page && a.allowedRoot(a.page) && a.allowedRoot(ev.origin) {
+		a.page = ev.origin
+
+	}
 	op, arg, _ := strings.Cut(ev.action, ":")
+	if op == "full-tunnel" || op == "adapter" {
+		if a.page != "home" || !a.canChangeTransport(op) {
+			return page{keep: true}, nil
+		}
+		if op == "full-tunnel" {
+			return a.saveTransport(yn(a.fullTunnel, "proxy", "tun"))
+		}
+		return a.saveTransport(yn(a.adapter, "proxy", "adapter"))
+	}
+	if op == "@homePreview" {
+		return a.previewSlide(arg)
+	}
 	if !a.restoreAt.IsZero() {
 		switch op {
-		case "cancel-restore", "connect", "disconnect", "routing-mode", "full-tunnel", "adapter", "system", "choose", "group", "global", "logout", "install-file":
+		case "cancel-restore", "connect", "disconnect", "routing-mode", "choose", "group", "global", "logout", "install-file":
 			a.restoreAt = time.Time{}
 			if e := a.call("updateDiscard", nil, nil); e != nil {
 				return page{}, e
@@ -322,7 +376,7 @@ func (a *app) handle(ev event) (page, error) {
 	}
 	if op == "@presence" {
 		thread, visible := ev.fields["thread"], ev.fields["visible"] == "true"
-		if thread != "" && a.status.Logged && a.chatSnapshot.ID == thread && (!visible || (a.page == "support" && a.before == 0)) {
+		if thread != "" && (a.status.Logged || a.status.Remote.Features.Support) && a.chatSnapshot.ID == thread && (!visible || (a.page == "support" && a.before == 0)) {
 			if seq, _ := strconv.ParseInt(ev.fields["seq"], 10, 64); visible && seq > a.chatSnapshot.Seen && seq == a.visibleSeq {
 				if err := a.call("supportRead", api.ChatRead{Thread: thread, Seq: seq}, nil); err == nil {
 					a.chatSnapshot.Seen = seq
@@ -371,7 +425,8 @@ func (a *app) handle(ev event) (page, error) {
 		for _, opt := range [][2]string{{"system", tr("跟随系统")}, {"zh", "简体中文"}, {"en", "English"}} {
 			p.button(yn(a.locale == opt[0], "✓  ", "")+opt[1], "set-language:"+opt[0])
 		}
-		p.button(tr("返回"), a.page)
+		p.groupServiceRows(0)
+		p.backTo(a.page)
 		return p, nil
 	case "set-language":
 		if a.page != "login" && a.page != "profile" && a.page != "tools" {
@@ -389,6 +444,10 @@ func (a *app) handle(ev event) (page, error) {
 			return a.toolMenu(), nil
 		}
 		return a.profile(), nil
+	case "@tab":
+		return a.enterTab(arg)
+	case "@tabRefresh":
+		return a.refreshTab()
 	case "@restore":
 		return a.resumeConnection()
 	case "@start":
@@ -396,7 +455,7 @@ func (a *app) handle(ev event) (page, error) {
 	case "@tick":
 		a.viewingHistory = f["history"] == "true"
 		a.idle = f["idle"] == "true"
-		p, err := a.tick()
+		p, err := a.tick(ev.chatPreview)
 		a.viewingHistory = false
 		a.idle = false
 		if p.installing {
@@ -429,11 +488,15 @@ func (a *app) handle(ev event) (page, error) {
 		if a.page != "lines" || !a.status.Logged || (op == "@latency") != a.latency.Running {
 			return hold, nil
 		}
-		return a.measureRoutes(op)
+		return a.measureRoutes(ev.action)
 	case "@networkSync":
+		menuChanged := false
 		if f["force"] == "true" && a.core != nil {
 			var next public
 			if a.call("foreground", nil, &next) == nil {
+				prev := a.status.Remote
+				menuChanged = a.allowedRoot(a.page) && (prev.HideStore != next.HideStore ||
+					prev.HideInvite != next.HideInvite || prev.Features.Support != next.Features.Support)
 				a.status.Remote = next
 				if a.page == "update" {
 					if next.Update != nil {
@@ -449,6 +512,13 @@ func (a *app) handle(ev event) (page, error) {
 		p, err := a.syncLines(f["force"] == "true")
 		if err != nil {
 			return p, err
+		}
+		if menuChanged && p.keep && a.status.Logged {
+			if !a.allowedRoot(a.page) {
+				p = a.rootPage("home")
+			} else {
+				p = a.rootPage(a.page)
+			}
 		}
 		return a.noticeTick(p)
 	case "update-settings", "update-pref":
@@ -527,6 +597,31 @@ func (a *app) handle(ev event) (page, error) {
 	case "return":
 		a.accepted = nil
 		return a.open(yn(a.status.Logged, "home", "login"))
+	case "guide", "guideBrowser":
+		if !a.status.Logged || a.page != "content" || arg == "" {
+			return hold, bad
+		}
+		for _, doc := range a.documents {
+			if doc.Kind == "guide" && doc.ID == arg {
+				if op == "guideBrowser" {
+					return hold, a.openGuide(doc)
+				}
+				return a.guidePage(doc), nil
+			}
+		}
+		return hold, errors.New("not_found")
+	case "moreTraffic":
+		if a.page != "traffic" || !a.status.Logged {
+			return hold, bad
+		}
+		return a.moreTraffic(), nil
+	case "moreOrders":
+		if a.page != "orders" || !a.status.Logged {
+			return hold, bad
+		}
+		return a.moreOrders(true)
+	case "receipt", "receiptBack", "orderList", "receiptRefresh", "receiptCancel", "receiptMethod", "receiptPay", "receiptOpen":
+		return a.receiptAction(op, arg)
 	case "site":
 		if len(a.status.Remote.Sites) > 0 {
 			return hold, site(a.status.Remote.Sites[0])
@@ -537,13 +632,20 @@ func (a *app) handle(ev event) (page, error) {
 	case "terms":
 		return hold, site(a.status.Remote.Terms)
 	case "logout":
-		return a.confirmAction(tr("退出登录？"), tr("本机连接将断开，设备名额会保留。"), yn(a.page == "update", "update", "profile"), "logout", nil), nil
+		return a.confirmAction(tr("退出登录？"), tr("本机将断开连接。退出成功后释放设备名额。"), yn(a.page == "update", "update", "profile"), "logout", nil), nil
 	case "yes":
 		v := a.confirm
 		if a.page != "confirm" || v == nil {
 			return hold, bad
 		}
-		if e := a.call(v.op, v.args, nil); e != nil {
+		var reply any
+		var logout struct {
+			Unconfirmed bool `json:"logout_unconfirmed"`
+		}
+		if v.op == "logout" {
+			reply = &logout
+		}
+		if e := a.call(v.op, v.args, reply); e != nil {
 			if v.op == "redeem" && e.Error() == "reconfirm" {
 				a.confirm = nil
 				p, _ := a.open("redeem")
@@ -555,12 +657,28 @@ func (a *app) handle(ev event) (page, error) {
 		a.confirm = nil
 		if a.saved.Session == "" {
 			a.reset()
-			return a.login(false), nil
+			p := a.login(false)
+			if logout.Unconfirmed {
+				p.notice = tr("本机已退出，暂未确认名额释放。可在官网或其他设备上移除本机。")
+			}
+			return p, nil
 		}
 		if v.op == "redeem" {
 			p, e := a.open("wallet")
 			p.notice = tr("礼品卡已兑换")
 			return p, e
+		}
+		if v.op == "cancel" && v.back == "receiptBack" {
+			order := a.orderList.current
+			order.State, order.CheckoutURL = "cancelled", ""
+			return a.showReceipt(order, nil), nil
+		}
+		if v.op == "revoke" {
+			p, err := a.open("devices")
+			if err == nil && !p.err {
+				p.notice = tr("设备已移除")
+			}
+			return p, err
 		}
 		return a.open(v.back)
 	case "disconnect":
@@ -584,9 +702,34 @@ func (a *app) handle(ev event) (page, error) {
 		}
 		hold.notice = tr("验证码已发送")
 		return hold, nil
-	case "signin", "signup":
+	case "forget-login":
+		return hold, a.saveLogin("", "")
+	case "signin", "signup", "legacy-signin":
+		if f["agree"] != "yes" {
+			hold.notice = tr("我已阅读并同意") + " " + tr("隐私政策") + " " + tr("和") + " " + tr("服务条款")
+			return hold, nil
+		}
+		if op == "legacy-signin" {
+			if a.page != "login" {
+				return hold, bad
+			}
+			old := readOldAppLogin(a.legacyFile())
+			if old != "" {
+				e := a.call("legacyLogin", map[string]string{"credential": old}, &a.status)
+				if e == nil {
+					return a.open("home")
+				}
+				if e.Error() != "unauthorized" {
+					return hold, e
+				}
+			}
+			a.legacyUnavailable = true
+			p := a.login(false)
+			p.notice = tr("旧版登录已失效，请使用邮箱和密码登录。")
+			return p, nil
+		}
 		args := api.Signup{Email: strings.TrimSpace(f["email"]), Password: f["password"], Invite: strings.TrimSpace(f["invite"])}
-		if !strings.Contains(args.Email, "@") || len(args.Password) < 10 {
+		if !strings.Contains(args.Email, "@") || args.Password == "" || op == "signup" && len(args.Password) < 10 {
 			return page{}, bad
 		}
 		if op == "signup" {
@@ -598,8 +741,24 @@ func (a *app) handle(ev event) (page, error) {
 		if e := a.call("login", args, &a.status); e != nil {
 			return page{}, e
 		}
-		return a.open("home")
+		var storageErr error
+		if op == "signin" {
+			if f["remember"] == "yes" {
+				storageErr = a.saveLogin(args.Email, args.Password)
+			} else {
+				storageErr = a.saveLogin("", "")
+			}
+		}
+		p, err := a.open("home")
+		if storageErr != nil && err == nil {
+			p.notice = message(storageErr)
+		}
+		return p, err
 	case "qr":
+		if a.page != "qr" && f["agree"] != "yes" {
+			hold.notice = tr("我已阅读并同意") + " " + tr("隐私政策") + " " + tr("和") + " " + tr("服务条款")
+			return hold, nil
+		}
 		var q api.QR
 		if e := a.call("qr", nil, &q); e != nil {
 			return page{}, e
@@ -615,7 +774,7 @@ func (a *app) handle(ev event) (page, error) {
 		p.button(tr("密码登录"), "login")
 		return p, nil
 	case "connect":
-		e := a.call("connect", map[string]any{"line": a.selected, "group": a.group, "mode": a.transportMode(), "system": a.system && !a.lab && !a.adapter}, &a.status)
+		e := a.call("connect", a.connectionArgs(), &a.status)
 		if e != nil {
 			return a.connectionFailure(e)
 		}
@@ -634,21 +793,13 @@ func (a *app) handle(ev event) (page, error) {
 		}
 		a.status.RouteMode = mode
 		return a.home()
-	case "full-tunnel":
-		if !a.lab && !a.status.Connected {
-			return a.saveTransport(yn(a.fullTunnel, "proxy", "tun"))
+	case "route-search", "route-clear":
+		if op == "route-search" {
+			arg = strings.TrimSpace(f["query"])
+		} else {
+			arg = ""
 		}
-		return a.home()
-	case "adapter":
-		if !a.lab && !a.status.Connected && !a.fullTunnel {
-			return a.saveTransport(yn(a.adapter, "proxy", "adapter"))
-		}
-		return a.home()
-	case "system":
-		if !a.lab && !a.adapter && !a.status.Connected {
-			return a.saveTransport(yn(a.system, "proxy", "system"))
-		}
-		return a.home()
+		return a.directoryAction("search", arg)
 	case "fold":
 		return a.directoryAction(op, arg)
 	case "choose", "group":
@@ -664,21 +815,31 @@ func (a *app) handle(ev event) (page, error) {
 		return a.recipients(n)
 	case "advance":
 		return a.confirmAction(tr("提前开启新周期？"), tr("本周期会立即结束，剩余流量不结转。"), "home", "advance", api.PeriodChange{Period: a.overview.Account.Period, Key: nonce()}), nil
+	case "devices-history":
+		if a.page != "devices" || !a.status.Logged {
+			return hold, bad
+		}
+		a.historyExpanded = !a.historyExpanded
+		p := a.devices()
+		p.preserveScroll = true
+		return p, nil
 	case "remove":
+		if !a.status.Logged || a.page != "devices" {
+			return hold, bad
+		}
 		for _, d := range a.overview.Devices {
-			if d.ID != arg || arg == "" {
+			if deviceRemoved(d) || d.ID != arg || arg == "" {
 				continue
 			}
-			title := tr("移除设备？")
-			body := fmt.Sprintf(tr("移除 %s 后，该设备将退出登录并失去连接权限。"), deviceName(d)+" · "+deviceRef(d.ID))
+			body := strings.ReplaceAll(tr("移除 \"{0}\"?"), "{0}", deviceName(d))
 			if d.Current {
-				title, body = tr("移除本机？"), tr("移除本机后，将退出登录并断开连接。")
+				body = tr("这台设备是当前登录设备，移除后会立即退出登录。")
 			}
-			return a.confirmAction(title, body, "devices", "revoke", map[string]string{"id": arg}), nil
+			p := a.confirmAction(tr("移除设备"), body, "devices", "revoke", map[string]string{"id": arg})
+			p.rows[1].text = tr("移除")
+			return p, nil
 		}
 		return hold, bad
-	case "cancel":
-		return a.confirmAction(tr("取消订单？"), tr("此订单将无法继续支付。"), "orders", "cancel", map[string]string{"id": arg}), nil
 	case "submit":
 		return a.submit(arg, f)
 	case "markNews":
@@ -713,48 +874,55 @@ func (a *app) handle(ev event) (page, error) {
 		return a.estimate(cart)
 	case "period", "coupon", "checkout":
 		return a.checkoutAction(op, arg)
-	case "pay":
-		var order api.Order
-		if e := a.call("pay", map[string]string{"id": arg}, &order); e != nil {
-			return page{}, e
-		}
-		if order.State != "paid" && order.CheckoutURL != "" {
-			a.code = order.CheckoutURL
-			a.page = "pay"
-			p := a.frame(tr("继续支付"))
-			p.qr(a.code)
-			p.primary(tr("打开收银台"), "payment")
-			p.button(tr("刷新订单"), "orders")
-			return p, nil
-		}
-		return a.open("orders")
-	case "payment":
-		return hold, site(a.code)
-	case "rate-chat":
-		return a.rateChat(arg, f["score-"+arg])
 	case "chat-human":
 		return a.requestHuman()
 	case "send":
+		if !a.activeChat() {
+			return hold, bad
+		}
 		return a.send(f)
 	case "earlier":
+		if !a.activeChat() {
+			return hold, bad
+		}
 		before, _ := strconv.ParseInt(arg, 10, 64)
 		return a.chat(before)
 	case "image":
+		if !a.activeChat() {
+			return hold, bad
+		}
 		var photo api.ChatPhoto
 		if e := a.call("supportImage", map[string]string{"id": arg}, &photo); e != nil {
 			return page{}, e
 		}
 		a.page = "chat-image"
-		p := a.frame(tr("会话图片"))
-		p.picture(photo.Image)
-		p.button(tr("返回会话"), "support")
+		p := a.frame(tr("附件"))
+		if photo.Type == "text/plain" {
+			p.label(string(photo.Image))
+		} else {
+			p.picture(photo.Image)
+		}
+		p.backTo("support")
 		return p, nil
+	case "assist-view":
+		return a.remoteView(arg)
+	case "assist-decide":
+		return a.remoteChoice(arg)
 	case "consent":
+		if !a.status.Logged || !a.activeChat() {
+			return hold, bad
+		}
 		parts := strings.Split(arg, ":")
 		if len(parts) != 3 {
 			return hold, bad
 		}
 		n, _ := strconv.ParseInt(parts[2], 10, 64)
+		t := a.chatSnapshot
+		if a.page != "support" || !t.Assigned || t.Closed || t.OwnerID != parts[1] ||
+			(n > 0 && (parts[0] == "diagnose" && t.DiagnoseUntil > time.Now().Unix() ||
+				parts[0] == "refresh" && t.RefreshUntil > time.Now().Unix())) {
+			return hold, nil
+		}
 		text := yn(n == 0, tr("撤销当前客服权限。"), tr("仅授权当前客服 5 分钟，允许")+yn(parts[0] == "refresh", tr("刷新一次线路，不更换线路。"), tr("查看诊断摘要。")))
 		return a.confirmAction(tr("客服授权"), text, "support", "supportConsent", api.Consent{Thread: a.chatSnapshot.ID, Scope: parts[0], Owner: parts[1], Seconds: n}), nil
 	}

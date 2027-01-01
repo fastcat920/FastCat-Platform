@@ -140,6 +140,12 @@ struct DeskCustomer: View {
             Label(tr("继续接待"), systemImage: "bubble.left.and.bubble.right")
           }
         }
+        if model.capabilities.contains("diagnose"), info["member"].flag,
+          let chat = model.verifiedChat(route.id), chat["mine"].flag, !chat["closed"].flag {
+          NavigationLink {
+            RemoteAssistance(api: model.api, thread: route.id, round: chat["round"].int)
+          } label: { Label(tr("远程协助"), systemImage: "checkmark.shield") }
+        }
         if canRead {
           Picker(tr("客户资料"), selection: $history) {
             Text(tr("客户资料")).tag(false)

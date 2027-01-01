@@ -37,7 +37,7 @@
 | 按顺序尝试 | 按界面顺序尝试外部渠道，前一个明确失败或跳过后再换渠道。成功受理后停止 | 支付成功、普通业务提醒 |
 | 未读再提醒 | 保留站内记录，延迟后仍未读才追加外部提醒。后续渠道再次检查已读时间 | 套餐快到期、等待回复 |
 
-选择推送时同时保存可打开的站内消息。亮屏或锁屏提醒仅显示通用文字，应用打开后用当前签名会话读取具体消息。收件群组仅可用于管理员事件，不参与个人账号的已读判断。按顺序尝试和未读再提醒遇到外部结果未知时会停止后续外部渠道，先在发送记录核对。
+选择推送时同时保存可打开的站内消息。系统提醒默认使用通用文字，支持预览的 iOS 聊天推送按本机选择显示摘要。应用打开后用当前签名会话读取具体消息。收件群组仅可用于管理员事件，不参与个人账号的已读判断。按顺序尝试和未读再提醒遇到外部结果未知时会停止后续外部渠道，先在发送记录核对。
 
 ## 默认行为与联动
 
@@ -93,17 +93,26 @@
 
 | 客户端 | 配置与检查 |
 | --- | --- |
-| iOS、macOS、tvOS | 使用匹配的签名和推送授权，以 `FCP_PUSH=1` 构建。使用默认移动端标识时服务端按平台选择项目对应的 topic。自定义标识需另行核对签名与 topic。tvOS 使用角标和应用内列表 |
-| Android | 使用 `FCP_ANDROID_FIREBASE` 指向与包名匹配的 Firebase 客户端配置。服务账号文件仅由服务端管理。应用内允许通知并授予系统权限 |
+| iOS | 签名真机包默认启用 APNs。正式接入时核对后台的用户端和客服端 Topic、签名权限及设备注册状态。 |
+| macOS、tvOS | 使用匹配的签名和推送授权，以 `FCP_PUSH=1` 构建。使用默认移动端标识时服务端按平台选择项目对应的 topic。自定义标识需另行核对签名与 topic。tvOS 使用角标和应用内列表 |
+| Android | 默认读取 `apps/android/google-services.json`，正式版和调试版均使用 `com.fastcat.app`。可用 `FCP_ANDROID_FIREBASE` 指向与包名匹配的 Firebase 客户端配置。服务账号文件仅由服务端管理。应用内允许通知并授予系统权限 |
 | Windows、Linux | 在应用运行期间约每 15 秒同步消息，窗口不在前台时调用系统通知。退出后需其他渠道补充提醒 |
 
 新版签名设备通过 `/v1/account/notifications/push/` 获取推送状态、注册或解绑。已授权的运行中应用可以使用 `POST /v1/account/notifications/sync` 同步未读数与本地提醒。客户端收到 `notification` 后凭消息 ID 加载详情，目标页面从允许的业务入口中选择。未授权系统提醒时仍可手动查看站内消息。需要接入旧版客服推送时使用下文的接口。
+
+### iOS 推送接入与聊天预览
+
+1. 建议先更新面板服务和通知队列处理程序，再更新两款 App。启动迁移只给 `push_devices` 增加默认关闭的 `chat_preview`，无需重建绑定或重新填写密钥。更新前已登记的设备保持通用提醒。
+2. 使用 `bash tools/apple.sh iphoneos` 构建签名用户端，使用 `FCP_DESK=1 bash tools/apple.sh iphoneos` 构建客服端。正常签名接入默认使用 `com.fastcat.platform.mobile` 和 `com.fastcat.platform.desk`。若已有其他签名标识，分别设置 `FCP_MOBILE_BUNDLE_ID` 和 `FCP_DESK_BUNDLE_ID`，并确保面板的两个 APNs Topic 分别匹配。用户端扩展使用主应用标识加 `.PacketTunnel`，不需要 APNs 权限。模拟器和隔离演练默认不注册远程推送，可用 `FCP_PUSH=0` 显式关闭。
+3. 签名后 `tools/verify-ios-push.sh` 核对包标识、签名和描述文件中的 `aps-environment`。Debug 使用 development 和 APNs 沙盒，Release 预期为 production。首次没有授权选择时，真机在登录后向系统请求许可。已在应用内关闭的设备需手动开启。若曾拒绝权限，可在「通知偏好」进入系统设置。
+4. 客户端先读取 `GET .../push/status` 的 `configured.apns`、`apns_topic` 和 `chat_preview_supported`，通道未启用或标识不匹配时提示原因。旧面板未声明预览能力时继续按原格式注册。新客户端与新面板配合时，已授权设备默认开启聊天预览。可在「通知偏好 → 本机通知」切换，变更即时同步，无需再按「保存设置」。若显示未同步提示，设备可能仍按此前设置接收通知。
+5. 两条队列在投递时按设备、会话、轮次和原消息序号取当前有权查看的消息。已读、转交、会话关闭和设备失效仍沿用发送检查。摘要只用于 `aps.alert`，不写入站内消息、通知事件或投递记录。验证码、密码、链接等命中风险过滤时使用通用文字，过滤无法识别所有敏感信息，有保密要求时请关闭预览。前台只更新应用内提示，锁屏显示受系统「显示预览」设置控制。
 
 ### iOS 客服端
 
 客服端在「后台收件箱」查看会话提醒和设置通知偏好、值班状态。消息点击后按当前登录身份重新读取会话队列，只直接打开本人负责的会话。未分配的会话由客服主动接待。已有其他会话草稿时先回到收件箱，避免切换导致草稿丢失。
 
-客服端使用 `/v1/admin/inbox` 和 `/v1/admin/support/push/`，服务端选择「客服 APNs」。该应用默认标识为 `com.fastcat.platform.desk`。按[原生应用手册](native.md)准备公共引导配置和签名后，通过 `FCP_DESK=1 FCP_PUSH=1 bash tools/apple.sh iphoneos` 构建推送版本。调试与正式应用分别核对推送环境和授权文件。
+客服端使用 `/v1/admin/inbox` 和 `/v1/admin/support/push/`，服务端选择「客服 APNs」。签名真机包默认使用 `com.fastcat.platform.desk` 并启用推送。使用其他标识时设置 `FCP_DESK_BUNDLE_ID` 并同步修改客服 APNs 的 Topic。模拟器和隔离测试包沿用 `com.fastcat.support`。同账号同时登录会员端和客服端时，仅接收方在前台查看当前会话才免打扰。按[原生应用手册](native.md)准备公共引导配置和签名后，通过 `FCP_DESK=1 FCP_PUSH=1 bash tools/apple.sh iphoneos` 构建推送版本。调试与正式应用分别核对推送环境和授权文件。
 
 ### 原客服推送接口
 
@@ -118,7 +127,7 @@
 
 注册参数包括 `device_id`、`provider`（`apns` 或 `fcm`）、`token`、`environment`（`production`，iOS 开发签名可用 `sandbox`）、`language`（`zh` 或 `en`）和 `enabled`。用户另传自己打开的 `thread`，客服注册时不指定会话。安装标识使用 16 至 128 位的随机字母数字、短横线或下划线，跨登录保留。同一安装切换账号会替换旧绑定。前台状态传 `device_id`、`foreground` 及正在查看的 `thread`。
 
-客服端通知类型为 `conversation.message`，用户端为 `support.reply`。仅发送通用提醒、会话和消息标识、未读数等必要信息。Android 接收数据消息后由宿主应用显示系统通知。客户端须按 `messageId` 去重，点击通知后先核对登录身份，再通过客服接口加载 `conversationId` 对应的会话。不要使用通知数据直接授权或展示历史消息。
+客服端通知类型为 `conversation.message`，用户端为 `support.reply`。发送会话和消息标识、未读数等必要信息。仅支持且已开启预览的 iOS 设备可以收到聊天摘要。Android 接收数据消息后由宿主应用显示系统通知。客户端须按 `messageId` 去重，点击通知后先核对登录身份，再通过客服接口加载 `conversationId` 对应的会话。不要使用通知数据直接授权或展示历史消息。
 
 ### 原客服推送队列与验收
 

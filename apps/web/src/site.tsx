@@ -1,7 +1,7 @@
 import { richColors } from './rich-colors'
 import Markdown from 'react-markdown'
 import { useSpace, type PageKey } from './workspace'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Monitor, Smartphone } from 'lucide-react'
 import { useApp, useLoad, useTask, Card, Modal, Line } from './ui'
 
@@ -102,12 +102,17 @@ function SettingsEditor({ data }: { data: Settings }) {
   const { notify, reload, api } = useApp()
   const { submit, run, busy } = useTask()
   const [draft, edit] = useState(data.config.urls)
-  const { can, visit } = useSpace()
+  const { can, visit, protect } = useSpace()
   const [confirm, show] = useState<URLs>()
   const changed = (requested: URLs) =>
     Object.entries(origins).filter(([key]) => (requested[key] || '') !== (data.config.urls[key] || ''))
   const restoring = !!confirm && confirm === data.previous
   const saveDiff = changed(draft)
+  useEffect(() => {
+    if (!saveDiff.length) return
+    protect(() => !busy && window.confirm('有未保存的修改，确定放弃并关闭？'))
+    return () => protect(undefined)
+  }, [saveDiff.length, busy, protect])
   const checksByPage: [string, boolean, PageKey, string][] = [
     ['邮件通知渠道', data.mail, 'mail', '邮件通知'],
     ['支付通道', data.payment, 'payments', '支付方式'],
@@ -138,20 +143,31 @@ function SettingsEditor({ data }: { data: Settings }) {
           源地址，不含路径。请先配置域名、证书和入口代理。保存后，新打开的网页、支付链接和安装命令会使用对应地址。
         </p>
         <form className="stack" onSubmit={submit(async () => show(draft))}>
-          <div className="two">
-            {Object.entries(origins).map(([key, name]) => (
-              <label key={key}>
-                {name}
-                <input
-                  type="url"
-                  name={key}
-                  placeholder={location.origin}
-                  value={draft[key] || ''}
-                  onChange={(e) => edit({ ...draft, [key]: e.target.value.trim() })}
-                />
-              </label>
-            ))}
-          </div>
+          {(
+            [
+              ['用户访问', ['website', 'member']],
+              ['业务服务', ['api', 'payment']],
+              ['管理与运维', ['admin', 'agent']],
+            ] as const
+          ).map(([group, keys]) => (
+            <fieldset key={group} className="originGroup">
+              <legend>{group}</legend>
+              <div className="two">
+                {keys.map((key) => (
+                  <label key={key}>
+                    {origins[key]}
+                    <input
+                      type="url"
+                      name={key}
+                      placeholder={location.origin}
+                      value={draft[key] || ''}
+                      onChange={(e) => edit({ ...draft, [key]: e.target.value.trim() })}
+                    />
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          ))}
           <button className="primary" disabled={busy || !saveDiff.length}>
             预览 {saveDiff.length} 项变更
           </button>
@@ -203,6 +219,7 @@ function SettingsEditor({ data }: { data: Settings }) {
                     revision: data.config.revision,
                     urls: confirm,
                   })
+                  edit(confirm)
                   show(undefined)
                   notify(restoring ? '已恢复上一版接入地址' : '已保存部署配置')
                   reload()

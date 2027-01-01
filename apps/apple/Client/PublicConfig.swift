@@ -2,29 +2,24 @@ import SwiftUI
 
 struct PublicConfig: View {
   var showLanguage = true
-  var showLog = false
+  var aboutPage = false
   @EnvironmentObject private var model: Member
   var body: some View {
     #if os(iOS)
       if showLanguage { Section { InterfaceLanguagePicker() } }
       Section {
         ToolValue(value: "\(model.remote["version"].string) (\(model.remote["build"].int))") {
-          Text("FastCat")
+          Text(tr("快猫"))
         }
         Button {
           Task { await model.checkConfiguration(manual: true) }
         } label: {
-          HStack {
+          if !model.update.fields.isEmpty {
+            Text(tr("检查更新") + " · " + tr("新版 {0}", model.update["version"].string))
+          } else {
             Text(tr("检查更新"))
-            Spacer()
-            if model.checking {
-              ProgressView()
-            } else if !model.update.fields.isEmpty {
-              Text(tr("新版 {0}", model.update["version"].string)).foregroundStyle(.secondary)
-            }
           }
-        }.disabled(model.checking)
-        if showLog { ToolLink(page: .log, icon: "list.bullet.rectangle") }
+        }.fcAction(.secondary, size: .medium, loading: model.checking)
       }
       Section {
         if let site = model.remote["sites"].items.first, let url = URL(string: site.string) {
@@ -38,79 +33,100 @@ struct PublicConfig: View {
         }
       }
     #else
-      VStack(alignment: .leading, spacing: 14) {
-        if showLanguage {
-          #if os(tvOS)
-            InterfaceLanguagePicker()
-          #else
-            HStack {
-              Label(tr("语言"), systemImage: "globe")
-              Spacer()
-              InterfaceLanguagePicker().labelsHidden()
-            }
-          #endif
-          Divider()
-        }
-        Button {
-          Task { await model.checkConfiguration(manual: true) }
-        } label: {
-          HStack {
-            #if !os(tvOS)
-              Label(tr("检查更新"), systemImage: "arrow.triangle.2.circlepath")
-              Spacer()
-            #endif
-            if model.checking { ProgressView().controlSize(.small) }
-            Text("FastCat \(model.remote["version"].string) (\(model.remote["build"].int))")
-            if !model.update.fields.isEmpty {
-              Circle().fill(.red).frame(width: 7, height: 7)
-              Text(tr("新版 {0}", model.update["version"].string))
-            }
+      if showLanguage { InterfaceLanguagePicker() }
+      Button {
+        Task { await model.checkConfiguration(manual: true) }
+      } label: {
+        HStack(spacing: FCLayout.gap) {
+          SettingsLabel(title: tr("检查更新"), symbol: "arrow.down.circle", color: .blue)
+          Spacer(minLength: 0)
+          if model.checking {
+            ProgressView()
+          } else if !model.update.fields.isEmpty {
+            Circle().fill(.red).frame(width: 8, height: 8)
+            Text(tr("新版 {0}", model.update["version"].string)).font(.subheadline)
+          } else {
+            Image(systemName: "chevron.forward").font(.footnote).foregroundStyle(.secondary)
           }
-        }.disabled(model.checking)
-          #if !os(tvOS)
-            .buttonStyle(.plain)
-          #endif
-        #if os(macOS) && !FCP_MAC_TUNNEL
-          DesktopUpdateSettings()
+        }.frame(minHeight: FCLayout.menu).contentShape(Rectangle())
+      }.disabled(model.checking)
+        #if os(macOS)
+          .buttonStyle(.plain)
         #endif
-        #if !os(tvOS)
-          Divider()
-          HStack(spacing: 14) {
-            if let site = model.remote["sites"].items.first, let url = URL(string: site.string) {
-              SwiftUI.Link(tr("官网"), destination: url)
-            }
-            if let url = URL(string: model.remote["privacy"].string) {
-              SwiftUI.Link(tr("隐私政策"), destination: url)
-            }
-            if let url = URL(string: model.remote["terms"].string) {
-              SwiftUI.Link(tr("服务条款"), destination: url)
-            }
-          }.font(.footnote).frame(maxWidth: .infinity)
-        #endif
-      }.font(.subheadline).frame(maxWidth: .infinity)
+      #if os(macOS) && !FCP_MAC_TUNNEL
+        DesktopUpdateSettings()
+      #endif
     #endif
   }
 }
+
+#if !os(iOS)
+  /// Only public panel links are represented here. A TV can hand them off to
+  /// a phone without requiring a browser or transferring any session state.
+  struct PublicPageLink: View {
+    let title: String
+    let url: URL
+    #if os(tvOS)
+      @State private var presented = false
+    #endif
+
+    var body: some View {
+      #if os(tvOS)
+        Button(title) { presented = true }
+          .fcAction(.secondary, size: .small)
+          .fullScreenCover(isPresented: $presented) {
+            VStack(spacing: FCLayout.gap) {
+              Text(title).font(.title2.bold())
+              if let image = paymentImage(url) {
+                Image(decorative: image, scale: 1).interpolation(.none).resizable()
+                  .frame(width: 340, height: 340).padding(46)
+                  .background(Color.white, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+              }
+              Text(verbatim: url.absoluteString).font(.callout).multilineTextAlignment(.center)
+                .frame(maxWidth: 1100).lineLimit(3).truncationMode(.middle)
+              Button(tr("关闭")) { presented = false }.fcAction(.neutral, size: .medium)
+            }.onExitCommand { presented = false }
+          }
+      #else
+        SwiftUI.Link(title, destination: url)
+      #endif
+    }
+  }
+
+  struct PolicyLinks: View {
+    @EnvironmentObject private var model: Member
+    var body: some View {
+      HStack(spacing: FCLayout.gap) {
+        if let url = memberWebURL(model.remote["privacy"].string) {
+          PublicPageLink(title: tr("隐私政策"), url: url)
+        }
+        if let url = memberWebURL(model.remote["terms"].string) {
+          PublicPageLink(title: tr("服务条款"), url: url)
+        }
+      }.font(.footnote.weight(.semibold)).frame(maxWidth: .infinity)
+    }
+  }
+#endif
 
 struct RequiredUpdate: View {
   @EnvironmentObject private var model: Member
   var body: some View {
     ClientStatus {
       Image(systemName: "arrow.down.app").font(.largeTitle)
-      Text(model.updatePolicy["title"].string.isEmpty ? tr("请更新 FastCat") : model.updateTitle).font(
+      Text(model.updatePolicy["title"].string.isEmpty ? tr("请更新快猫") : model.updateTitle).font(
         .title)
       Text(model.updateDescription)
       #if os(macOS) && !FCP_MAC_TUNNEL
-        DesktopUpdateButton(model: model).buttonStyle(.borderedProminent)
+        DesktopUpdateButton(model: model).clientPrimaryAction()
       #else
         if let url = URL(string: model.update["artifact"]["url"].string) {
           SwiftUI.Link(tr("前往更新"), destination: url).clientPrimaryAction()
         }
       #endif
-      Button(tr("重新检查")) { Task { await model.checkConfiguration(manual: true) } }.disabled(
-        model.checking)
-      if model.connected { Button(tr("断开连接")) { Task { await model.toggle() } } }
-      if model.signedIn { Button(tr("退出登录")) { Task { await model.logout() } } }
+      Button(tr("重新检查")) { Task { await model.checkConfiguration(manual: true) } }
+        .fcAction(.secondary, size: .medium, loading: model.checking).disabled(model.checking)
+      if model.connected { Button(tr("断开连接")) { Task { await model.toggle() } }.fcAction(.neutral, size: .medium) }
+      if model.signedIn { Button(tr("退出登录")) { Task { await model.logout() } }.fcAction(.destructive, size: .medium) }
     }
     #if !os(iOS)
       .padding(24)
@@ -133,7 +149,7 @@ struct RequiredUpdate: View {
     @State private var changed = false
     var body: some View {
       VStack(alignment: .leading, spacing: 16) {
-        Label("FastCat " + version, systemImage: "arrow.down.app").font(.title2)
+        Label(tr("快猫") + " " + version, systemImage: "arrow.down.app").font(.title2)
         if !failure.isEmpty {
           Text(failure).foregroundColor(.secondary)
         } else if ready {
@@ -155,26 +171,28 @@ struct RequiredUpdate: View {
           Spacer()
           Button(!ready && failure.isEmpty ? tr("取消下载") : tr("关闭")) {
             Task { await finish() }
-          }.keyboardShortcut(.cancelAction)
+          }.keyboardShortcut(.cancelAction).fcAction(.neutral, size: .medium)
           if !ready && failure.isEmpty && !model.update["required"].flag {
             Button(tr("在后台继续")) {
               closing = true
               model.foregroundInstall = nil
               model.showDownload = false
-            }
+            }.fcAction(.secondary, size: .medium)
           }
           if ready {
             Button(tr("打开安装包所在文件夹")) { Task { await reveal() } }
+              .fcAction(.secondary, size: .medium)
             #if canImport(Sparkle)
               if model.update["installation"].string == "verified" {
                 Button(tr("安装并重启")) {
                   Task { await model.installer.install(model, request: expected, silent: false) }
-                }.buttonStyle(.borderedProminent).disabled(model.connecting || model.installing)
+                }.fcAction(.primary, size: .medium, loading: model.installing)
+                  .disabled(model.connecting || model.installing)
               }
             #endif
           } else if !failure.isEmpty && !changed {
             Button(tr("重新下载")) { attempt += 1 }
-              .buttonStyle(.borderedProminent)
+              .fcAction(.primary, size: .medium)
           }
         }.disabled(closing)
       }.frame(minWidth: 380, idealWidth: 440, alignment: .leading).padding(24)

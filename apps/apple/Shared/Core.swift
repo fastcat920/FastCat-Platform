@@ -66,9 +66,18 @@ final class Link: Sendable {
     #if !FCP_DESK
       let manager = FileManager.default
       var storage = manager.urls(for: .cachesDirectory, in: .userDomainMask).first
+      if create, let storage {
+        // Conversations are private to the app, never the VPN app group.
+        config["chat_dir"] = .string(storage.appendingPathComponent("FastCat/member-chat", isDirectory: true).path)
+      }
       #if !os(macOS) || FCP_MAC_TUNNEL || FCP_SYSTEM_TUNNEL
+        #if FCP_SYSTEM_TUNNEL || os(tvOS)
+          let rulesGroup = "group.com.fastcat.app"
+        #else
+          let rulesGroup = "group.com.fastcat.platform.rules"
+        #endif
         if let shared = manager.containerURL(
-          forSecurityApplicationGroupIdentifier: "group.com.fastcat.platform.rules"
+          forSecurityApplicationGroupIdentifier: rulesGroup
         ) {
           storage = shared.appendingPathComponent("Library/Caches", isDirectory: true)
         }
@@ -82,6 +91,8 @@ final class Link: Sendable {
       config["update_dir"] = .string(
         cache.appendingPathComponent("FastCat/updates", isDirectory: true).path)
     }
+    let os = ProcessInfo.processInfo.operatingSystemVersion
+    config["os_version"] = .string("\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)")
     config["target"] = .object([
       "version": .string(version), "build": .number(build), "platform": .string(platform),
     ])
@@ -133,6 +144,11 @@ final class Link: Sendable {
     defer { free(raw) }
     return String(cString: raw) == "true"
   }
+  func reportPresence(_ args: Fields) {
+    guard let body = try? Self.encode(args),
+      let raw = FCInvoke(handle, "devicePresence", String(decoding: body, as: UTF8.self)) else { return }
+    free(raw)
+  }
   func send(_ data: Data) {
     data.withUnsafeBytes { p in
       _ = FCWrite(handle, p.bindMemory(to: UInt8.self).baseAddress, Int32(p.count))
@@ -156,6 +172,14 @@ final class Link: Sendable {
     let encoder = JSONEncoder()
     encoder.outputFormatting = .withoutEscapingSlashes
     return try encoder.encode(data)
+  }
+  // Cache operations do not mutate the session, network configuration or vault.
+  func localChat(_ op: String, _ args: Fields) -> Value {
+    guard op == "supportCached" || op == "supportDraft",
+      let body = try? Self.encode(args),
+      let response = FCInvoke(handle, op, String(decoding: body, as: UTF8.self)) else { return .none }
+    defer { free(response) }
+    return (try? JSONDecoder().decode(Value.self, from: Data(bytes: response, count: strlen(response)))) ?? .none
   }
   func run(_ op: String, _ args: Fields = [:]) throws -> Value {
     let sync = ["status", "remote", "foreground", "connect", "health", "networkSync", "login"].contains(op)
@@ -215,12 +239,12 @@ actor API {
       for sink in subscribers.values { sink.yield(()) }
     }
   #endif
-  func waitForChat(fallback: UInt64) async {
+  func waitForChat(fallback: UInt64, activeChat: Bool = false) async {
     guard let link, !Task.isCancelled else { return }
     let synced = await withTaskCancellationHandler {
       await withCheckedContinuation { continuation in
         DispatchQueue.global(qos: .utility).async {
-          continuation.resume(returning: link.chatSignal("chatWait"))
+          continuation.resume(returning: link.chatSignal(activeChat ? "chatWaitActive" : "chatWait"))
         }
       }
     } onCancel: {
@@ -243,7 +267,32 @@ actor API {
       _ = link.chatSignal("stopTool")
     }
   }
-  private var link: Link?
+  private nonisolated let historyLink = Locked<Link?>(nil)
+  private nonisolated let historyQueue = DispatchQueue(label: "fastcat.chat.history", qos: .userInitiated)
+  private var link: Link? {
+    didSet { historyLink.withLock { $0 = link } }
+  }
+
+  // Capture the session and transition time before dispatching. A slow reply
+  // must not block a sign-in, VPN operation or the UI actor.
+  nonisolated func reportPresence(_ foreground: Bool, scope: String) {
+    guard !scope.isEmpty, let current = historyLink.withLock({ $0 }) else { return }
+    let args: Fields = ["scope": .string(scope), "foreground": .bool(foreground),
+      "at_ms": .number(Int(Date().timeIntervalSince1970 * 1000))]
+    DispatchQueue.global(qos: .utility).async { current.reportPresence(args) }
+  }
+
+  nonisolated func recentChat(_ cursor: Fields = [:]) async -> Value {
+    guard let history = historyLink.withLock({ $0 }) else { return .none }
+    return await withCheckedContinuation { result in
+      historyQueue.async { result.resume(returning: history.localChat("supportCached", cursor)) }
+    }
+  }
+
+  nonisolated func saveChatDraft(_ draft: Fields) {
+    guard let history = historyLink.withLock({ $0 }) else { return }
+    historyQueue.async { _ = history.localChat("supportDraft", draft) }
+  }
   func call(_ op: String, _ data: Fields = [:]) throws -> Value {
     if link == nil { link = try Link(create: true) }
     guard let link else { throw Failure("configuration") }

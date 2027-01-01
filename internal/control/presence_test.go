@@ -85,3 +85,60 @@ func TestDeskHeartbeatAvailability(t *testing.T) {
 	noticeCount(t, f, "SELECT count(*) FROM notification_desk_presence WHERE session_digest=$1", 0, api.Hash([]byte(c.Token)))
 	noticeCount(t, f, "SELECT count(*) WHERE notification_pushable($1,$2)", 0, staff.ID, now)
 }
+
+func TestDeskAppSession(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	ctx := t.Context()
+	c, staff := f.staffAccount(t, "native-desk", "support")
+	pub, err := c.Key.PublicKey()
+	must(t, err)
+	const path = "/v1/admin/support/heartbeat"
+	const ttl = int64(30 * 86400)
+	now := time.Now().Unix()
+	beat := func(seq int, visible bool) (int64, error) {
+		var out struct {
+			Expires int64 `json:"session_expires"`
+		}
+		var dest any
+		if visible {
+			dest = &out
+		}
+		err := c.Do(ctx, "POST", path, map[string]any{"view": "desk", "sequence": seq, "visible": visible}, dest)
+		return out.Expires, err
+	}
+	// A generic staff token must not become renewable by sending app heartbeats.
+	legacy, err := beat(1, true)
+	must(t, err)
+	expect(t, legacy == 0, "legacy was extended")
+	login := func() api.StaffAuth {
+		c.Token = ""
+		var auth api.StaffAuth
+		must(t, c.Do(ctx, "POST", "/v1/staff/login", map[string]any{"email": staff.Email, "password": "Dedicated-test-only-native-desk", "name": "app", "public_key": pub, "desk_app": true}, &auth))
+		c.Token = auth.Token
+		return auth
+	}
+	auth := login()
+	expect(t, auth.Expires >= now+ttl && auth.Expires <= time.Now().Unix()+ttl, "initial lifetime")
+	digest := api.Hash([]byte(c.Token))
+	noticeExec(t, f, "UPDATE staff_sessions SET expires=$1 WHERE digest=$2", now+600, digest)
+	_, err = beat(3, false)
+	must(t, err)
+	_, err = beat(2, true)
+	must(t, err)
+	noticeCount(t, f, "SELECT count(*) FROM staff_sessions WHERE digest=$1 AND expires=$2", 1, digest, now+600)
+	renewed, err := beat(4, true)
+	must(t, err)
+	expect(t, renewed >= now+ttl && renewed <= time.Now().Unix()+ttl, "visible heartbeat failed")
+	noticeExec(t, f, "UPDATE staff_sessions SET expires=$1 WHERE digest=$2", renewed-60, digest)
+	repeated, err := beat(5, true)
+	must(t, err)
+	expect(t, repeated == renewed-60, "renewal not throttled")
+	noticeExec(t, f, "UPDATE staff_sessions SET expires=$1 WHERE digest=$2", now-1, digest)
+	_, err = beat(6, true)
+	expect(t, err != nil, "expired session restored")
+	login()
+	must(t, f.admin.Do(ctx, "POST", "/v1/admin/staff/"+staff.ID+"/disable", nil, nil))
+	_, err = beat(7, true)
+	expect(t, err != nil, "disabled session restored")
+	noticeCount(t, f, "SELECT count(*) FROM staff_sessions WHERE staff_id=$1", 0, staff.ID)
+}

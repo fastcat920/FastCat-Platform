@@ -309,9 +309,50 @@
 .sent .chatBody a {
   text-decoration: underline;
 }
-.feed article[data-grouped='true'] .bubble {
-  border-radius: 16px;
+.memberChatHeading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 600;
+  min-height: 32px;
+  overflow-wrap: anywhere;
 }
+.memberChatHeading > :is(img, svg) {
+  flex: none;
+}
+.talk .feed .chatLine .bubble {
+  border-radius: 16px;
+  position: relative;
+}
+.talk .feed article[data-tail='true'] .bubble::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: -6px;
+  width: 14px;
+  height: 15px;
+  background: inherit;
+  clip-path: polygon(48% 0, 100% 80%, 78% 96%, 45% 100%, 0 95%, 21% 79%, 35% 61%, 44% 37%);
+  pointer-events: none;
+}
+.talk .feed .sent[data-tail='true'] .bubble::after {
+  left: auto;
+  right: -6px;
+  transform: scaleX(-1);
+}
+.talk .feed article[data-source='ai'] .bubble {
+  border-inline-start: none;
+}
+.compose .messageEditor .uploader {
+  width: 42px;
+  padding: 0;
+}
+.compose .messageEditor .uploader input {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+}
+
 .talk .feed article[data-source='system'] .chatLine .bubble {
   max-width: 100%;
   padding: 3px 0;
@@ -439,5 +480,10 @@
   white-space: nowrap;
   max-width: 100%;
 }
-.talk .sent button.quoteStrip { color: white; background: rgb(255 255 255 / 18%); }
-.talk button.quoteStrip:hover { filter: brightness(.91); }
+.talk .sent button.quoteStrip {
+  color: white;
+  background: rgb(255 255 255 / 18%);
+}
+.talk button.quoteStrip:hover {
+  filter: brightness(0.91);
+}

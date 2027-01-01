@@ -36,11 +36,15 @@ func (s *Server) nativeSync(q *request) (any, error) {
 	endpoint := "local/" + api.Hash([]byte("notice/"+q.token))
 	var out struct {
 		announcementDelta
-		UnreadByTab json.RawMessage `json:"unreadByTab"`
-		Unread      int             `json:"unread"`
-		Latest      int64           `json:"latest"`
-		Alerts      []int64         `json:"alerts"`
-		Rewards     bool            `json:"rewards"`
+		Sound         soundDelta      `json:"sound"`
+		SilentAlerts  []int64         `json:"silentAlerts,omitempty"`
+		SupportAlerts []int64         `json:"supportAlerts,omitempty"`
+		MessageUnread int             `json:"messageUnread"`
+		UnreadByTab   json.RawMessage `json:"unreadByTab"`
+		Unread        int             `json:"unread"`
+		Latest        int64           `json:"latest"`
+		Alerts        []int64         `json:"alerts"`
+		Rewards       bool            `json:"rewards"`
 	}
 	out.Alerts = []int64{}
 	out.Rewards = true
@@ -56,6 +60,11 @@ func (s *Server) nativeSync(q *request) (any, error) {
 	if err := s.recordAnnClient(q, endpoint, input.Platform, now); err != nil {
 		return nil, err
 	}
+	sound, prefs, err := s.clientSounds(q, q.account, []string{"user"}, endpoint, now)
+	if err != nil {
+		return nil, err
+	}
+	out.Sound = sound
 	if input.Local {
 		_, err := s.DB.Exec(q, `INSERT INTO notification_clients(endpoint,account_id,last_seen) SELECT $1,$2,$3 WHERE NOT EXISTS
     (SELECT FROM push_devices WHERE session_digest=$4 AND enabled AND last_seen>$3::bigint-2592000)
@@ -84,6 +93,12 @@ func (s *Server) nativeSync(q *request) (any, error) {
 			}
 			if res.code == "CLIENT_FETCHED" {
 				out.Alerts = append(out.Alerts, j.mid)
+				if !prefs.audible(j.kind) {
+					out.SilentAlerts = append(out.SilentAlerts, j.mid)
+				}
+				if supportSoundKind(j.kind) {
+					out.SupportAlerts = append(out.SupportAlerts, j.mid)
+				}
 			}
 		}
 	} else {
@@ -91,8 +106,8 @@ func (s *Server) nativeSync(q *request) (any, error) {
 			return nil, err
 		}
 	}
-	err := s.DB.QueryRow(q, `SELECT count(*),coalesce(max(id),0),`+noticeTabs+` FROM notification_messages m
- WHERE recipient=$1 AND audience='user' AND visible AND read_at=0 AND ann_inbox(recipient,$2,resource,ann_round,$3)`, q.account, q.device, now).Scan(&out.Unread, &out.Latest, &out.UnreadByTab)
+	err = s.DB.QueryRow(q, `SELECT count(*),count(*) FILTER (WHERE destination <> 'announcement'),coalesce(max(id),0),`+noticeTabs+` FROM notification_messages m
+ WHERE recipient=$1 AND audience='user' AND visible AND `+inboxOnly+` AND read_at=0 AND ann_inbox(recipient,$2,resource,ann_round,$3)`, q.account, q.device, now).Scan(&out.Unread, &out.MessageUnread, &out.Latest, &out.UnreadByTab)
 	if err == nil {
 		out.announcementDelta, err = s.announcementDelta(q, now)
 	}

@@ -11,6 +11,19 @@ internal fun supportState(state: String, assigned: Boolean, closed: Boolean, lat
         else -> SupportState.Waiting
     }
 
+// Only the current device may open a pending request automatically. A user
+// who selected "later" can still reopen it explicitly from the activity list.
+internal fun canShowAssistance(
+    state: String, current: Boolean, sequence: Long, through: Long,
+    foreground: Boolean, automatic: Boolean,
+) = foreground && current && sequence in 1L..through &&
+    (state == "pending" || !automatic && state == "later")
+
+// Group within one calendar day only (the renderer inserts the date separator).
+internal data class ChatSender(val source: MessageSource, val round: Long, val name: String, val actor: String) {
+    fun continues(previous: ChatSender) = source != MessageSource.System && this == previous
+}
+
 internal enum class MessageSource { User, Human, AI, System }
 
 internal fun messageSource(source: String, staff: Boolean) =

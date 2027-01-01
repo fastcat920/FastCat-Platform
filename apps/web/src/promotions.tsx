@@ -368,7 +368,10 @@ function Editor({ value: x, copy, close }: { value?: Item; copy?: boolean; close
         </fieldset>
         <ScopeFields value={x?.scope} />
         <fieldset className="marketFields" disabled={busy}>
-          <legend>客户端展示</legend>
+          <legend>展示与通知</legend>
+          <small>
+            启用后，符合条件的订单自动享受优惠。如需单独发布营销公告，可关闭此处的站内通知，避免重复提醒。
+          </small>
           <label>
             活动说明
             <input

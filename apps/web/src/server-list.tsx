@@ -12,10 +12,10 @@ const widths: Record<string, number> = {
   名称: 132,
   启用: 46,
   状态: 75,
-  公网地址: 129,
-  CPU: 84,
-  内存: 84,
-  磁盘: 84,
+  公网地址: 126,
+  CPU: 78,
+  内存: 78,
+  磁盘: 78,
   上传: 106,
   下载: 106,
   'TCP 连接': 75,
@@ -27,7 +27,7 @@ const widths: Record<string, number> = {
   操作: 84,
 }
 const optional = Object.keys(widths).filter((name) => !['名称', '状态', '操作'].includes(name))
-const initialHidden = ['用途', '配置同步', '运行服务', '最近心跳']
+const initialHidden = ['TCP 连接', '用途', '配置同步', '运行服务', '最近心跳']
 type Preferences = { overview: boolean; folded: string[]; hidden: string[] }
 const defaults: Preferences = { overview: true, folded: [], hidden: initialHidden }
 
@@ -140,9 +140,9 @@ export function FleetOverview({ items, issues }: { items: Machine[]; issues: num
         <dd>{items.length}</dd>
       </div>
       <div>
-        <dt>在线服务器</dt>
+        <dt>在线 / 已启用</dt>
         <dd>
-          {online.length} / {items.length}
+          {online.length} / {live.length}
           {issues > 0 && <small className="danger">{issues} 异常</small>}
         </dd>
       </div>
@@ -265,12 +265,12 @@ export function ServerSection({
         </span>
       ),
     ],
+    ['上传', (m) => speed(m, 'tx')],
+    ['下载', (m) => speed(m, 'rx')],
     ['公网地址', (m) => <span title={m.address}>{m.address || '未配置'}</span>],
     ['CPU', (m) => resource(m, 'CPU', m.info.cpu)],
     ['内存', (m) => resource(m, '内存', m.info.ram)],
     ['磁盘', (m) => resource(m, '磁盘', m.info.disk)],
-    ['上传', (m) => speed(m, 'tx')],
-    ['下载', (m) => speed(m, 'rx')],
     [
       'TCP 连接',
       (m) => (m.enabled && m.online && m.info.os ? m.info.connections.toLocaleString() : '—'),
@@ -330,16 +330,17 @@ export function ServerSection({
           </span>
           <span className="fleetOnline">
             {section.online} / {section.total} 在线
+            {section.rows.length !== section.total ? ` · 筛选 ${section.rows.length} 台` : ''}
           </span>
         </button>
         <div className="fleetRates" title="按全组在线服务器的实时采样汇总，筛选仅影响列表">
           <span>
             <ArrowUp />
-            上行 <b>{groupSpeed(section.tx, section.samples)}</b>
+            全组上行 <b>{groupSpeed(section.tx, section.samples)}</b>
           </span>
           <span>
             <ArrowDown />
-            下行 <b>{groupSpeed(section.rx, section.samples)}</b>
+            全组下行 <b>{groupSpeed(section.rx, section.samples)}</b>
           </span>
         </div>
         <div className="fleetTools">{tools}</div>

@@ -75,3 +75,44 @@ func TestRouteLatencyKeepsClick(t *testing.T) {
 		t.Fatal("route click lost or replayed during progress")
 	}
 }
+
+// A badge or announcement can refresh the root just as the user presses a
+// toolbar icon. Never lose that click or pass the previous form to the new UI.
+func TestInboxRefreshKeepsLiveShortcut(t *testing.T) {
+	for _, action := range []string{"inbox", "support", "coupons", "checkout"} {
+		t.Run(action, func(t *testing.T) {
+			for _, available := range []bool{true, false} {
+				root := page{section: "home", tabs: []item{{kind: "nav", id: "home"}}, shortcut: shortcut("inbox", "messages"), support: shortcut("support", "chat")}
+				if action == "coupons" {
+					root.section = "store"
+					root.shortcut = shortcut("coupons", "coupons")
+				}
+				if action == "checkout" {
+					root.button("pay", "checkout")
+				}
+				w := &window{ui: &routeTestUI{}, pending: true, current: root, in: make(chan event, 2), out: make(chan page, 1)}
+				w.send(action, map[string]string{"draft": "old input"})
+				root.badges = badgeCounts{home: 2, chat: 3}
+				if !available {
+					root.support = item{}
+					root.shortcut = item{}
+				}
+				w.out <- root
+				if !w.tick() {
+					t.Fatal("window closed")
+				}
+				if available && action != "checkout" {
+					if len(w.in) != 1 {
+						t.Fatal("shortcut lost while badges refreshed")
+					}
+					ev := <-w.in
+					if ev.action != action || len(ev.fields) != 0 {
+						t.Fatal("stale toolbar action or fields")
+					}
+				} else if len(w.in) != 0 {
+					t.Fatal("replayed an unavailable or non-navigation action")
+				}
+			}
+		})
+	}
+}

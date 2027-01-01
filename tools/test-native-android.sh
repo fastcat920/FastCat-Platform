@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 step=${1:-fresh}
 case "$step" in fresh|resume) ;; *) exit 2;;esac
 cmp "$FCP_LAB_DIR/client.json" build/android-assets/client.json
-id=com.fastcat.platform.fastcat.local
+id=com.fastcat.app
 apk=build/FastCat-native-debug.apk
 test "$(adb get-state)" = device
 digest=$(python3 - "$FCP_LAB_DIR/${FCP_EXPECTED_CONFIG:-public}.json" "$apk" <<'PY'

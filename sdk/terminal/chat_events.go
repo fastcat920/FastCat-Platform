@@ -12,6 +12,7 @@ type chatFeed struct {
 	cancel context.CancelFunc
 	sync   chan struct{}
 	done   chan struct{}
+	renew  bool // read only after done closes
 }
 
 func (m *Engine) stopChatFeed() {
@@ -20,7 +21,7 @@ func (m *Engine) stopChatFeed() {
 		m.chatFeed = nil
 	}
 }
-func (m *Engine) chatWait() string {
+func (m *Engine) chatWait(timeout time.Duration) string {
 	m.mu.Lock()
 	if m.chatFeed == nil {
 		if m.c.Token == "" || m.c.HTTP == nil {
@@ -42,7 +43,7 @@ func (m *Engine) chatWait() string {
 		c := *m.c.HTTP
 		c.Timeout = 85 * time.Second
 		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		f := &chatFeed{cancel, make(chan struct{}, 1), make(chan struct{})}
+		f := &chatFeed{cancel: cancel, sync: make(chan struct{}, 1), done: make(chan struct{})}
 		m.chatFeed = f
 		go func() {
 			defer close(f.done)
@@ -55,6 +56,7 @@ func (m *Engine) chatWait() string {
 			if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" {
 				return
 			}
+			started := time.Now()
 			scan := bufio.NewScanner(resp.Body)
 			for scan.Scan() {
 				if scan.Text() == "data: sync" {
@@ -64,6 +66,9 @@ func (m *Engine) chatWait() string {
 					}
 				}
 			}
+			// The server retires healthy streams after 75s. Refresh immediately on
+			// rotation, but keep the caller's backoff for short-lived failures.
+			f.renew = scan.Err() == nil && ctx.Err() == nil && time.Since(started) >= 70*time.Second
 		}()
 	}
 	f := m.chatFeed
@@ -71,12 +76,16 @@ func (m *Engine) chatWait() string {
 	select {
 	case <-f.sync:
 		return "true"
-	case <-time.After(25 * time.Second):
+	case <-time.After(timeout):
 		return "true"
 	case <-f.done:
 		m.mu.Lock()
 		if m.chatFeed == f {
 			m.chatFeed = nil
+			if f.renew {
+				m.mu.Unlock()
+				return "true"
+			}
 		}
 		m.mu.Unlock()
 		return "false"

@@ -86,7 +86,7 @@ func (s *Server) articleCategories(q *request) (any, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-const articleFields = "id,kind,title,body,coalesce(ann_live,published),revision,updated,locale,audience,starts"
+const articleFields = "id,kind,title,body,coalesce(ann_live,published),revision,updated,locale,audience,starts,ann_title_en,ann_body_en"
 
 func (s *Server) articles(q *request) (any, error) {
 	scope := q.r.PathValue("audience")

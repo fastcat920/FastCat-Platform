@@ -31,8 +31,12 @@ func Valid(d api.Discount, allowPrice bool) bool {
 	}
 	return false
 }
+func ProductTextValid(p api.Product) bool {
+	return len(p.NameEN) <= 160 && len(p.Description) <= 4096 && len(p.DescriptionEN) <= 4096
+}
+
 func ProductValid(p api.Product) bool {
-	if p.Level < 0 || p.Level > 9999 || p.Plan == "" || len(p.Prices) < 1 || len(p.Prices) > 24 || len(p.Description) > 4096 {
+	if p.Level < 0 || p.Level > 9999 || p.Plan == "" || len(p.Prices) < 1 || len(p.Prices) > 24 || !ProductTextValid(p) {
 		return false
 	}
 	seen := map[int]bool{}
@@ -281,6 +285,8 @@ func price(s Status, product api.CatalogItem, cart api.Cart, now int64, issue bo
 	}
 	best.Kind = kind(s, best, now)
 	best.PlanName = product.Name
+	best.PlanNameEN = product.NameEN
+	best.PlanQuota = product.Quota
 	if best.Kind == "renew" && s.Policy != nil {
 		best.ResetOnRenew = s.Policy.ResetOnRenew
 	}

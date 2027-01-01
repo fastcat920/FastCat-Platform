@@ -1,0 +1,41 @@
+name: FastCatButtonChecks
+options:
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    GENERATE_INFOPLIST_FILE: YES
+targets:
+  ButtonChecks:
+    type: application
+    platform: iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.buttonsqa
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+    sources:
+      - ../../../apps/apple/Client/FCButtons.swift
+      - ../../../apps/apple/UI/ClientActions.swift
+      - ../../../apps/apple/Shared/Language.swift
+      - path: ../../../design/i18n/client.en.json
+        buildPhase: resources
+      - ButtonChecks.swift
+  ButtonTests:
+    type: bundle.ui-testing
+    deploymentTarget: "17.0"
+    platform: iOS
+    sources: [ButtonTests.swift]
+    dependencies:
+      - target: ButtonChecks
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fastcat.platform.buttonsqa.tests
+        TEST_TARGET_NAME: ButtonChecks
+schemes:
+  ButtonChecks:
+    build:
+      targets:
+        ButtonChecks: all
+    test:
+      targets: [ButtonTests]

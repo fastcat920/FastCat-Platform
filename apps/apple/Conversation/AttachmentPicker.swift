@@ -5,6 +5,7 @@
 
   /// Both pickers grant access to the selected photo only.
   struct AttachmentPicker: View {
+    var title: String?
     let accepted: (Data) -> Void
     let failed: (Error) -> Void
     @State private var presented = false
@@ -13,12 +14,12 @@
     var body: some View {
       Group {
         if #available(iOS 16, *) {
-          PhotoButton { data in await prepare(data) }
+          PhotoButton(title: title) { data in await prepare(data) }
         } else {
           Button {
             presented = true
           } label: {
-            Label(tr("添加图片"), systemImage: "photo").labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(Rectangle())
+            PhotoLabel(title: title)
           }
           .sheet(isPresented: $presented) {
             ImagePicker { selection in
@@ -54,14 +55,26 @@
     }
   }
 
+  private struct PhotoLabel: View {
+    let title: String?
+    var body: some View {
+      if let title {
+        Label(title, systemImage: "photo")
+      } else {
+        Label(tr("添加图片"), systemImage: "photo").labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(Rectangle())
+      }
+    }
+  }
+
   @available(iOS 16, *)
   private struct PhotoButton: View {
+    let title: String?
     let selected: (Data?) async -> Void
     @State private var selection: PhotosPickerItem?
 
     var body: some View {
       PhotosPicker(selection: $selection, matching: .images) {
-        Label(tr("添加图片"), systemImage: "photo").labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(Rectangle())
+        PhotoLabel(title: title)
       }.task(id: selection) {
         guard let selection else { return }
         await selected(try? await selection.loadTransferable(type: Data.self))

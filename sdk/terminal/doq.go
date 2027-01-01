@@ -13,6 +13,16 @@ import (
 
 // One FCP UDP stream is already connected to a single resolver. This adapter
 // never opens a local socket. The address is only a transport peer label.
+// Uplink UDP is already connected and carries native datagrams. FCP
+// presents the same datagrams in a length-prefixed stream.
+type connectedDNSUDP struct{ net.Conn }
+
+func (c connectedDNSUDP) ReadFrom(b []byte) (int, net.Addr, error) {
+	n, e := c.Read(b)
+	return n, c.RemoteAddr(), e
+}
+func (c connectedDNSUDP) WriteTo(b []byte, _ net.Addr) (int, error) { return c.Write(b) }
+
 type resolverPackets struct {
 	net.Conn
 	peer net.Addr
@@ -37,10 +47,14 @@ func serveDoQ(ctx context.Context, local, remote net.Conn, config *tls.Config) {
 	defer remote.Close()
 	stop := context.AfterFunc(ctx, func() { local.Close(); remote.Close() })
 	defer stop()
-	pc := resolverPackets{remote, remote.RemoteAddr()}
+	peer := remote.RemoteAddr()
+	var pc net.PacketConn = resolverPackets{remote, peer}
+	if _, ok := remote.(net.PacketConn); ok {
+		pc = connectedDNSUDP{remote}
+	}
 	transport := quic.Transport{Conn: pc}
 	defer transport.Close()
-	conn, err := transport.Dial(ctx, pc.peer, config, &quic.Config{DisablePathMTUDiscovery: true})
+	conn, err := transport.Dial(ctx, peer, config, &quic.Config{DisablePathMTUDiscovery: true})
 	if err != nil {
 		return
 	}

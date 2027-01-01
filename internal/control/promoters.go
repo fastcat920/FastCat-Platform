@@ -73,7 +73,7 @@ func (s *Server) promoterList(q *request) (any, error) {
  i.n,i.valid,a.commission,a.commission_debt,m.pending,m.earned
  FROM page a CROSS JOIN referral_policy r
  CROSS JOIN LATERAL(SELECT count(*) n,count(*) FILTER(WHERE `+validInvitation+`) valid FROM accounts c WHERE c.inviter=a.id)i
- CROSS JOIN LATERAL(SELECT coalesce(sum(net) FILTER(WHERE settled=0),0) pending,coalesce(sum(net) FILTER(WHERE settled>0),0) earned FROM referral_rewards WHERE payee=a.id)m
+ CROSS JOIN LATERAL(SELECT coalesce(sum(net) FILTER(WHERE settled=0),0) pending,coalesce(sum(net) FILTER(WHERE settled>0),0) earned FROM reward_history WHERE payee=a.id)m
  ORDER BY a.member_no DESC`, args...)
 	if e != nil {
 		return nil, e
@@ -89,7 +89,7 @@ func (s *Server) promoterEdit(q *request) (any, error) {
 		tag, e := tx.Exec(q, `UPDATE accounts SET promoter_revision=promoter_revision+1,
  member_bp=CASE WHEN $3='rate' THEN coalesce($7,member_bp) ELSE member_bp END,
  promoter_disabled=CASE $3::text WHEN 'enable' THEN false WHEN 'disable' THEN true ELSE promoter_disabled END,
- invite_code=CASE WHEN $3='rotate' THEN substr(replace(gen_random_uuid()::text,'-',''),1,12) ELSE invite_code END,
+ invite_code=CASE WHEN $3='rotate' THEN next_invite_code() ELSE invite_code END,
  referral_override=CASE WHEN $3='rate' THEN $4 ELSE referral_override END,
  referral_bp=CASE WHEN $3='rate' THEN $5 ELSE referral_bp END,all_orders=CASE WHEN $3='rate' THEN $6 ELSE all_orders END
  WHERE member_no=$1 AND promoter_revision=$2 AND closed_at=0`, v.ID, v.Revision, v.Action, v.Custom, v.BP, v.All, v.MemberBP)
@@ -131,10 +131,10 @@ func (s *Server) listRewards(q *request, uid string, f referralQuery) (any, erro
  SELECT coalesce(o.order_no,o.id) number,a.email,CASE WHEN c.closed_at=0 THEN c.email ELSE '' END invited,
  coalesce(o.quote->>'kind','') kind,r.bp,r.basis,r.original,r.net,r.created,r.due,r.settled,
  CASE WHEN r.cancelled THEN 'cancelled' WHEN r.settled=0 THEN 'pending' WHEN r.net<r.original THEN 'adjusted' ELSE 'settled' END state,r.sponsor_bonus
- FROM referral_rewards r JOIN accounts a ON a.id=r.payee JOIN accounts c ON c.id=r.buyer JOIN orders o ON o.id=r.order_id
+ FROM reward_history r JOIN accounts a ON a.id=r.payee JOIN accounts c ON c.id=r.buyer JOIN orders o ON o.id=r.order_id
  WHERE ($1='' OR r.payee=$1) AND r.created>=$2 AND ($3::bigint=0 OR r.created<$3))
  SELECT * FROM data WHERE ($4='' OR state=$4) AND ($5='' OR strpos(lower(email||' '||invited||' '||number),lower($5))>0)
- AND ($6='' OR kind=$6)`+cond+` ORDER BY created DESC,number DESC LIMIT $7 OFFSET $8`, args...)
+ AND ($6='' OR kind=$6)`+cond+` ORDER BY created DESC,number DESC,email,net DESC LIMIT $7 OFFSET $8`, args...)
 	if e != nil {
 		return nil, e
 	}
@@ -177,7 +177,7 @@ func (s *Server) invitationLinks(q *request) (any, error) {
 		return nil, e
 	}
 	rows, e := s.DB.Query(q, `SELECT a.email,CASE WHEN c.closed_at=0 THEN c.email ELSE '' END,c.registered_at,`+validInvitation+`,
- coalesce((SELECT sum(r.net) FROM referral_rewards r WHERE r.buyer=c.id AND r.payee=a.id AND r.settled>0),0)
+ coalesce((SELECT sum(r.net) FROM reward_history r WHERE r.buyer=c.id AND r.payee=a.id AND r.settled>0),0)
  FROM accounts c JOIN accounts a ON c.inviter=a.id WHERE true`+cond+` ORDER BY c.registered_at DESC,c.id DESC LIMIT 51 OFFSET $1`, args...)
 	if e != nil {
 		return nil, e
@@ -190,6 +190,6 @@ func (s *Server) referralOverview(q *request) (any, error) {
  (SELECT count(*) FROM accounts c WHERE inviter IS NOT NULL AND `+validInvitation+`),
  coalesce(sum(net) FILTER(WHERE settled=0),0),coalesce(sum(net) FILTER(WHERE settled>0),0),
  (SELECT coalesce(sum(commission_debt),0) FROM accounts)
- FROM referral_rewards`).Scan(&v.Linked, &v.Valid, &v.Pending, &v.Earned, &v.Debt)
+ FROM reward_history`).Scan(&v.Linked, &v.Valid, &v.Pending, &v.Earned, &v.Debt)
 	return v, e
 }

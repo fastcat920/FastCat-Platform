@@ -1,3 +1,4 @@
+import { CopyLanguage } from './copy-language'
 import { RichEditor } from './rich-editor'
 import { useSpace } from './workspace'
 import { usePageState } from './page-state'
@@ -37,7 +38,7 @@ const systems = {
   tvos: 'tvOS',
 }
 const states = { draft: '草稿', planned: '待发布', live: '已发布', expired: '已到期', hidden: '已下架' }
-const languages = { zh: '简体中文', en: 'English' }
+const languages = { zh: '仅中文', en: '含英文' }
 type Level = keyof typeof levels
 type Policy = Target & {
   level: Level
@@ -55,6 +56,8 @@ type Article = {
   number: number
   title: string
   body: string
+  title_en?: string
+  body_en?: string
   revision: number
   locale: 'zh' | 'en'
   published: boolean
@@ -610,7 +613,7 @@ export function Announcements() {
         level: a.policy.level,
         state: state(a),
         pinned: a.pinned,
-        locale: a.locale,
+        locale: a.title_en || a.body_en || a.locale === 'en' ? 'en' : 'zh',
         area: area(a.policy),
       }),
     ) || []
@@ -778,7 +781,7 @@ export function Announcements() {
           ) : dialog.kind === 'preview' ? (
             <div className="stack">
               <ChannelPlan article={ad} />
-              <Preview title={ad.title} body={ad.body} />
+              <AnnouncementPreview a={ad} />
             </div>
           ) : (
             <div className="stack">
@@ -815,6 +818,7 @@ function Editor({
   busy: boolean
 }) {
   const [a, set] = useState(article)
+  const [english, select] = useState(false)
   const p = a.policy
   const [advanced, expand] = useState(false)
   const [custom, customize] = useState(!!article.revision)
@@ -845,6 +849,13 @@ function Editor({
   }
   const invalid =
     targetError(p) ||
+    (new TextEncoder().encode(a.title_en?.trim() ?? '').length > 180
+      ? '英文标题过长，请控制在 180 字节内'
+      : '') ||
+    (new TextEncoder().encode(a.body_en?.trim() ?? '').length > 4800
+      ? '英文正文过长，请控制在 4800 字节内'
+      : '') ||
+    (english && (!a.title.trim() || !a.body.trim()) ? '请在「中文」中填写标题和正文' : '') ||
     (!area(p)
       ? '请至少选择一个展示位置'
       : a.ends && a.ends <= Math.max(a.starts, now())
@@ -863,18 +874,26 @@ function Editor({
         if (ready) save(a, 'publish')
       }}
     >
+      <CopyLanguage english={english} select={select} />
       <label>
-        标题
+        {english ? '英文标题' : '标题'}
         <input
-          required
-          name="title"
+          required={!english}
+          name={english ? 'title_en' : 'title'}
           autoFocus
-          placeholder="填写公告标题"
-          value={a.title}
-          onChange={(e) => patch({ title: e.target.value })}
+          placeholder={english ? '填写英文公告标题' : '填写公告标题'}
+          value={english ? (a.title_en ?? '') : a.title}
+          onChange={(e) => patch(english ? { title_en: e.target.value } : { title: e.target.value })}
         />
       </label>
-      <RichEditor preview={RichText} value={a.body} change={(body) => patch({ body })} />
+      <RichEditor
+        key={english ? 'en' : 'zh'}
+        name={english ? 'body_en' : 'body'}
+        label={english ? '英文正文' : '正文'}
+        preview={RichText}
+        value={english ? (a.body_en ?? '') : a.body}
+        change={(body) => patch(english ? { body_en: body } : { body })}
+      />
       <div>
         <label>公告类型</label>
         <div className="annKinds" role="group" aria-label="公告类型">
@@ -958,16 +977,6 @@ function Editor({
           )}
           {advanced && <AudienceSettings p={p} configure={configure} invalid={invalid} />}
           <DeliverySettings p={p} configure={configure} />
-          <label>
-            语言
-            <select value={a.locale} onChange={(e) => patch({ locale: e.target.value as 'zh' | 'en' })}>
-              {keys(languages).map((l) => (
-                <option value={l} key={l}>
-                  {languages[l]}
-                </option>
-              ))}
-            </select>
-          </label>
           <div className="annChoices">
             <label>
               <input
@@ -1011,5 +1020,18 @@ function Editor({
         </button>
       </div>
     </form>
+  )
+}
+
+function AnnouncementPreview({ a }: { a: Article }) {
+  const [english, select] = useState(false)
+  return (
+    <>
+      <CopyLanguage english={english} select={select} preview />
+      <Preview
+        title={(english && a.title_en?.trim()) || a.title}
+        body={(english && a.body_en?.trim()) || a.body}
+      />
+    </>
   )
 }

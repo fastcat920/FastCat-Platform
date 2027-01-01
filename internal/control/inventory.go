@@ -158,7 +158,7 @@ func (s *Server) RunInventory(ctx context.Context) {
 	timer := time.NewTicker(15 * time.Minute)
 	defer timer.Stop()
 	for {
-		if e := s.snapshotExpenses(ctx, time.Now()); e != nil && ctx.Err() == nil {
+		if e := s.TrackJob(ctx, "云资源快照", 900, func() error { return s.snapshotExpenses(ctx, time.Now()) }); e != nil && ctx.Err() == nil {
 			log.Printf("cost snapshot failed (%T)", e)
 		}
 		s.syncMirrors(ctx)

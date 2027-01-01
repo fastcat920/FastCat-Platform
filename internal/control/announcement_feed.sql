@@ -37,7 +37,7 @@ CREATE OR REPLACE FUNCTION ann_account(p jsonb,uid text,ts bigint) RETURNS boole
  AND (NOT p?'plans' OR (p->'plans') ? a.plan_id)
  AND (NOT p?'groups' OR EXISTS(SELECT FROM account_access x WHERE x.account_id=a.id AND (p->'groups') ? x.group_id)
  OR (NOT EXISTS(SELECT FROM account_access u WHERE u.account_id=a.id)
- AND EXISTS(SELECT FROM access_plans ap WHERE ap.plan_id=a.plan_id AND (p->'groups') ? ap.group_id)))
+ AND EXISTS(SELECT FROM account_plan_groups ap WHERE ap.account_id=a.id AND (p->'groups') ? ap.group_id)))
  AND (NOT p?'nodes' OR EXISTS(SELECT FROM authorized_account_lines l WHERE l.account_id=a.id AND (p->'nodes') ? l.line_id)))
 $$;
 CREATE OR REPLACE FUNCTION ann_device(p jsonb,uid text,dev text,ts bigint) RETURNS boolean LANGUAGE sql STABLE AS $$

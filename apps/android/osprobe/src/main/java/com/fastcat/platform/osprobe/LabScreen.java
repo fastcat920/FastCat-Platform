@@ -15,7 +15,14 @@ public final class LabScreen extends Instrumentation {
     @Override public void onCreate(Bundle args) { start(); }
     @Override public void onStart() {
         Bundle result = new Bundle();
-        AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+        // Attaching UiAutomation can land in the middle of a window transition.
+        // Await just the live app tree, not an idle clock on a connected screen.
+        android.app.UiAutomation ui = getUiAutomation();
+        AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+        for (int i = 0; root == null && i < 10; i++) {
+            android.os.SystemClock.sleep(70);
+            root = ui.getRootInActiveWindow();
+        }
         if (root != null && LAB.contentEquals(root.getPackageName())) {
             try {
                 StringWriter out = new StringWriter();
@@ -37,6 +44,7 @@ public final class LabScreen extends Instrumentation {
         x.attribute(null,"bounds",r.toShortString());
         x.attribute(null,"enabled",String.valueOf(n.isEnabled()));
         x.attribute(null,"selected",String.valueOf(n.isSelected()));
+        x.attribute(null,"checked",String.valueOf(n.isChecked()));
         x.attribute(null,"clickable",String.valueOf(n.isClickable()));
         x.attribute(null,"text",n.getText()==null?"":n.getText().toString());
         x.attribute(null,"content-desc",String.valueOf(n.getContentDescription()));

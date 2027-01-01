@@ -17,50 +17,36 @@ struct Referral: View {
     return url
   }
 
-  #if !os(tvOS)
-    private func copy(_ value: String) {
-      #if os(macOS)
-        NSPasteboard.general.clearContents()
-        model.message =
-          NSPasteboard.general.setString(value, forType: .string)
-          ? tr("已复制") : tr("复制失败")
-      #else
-        UIPasteboard.general.string = value
-        model.message = tr("已复制")
-      #endif
-    }
-  #endif
-
   @ViewBuilder private func sharingButtons<Content: View>(@ViewBuilder _ content: () -> Content)
     -> some View
   {
-    #if os(iOS)
-      content()
-    #else
-      HStack(spacing: 12, content: content).buttonStyle(.bordered)
-    #endif
+    FCButtonGroup(content: content)
   }
 
   @ViewBuilder private func sharing(_ code: String) -> some View {
     #if os(tvOS)
       if let link, let image = paymentImage(link) {
-        Image(decorative: image, scale: 1).interpolation(.none).resizable()
-          .frame(width: 185, height: 185).padding(16).background(.white)
-        Text(tr("扫码分享邀请链接")).font(.footnote).foregroundStyle(.secondary)
+        VStack(spacing: 10) {
+          Image(decorative: image, scale: 1).interpolation(.none).resizable()
+            .frame(width: 185, height: 185).padding(26)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          Text(tr("扫码分享邀请链接")).font(.footnote).foregroundStyle(.secondary)
+        }
       }
     #else
       sharingButtons {
         Button {
-          copy(code)
+          model.feedback.copy(code, confirmation: FCInteraction.code)
         } label: {
           Label(tr("复制邀请码"), systemImage: "doc.on.doc")
         }
-        .disabled(code.isEmpty)
+        .fcAction(.secondary, size: .medium, fullWidth: true).disabled(code.isEmpty)
         if let link {
           if #available(iOS 16, macOS 13, *) {
             ShareLink(item: link) { Label(tr("分享邀请链接"), systemImage: "square.and.arrow.up") }
+              .fcAction(.secondary, size: .medium, fullWidth: true)
           } else {
-            Button(tr("复制邀请链接")) { copy(link.absoluteString) }
+            Button(tr("复制邀请链接")) { model.feedback.copy(link.absoluteString, confirmation: FCInteraction.link) }.fcAction(.secondary, size: .medium, fullWidth: true)
           }
         }
       }
@@ -73,11 +59,21 @@ struct Referral: View {
       if w["invite_disabled"].flag || w["invite_code"].string.isEmpty {
         Text(tr("邀请已暂停")).foregroundStyle(.secondary)
       } else {
-        VStack(alignment: .leading, spacing: 4) {
+        let code = w["invite_code"].string
+        let label = VStack(alignment: .leading, spacing: 4) {
           Text(tr("我的邀请码")).foregroundStyle(.secondary)
-          Text(w["invite_code"].string).font(.title.bold())
+          Text(verbatim: code).font(.title.bold()).fixedSize(horizontal: false, vertical: true)
         }
-        sharing(w["invite_code"].string)
+        #if os(tvOS)
+          HStack(spacing: FCLayout.gap) {
+            label
+            Spacer(minLength: 0)
+            sharing(code)
+          }
+        #else
+          label
+          sharing(code)
+        #endif
       }
       DetailRow(tr("已邀请"), value: tr("{0} 人", w["invited"].int))
       HStack {
@@ -86,7 +82,7 @@ struct Referral: View {
         } label: {
           HStack {
             Text(tr("有效邀请"))
-            Image(systemName: "questionmark.circle").foregroundStyle(Color.fast)
+            Image(systemName: "questionmark.circle").foregroundStyle(.tint)
           }
         }
         #if !os(tvOS)
@@ -107,21 +103,25 @@ struct Referral: View {
         Text(w["commission"].price).font(.title2.bold())
       }
       ReferralTerms(wallet: w)
-      HStack {
-        if !w["invitation"]["no_transfer"].flag {
-          Button(tr("划转到钱包")) { model.sheet = .transfer }.clientPrimaryAction()
-        }
-        if !w["invitation"]["no_withdrawal"].flag {
-          Button(tr("申请提现")) { model.sheet = .withdraw }.buttonStyle(.bordered)
-            .disabled(w["commission"].int < w["invitation"]["min_withdrawal"].int)
-        }
-      }.disabled(w["commission"].int <= 0)
+      FCButtonGroup { commissionActions(w) }.disabled(w["commission"].int <= 0)
     }
-    Block {
+    Block(menu: true) {
       Action(title: tr("邀请奖励"), icon: "gift") { model.sheet = .rewards }
       Action(title: tr("邀请记录"), icon: "person.2") { model.sheet = .inviteHistory }
       Action(title: tr("佣金明细"), icon: "list.bullet") { model.sheet = .commission }
       Action(title: tr("提现记录"), icon: "tray.and.arrow.up") { model.sheet = .withdrawals }
+    }
+  }
+
+  @ViewBuilder private func commissionActions(_ wallet: Value) -> some View {
+    let canTransfer = !wallet["invitation"]["no_transfer"].flag
+    if canTransfer {
+      Button(tr("划转到钱包")) { model.sheet = .transfer }.clientPrimaryAction()
+    }
+    if !wallet["invitation"]["no_withdrawal"].flag {
+      Button(tr("申请提现")) { model.sheet = .withdraw }
+        .fcAction(canTransfer ? .secondary : .primary)
+        .disabled(wallet["commission"].int < wallet["invitation"]["min_withdrawal"].int)
     }
   }
 }
@@ -155,7 +155,7 @@ struct InviteHistory: View {
       if loading {
         ProgressView().frame(maxWidth: .infinity)
       } else if failed {
-        Button(tr("重试")) { Task { await load() } }
+        Button(tr("重试")) { Task { await load() } }.fcAction(.secondary, size: .small)
       } else {
         if rows.isEmpty { Text(tr("暂无记录")).foregroundStyle(.secondary) }
         ForEach(Array(rows.enumerated()), id: \.offset) { offset, item in
@@ -176,7 +176,7 @@ struct InviteHistory: View {
           }
           .accessibilityElement(children: .combine)
           #if os(tvOS)
-            .focusable()
+            .tvReadingFocus()
           #endif
         }
         if index > 1 || more {
@@ -185,9 +185,7 @@ struct InviteHistory: View {
             Spacer()
             if more { Button(tr("下一页")) { index += 1 } }
           }
-          #if os(iOS)
-            .buttonStyle(.borderless)
-          #endif
+          .fcAction(.neutral, size: .small)
         }
       }
     }.task(id: index) { await load() }

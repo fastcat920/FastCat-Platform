@@ -10,10 +10,11 @@ const { outputFiles } = await build({
     import {Shop} from './src/commerce'
     import './src/style.css'
     import './src/website.css'
+    import './src/member.css'
     import './src/workspace.css'
     const root = createRoot(document.getElementById('root'))
     const plan={visible:true,quota:10000,devices:2,prices:[{months:1,amount:1900}],plan:'p',name:'套餐 A'}
-    window.draw=(initial)=> root.render(<><div className="adminShell"><RichEditor alignment name="description" label="套餐说明" key={initial} initial={initial}/></div><Shop items={[{...plan,description:initial},{...plan,plan:'q', name:'套餐 B',description:'短说明'}]}/></>)
+    window.draw=(initial)=> root.render(<><div className="adminShell"><RichEditor alignment name="description" label="套餐说明" key={initial} initial={initial}/></div><div className="memberShell"><Shop items={[{...plan,description:initial},{...plan,plan:'q', name:'套餐 B',description:'短说明'}]}/></div></>)
     window.draw('### 套餐权益\\n\\n每月 **100 GB**\\n\\n- <span class="ink-red">设备上限</span>')
   `,
     resolveDir: process.cwd(),
@@ -60,16 +61,25 @@ try {
         .locator('[data-align="right"]')
         .first()
         .evaluate((el) => getComputedStyle(el).textAlign),
-      wrap === edit ? 'right' : 'center',
+      'right',
     )
-    assert.equal(await wrap.locator('li').evaluate((el) => getComputedStyle(el).textAlign), wrap === edit ? 'right' : 'center')
+    assert.equal(await wrap.locator('li').evaluate((el) => getComputedStyle(el).textAlign), 'right')
     assert.equal(await wrap.locator('strong').textContent(), '100 GB')
     assert.equal(await wrap.locator('.ink-red').textContent(), '设备上限')
     assert.doesNotMatch(await wrap.innerText(), /align-|<span/)
   }
   for (const width of [980, 390]) {
     await page.setViewportSize({ width, height: 900 })
-    assert.equal(await page.locator('.member-products .details').last().locator('p').evaluate(el => getComputedStyle(el).textAlign), 'center')
+    // The description is centered as a block. Explicit paragraph alignment
+    // belongs to the saved editor content and must remain intact.
+    const centered = await page.locator('.member-products .details > .reading').evaluateAll((rows) =>
+      rows.map((row) => {
+        const box = row.parentElement.getBoundingClientRect()
+        const text = row.getBoundingClientRect()
+        return Math.abs(box.left + box.right - text.left - text.right) < 2 && text.width <= box.width + 1
+      }),
+    )
+    assert.deepEqual(centered, [true, true], 'centered plan descriptions ' + width)
     const delta = await page
       .locator('.member-products .details')
       .last()

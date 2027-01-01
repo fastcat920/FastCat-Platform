@@ -22,6 +22,9 @@ func bonusLabel(b api.Bonus) string {
 	return strings.Join(parts, " · ")
 }
 func giftValue(g api.GiftOffer) string {
+	if g.Kind == "legacy_reset" {
+		return tr("历史流量重置")
+	}
 	if g.Kind == "balance" {
 		return money(g.Amount)
 	}
@@ -37,7 +40,7 @@ func (a *app) previewGift(code string) (page, error) {
 	if label == "" || v.Version == "" || v.Expires <= time.Now().Unix() {
 		return page{}, errors.New("reconfirm")
 	}
-	body := v.Name + " · ••••" + v.Suffix + "\n" + label + " " + v.PlanName + " · " + giftValue(v.Offer)
+	body := v.Name + " · ••••" + v.Suffix + "\n" + label + " " + localized(v.PlanName, v.PlanNameEN) + " · " + giftValue(v.Offer)
 	if v.Mode == "defer" {
 		body += "\n" + tr("原套餐到期后切换，续费将顺延。当前到期日 ") + date(v.Previous)
 	}
@@ -66,7 +69,7 @@ func (a *app) giftHistory() (page, error) {
 			p.note(tr("已生效"))
 		}
 	}
-	p.button(tr("返回"), "wallet")
+	p.backTo("redeem")
 	return p, nil
 }
 func (a *app) rewardList() (page, error) {
@@ -105,12 +108,12 @@ func (a *app) memberNews() page {
 		p.note(tr("暂无记录"))
 	}
 	for _, x := range v.Items {
-		p.button(yn(x.Read, "", "● ")+tr(x.Title)+" · "+date(x.Time), "readNews:"+strconv.FormatInt(x.ID, 10))
+		p.noticeButton(!x.Read, tr(x.Title)+" · "+date(x.Time), "readNews:"+strconv.FormatInt(x.ID, 10))
 		if x.Body != "" {
 			p.note(tr(x.Body))
 		}
 	}
-	p.button(tr("返回"), "profile")
+	p.backTo("inbox")
 	return p
 }
 func (a *app) readNews(selected string) (page, error) {
@@ -151,7 +154,7 @@ func (a *app) highlight(p *page) {
 				if x.Bonus != nil {
 					p.note(tr("加赠") + " " + bonusLabel(*x.Bonus))
 				}
-				p.button(product.Name+" · "+cycle(x.Months)+" · "+money(x.Total), "offer:"+strconv.Itoa(x.Months)+":"+product.Plan)
+				p.button(localized(product.Name, product.NameEN)+" · "+cycle(x.Months)+" · "+money(x.Total), "offer:"+strconv.Itoa(x.Months)+":"+product.Plan)
 				return
 			}
 		}

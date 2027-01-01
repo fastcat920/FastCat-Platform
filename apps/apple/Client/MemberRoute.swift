@@ -25,15 +25,12 @@ extension Member {
     } catch { if generation == sessionGeneration { handle(error) } }
   }
 
-  #if os(macOS) && !FCP_MAC_TUNNEL
+  #if FCP_SYSTEM_TUNNEL
     private func restoreTransport(_ value: String) {
-      systemProxy = value == "system"
-      #if FCP_SYSTEM_TUNNEL
-        useTunnel = value == "tun"
-      #endif
+      useTunnel = value == "tun"
     }
     func changeTransport(_ transport: String) async {
-      guard signedIn, !connected, !connecting, !changingMode, !pendingRestore else { return }
+      guard signedIn, !local, !connected, !connecting, !changingMode, !pendingRestore, !recovering else { return }
       let generation = sessionGeneration
       changingMode = true
       defer { changingMode = false }
@@ -45,7 +42,7 @@ extension Member {
   #endif
 
   func restoreChoice(_ state: Value) {
-    #if os(macOS) && !FCP_MAC_TUNNEL
+    #if FCP_SYSTEM_TUNNEL
       if !connected { restoreTransport(state["transport"].string) }
     #endif
     if !state["route_mode"].string.isEmpty { routingMode = state["route_mode"].string }
@@ -56,23 +53,29 @@ extension Member {
 
   private func preference(_ id: String, _ groupID: String) -> String {
     if !groupID.isEmpty {
-      let name = network["groups"].items.first { $0.id == groupID }?.name ?? ""
-      #if os(iOS)
-        if !name.isEmpty { return name }
-        if groupID == group, !savedName.isEmpty, savedName != groupID { return savedName }
-        return network["sections"].items.first { $0.id == groupID }?.name ?? groupID
-      #else
-      if !name.isEmpty { return name + " · " + tr(FCBrand.group) }
-      if groupID == group, !savedName.isEmpty, savedName != groupID { return savedName + " · " + tr(FCBrand.group) }
-      return tr("分组优选")
-      #endif
+      let names = [
+        network["groups"].items.first { $0.id == groupID }?.name,
+        network["sections"].items.first { $0.id == groupID }?.name,
+        groupID == group ? savedName : nil,
+      ]
+      let name = names.compactMap { $0 }.first { !$0.isEmpty && $0 != groupID }
+      return [tr(FCBrand.group), name].compactMap { $0 }.joined(separator: " · ")
     }
     guard !id.isEmpty else { return tr(FCBrand.auto) }
     let name = network["lines"].items.first { $0.id == id }?.name ?? (id == selected ? savedName : "")
-    return name.isEmpty ? tr(FCBrand.fixed) : tr(FCBrand.fixed) + " · " + name
+    return name.isEmpty || name == id ? tr(FCBrand.fixed) : tr(FCBrand.fixed) + " · " + name
   }
 
   var chosen: String { preference(selected, group) }
+  // Report the negotiated node only while the link is established.
+  var connectedRouteName: String {
+    guard connected, !connecting, !recovering, switchingTo.isEmpty else { return "" }
+    #if os(macOS) && !FCP_MAC_TUNNEL
+      if pendingRestore { return "" }
+    #endif
+    return actualName
+  }
+
   var selectionMessage: String {
     if selectionProblem == "group_empty" && network["groups"].items.contains(where: {
       $0.id == group && $0["manual_only"].flag
@@ -178,7 +181,7 @@ extension Member {
       #endif
       var args: Fields = ["mode": .string(mode), "line": .string(selected), "group": .string(group)]
       #if os(macOS) && !FCP_MAC_TUNNEL
-        args["system"] = .bool(!local && systemProxy)
+        args["system"] = .bool(!local)
       #endif
       let state = try await api.call("connect", args)
       applyLink(state)

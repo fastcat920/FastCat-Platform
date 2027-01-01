@@ -156,7 +156,7 @@ export function Policies({ data }: { data: OperationsData }) {
   return (
     <>
       <div className="taskBar">
-        <div className="operatorActions">
+        <div className="operatorActions" role="group" aria-label="路由配置">
           {['路由规则', '出口管理', '路由组'].map((x) => (
             <button
               key={x}
@@ -174,6 +174,13 @@ export function Policies({ data }: { data: OperationsData }) {
             </button>
           ))}
         </div>
+        <small>
+          {tab === '路由组'
+            ? '将多条规则按顺序组合，再到节点管理应用。'
+            : tab === '出口管理'
+              ? '维护独立出口，供路由规则或节点选择。'
+              : '按目标匹配出口，未命中时使用默认动作。'}
+        </small>
       </div>
       {importing && (
         <Modal drawer title="批量导入路由" close={() => showImport(false)} locked={busy}>

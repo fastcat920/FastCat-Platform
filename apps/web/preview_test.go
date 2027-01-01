@@ -9,6 +9,16 @@ import (
 	"testing"
 )
 
+func TestGuideSandbox(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "https://example.org/assets/guide-reader.html", nil))
+	policy := w.Header().Get("Content-Security-Policy")
+	if w.Code != 200 || !strings.Contains(policy, "sandbox allow-scripts") || strings.Contains(policy, "allow-same-origin") || !strings.Contains(policy, "frame-ancestors 'self'") {
+		t.Fatal(w.Code, policy)
+	}
+}
 func TestPreviewStyle(t *testing.T) {
 	const local = "127.0.0.1:18080"
 	mux := http.NewServeMux()

@@ -259,6 +259,7 @@ func (s *Server) ownedGifts(q *request) (any, error) {
 	rows, e := s.DB.Query(q, `SELECT * FROM (`+giftRecordFields+` WHERE c.owner=$2
  UNION ALL SELECT 0,suffix,'','redeemed',redeemed_at,redeemed_at,0,'余额卡',jsonb_build_object('kind','balance','amount',amount,'benefit','{}'::jsonb)
  FROM gifts g WHERE owner=$2 AND NOT EXISTS(SELECT FROM gift_batch_cards c WHERE c.hash=g.hash)
+ UNION ALL SELECT -id,suffix,'','redeemed',redeemed,redeemed,0,name,offer FROM imported_gift_history WHERE owner=$2
  ) AS data(id,suffix,email,state,redeemed,activated,scheduled,name,offer) ORDER BY (state='waiting') DESC,redeemed DESC,id DESC LIMIT 100`, time.Now().Unix(), q.account)
 	if e != nil {
 		return nil, e

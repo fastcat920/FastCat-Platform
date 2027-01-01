@@ -60,3 +60,18 @@ func TestNativeCatalog(t *testing.T) {
 		}
 	}
 }
+
+// Orders, coupons and withdrawals share the catalog. Checking placeholders
+// alone cannot catch swapped labels for these mutually exclusive states.
+func TestEnglishTransactionStates(t *testing.T) {
+	catalog := English()
+	for label, want := range map[string]string{
+		"待支付": "Awaiting payment", "已支付": "Paid", "已取消": "Cancelled",
+		"可使用": "Available", "已锁定": "Reserved", "已使用": "Used",
+		"审核中": "Under review", "已通过": "Approved", "已退回": "Returned",
+	} {
+		if got := catalog[label]; got != want {
+			t.Errorf("%q: got %q, want %q", label, got, want)
+		}
+	}
+}

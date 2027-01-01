@@ -3,12 +3,14 @@
 package packet
 
 import (
+	"context"
 	"errors"
 	"golang.org/x/net/dns/dnsmessage"
 	"hash/maphash"
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 var (
@@ -22,6 +24,7 @@ var (
 // beyond the TTL. Unassigned addresses in either pool are always rejected.
 type nameTable struct {
 	noAAAA     bool
+	real       atomic.Pointer[realDNS]
 	mu         sync.RWMutex
 	ids        map[uint32]uint16
 	collisions map[string]uint16
@@ -95,6 +98,9 @@ func (d *nameTable) host(ip netip.Addr) (string, bool) {
 }
 
 func (d *nameTable) answer(b []byte) ([]byte, error) {
+	return d.answerContext(context.Background(), b)
+}
+func (d *nameTable) answerContext(ctx context.Context, b []byte) ([]byte, error) {
 	// Decode the one accepted question directly without allocating a slice.
 	// Still fully validate all trailing records before assigning an address.
 	var parser dnsmessage.Parser
@@ -130,6 +136,10 @@ func (d *nameTable) answer(b []byte) ([]byte, error) {
 	noAAAA := d.noAAAA
 	d.mu.RUnlock()
 	if q.Type == dnsmessage.TypeA || q.Type == dnsmessage.TypeAAAA && !noAAAA {
+		if real := d.real.Load(); real != nil {
+			real.answer(ctx, &out, h)
+			return out.AppendPack(buf)
+		}
 		ip, e := d.address(h, q.Type == dnsmessage.TypeAAAA)
 		if e != nil {
 			out.RCode = dnsmessage.RCodeServerFailure

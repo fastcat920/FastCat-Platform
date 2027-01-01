@@ -92,6 +92,9 @@ func (s *Server) registerPush(q *request) (any, error) {
 	default:
 		return nil, bad
 	}
+	if in.ChatPreview && !(ch == mobilepush.StaffAPNs || ch == mobilepush.UserAPNs && native && in.Platform == "ios") {
+		return nil, bad
+	}
 	if !s.throttle(q.r, "push-register:"+q.token, 30) {
 		return nil, api.Error{Code: "retry_later"}
 	}
@@ -117,8 +120,8 @@ func (s *Server) registerPush(q *request) (any, error) {
 		if _, e := tx.Exec(q, `SELECT pg_advisory_xact_lock(62381137)`); e != nil {
 			return e
 		}
-		tag, e := tx.Exec(q, `UPDATE push_devices SET language=$6,last_seen=$7 WHERE installation=$1 AND token_digest=$2
-   AND session_digest=$3 AND owner=$4 AND environment=$5 AND enabled=$8 AND platform=$9`, installation, token, q.token, owner, in.Environment, in.Language, now, in.Enabled, in.Platform)
+		tag, e := tx.Exec(q, `UPDATE push_devices SET language=$6,last_seen=$7,chat_preview=$10 WHERE installation=$1 AND token_digest=$2
+   AND session_digest=$3 AND owner=$4 AND environment=$5 AND enabled=$8 AND platform=$9`, installation, token, q.token, owner, in.Environment, in.Language, now, in.Enabled, in.Platform, in.ChatPreview)
 		if e != nil || tag.RowsAffected() == 1 {
 			return e
 		}
@@ -134,8 +137,8 @@ func (s *Server) registerPush(q *request) (any, error) {
 		}
 		binding := id()
 		sealed := s.pushCipher().Seal(nil, nil, []byte(in.Token), []byte("device/"+binding))
-		_, e = tx.Exec(q, `INSERT INTO push_devices(binding,installation,token_digest,channel,owner,session_digest,sealed,environment,language,enabled,last_seen,platform)
-  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, binding, installation, token, ch, owner, q.token, sealed, in.Environment, in.Language, in.Enabled, now, in.Platform)
+		_, e = tx.Exec(q, `INSERT INTO push_devices(binding,installation,token_digest,channel,owner,session_digest,sealed,environment,language,enabled,last_seen,platform,chat_preview)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, binding, installation, token, ch, owner, q.token, sealed, in.Environment, in.Language, in.Enabled, now, in.Platform, in.ChatPreview)
 		return e
 	})
 	if e != nil {
@@ -215,9 +218,16 @@ func (s *Server) pushStatus(q *request) (any, error) {
 			return nil, err
 		}
 		result.Configured[provider] = v.Configured
+		if provider == "apns" && (q.staff.ID != "" || strings.Contains(q.r.Pattern, nativeNotificationPath+"/push/")) {
+			result.ChatPreviewSupported = true
+			if v.Configured {
+				result.APNsTopic = v.Config.Topic
+			}
+		}
 	}
 	if strings.Contains(q.r.Pattern, nativeNotificationPath+"/push/") {
-		err := s.DB.QueryRow(q, "SELECT count(*) FROM notification_messages WHERE recipient=$1 AND audience='user' AND visible AND read_at=0", q.account).Scan(&result.Unread)
+		inbox, chat, err := s.memberDeviceUnread(q, q.account, "", q.device, time.Now().Unix())
+		result.Unread = inbox + chat
 		return result, err
 	}
 	owner := q.staff.ID

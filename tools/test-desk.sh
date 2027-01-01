@@ -11,8 +11,8 @@ d=json.load(open(sys.argv[1]))
 if not d.get("test_target") or not d["base"].startswith("https://127.0.0.1:"):
     sys.exit("This test requires a loopback experience server. Rebuild both apps with the local fixture.")
 PY
-user=com.fastcat.platform.mobile
-desk=com.fastcat.platform.desk
+user=com.fastcat.app
+desk=com.fastcat.support
 xcrun simctl install "$sim" "$app"
 mkdir -p build/ui
 run_exchange(){

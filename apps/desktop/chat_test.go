@@ -17,19 +17,16 @@ func hasChatAction(p page, action string) bool {
 	return false
 }
 
-func TestChatRatingIsBoundToClosedRound(t *testing.T) {
+func TestMemberChatOmitsRatingsAndQuickQuestions(t *testing.T) {
 	a := &app{page: "support"}
-	th := api.Thread{ID: "test", Round: 3, State: "closed", Closed: true, CanRate: true}
-	if !hasChatAction(a.renderChat(api.ChatPage{Thread: th}, 0), "rate-chat:3") {
-		t.Fatal("eligible closed chat was not rateable")
-	}
-	if _, err := a.rateChat("3", "6"); err == nil {
-		t.Fatal("out of range score accepted")
-	}
-	rated := th
-	rated.CanRate, rated.Rating = false, 5
-	if !chatChanged(th, rated) || hasChatAction(a.renderChat(api.ChatPage{Thread: rated}, 0), "rate-chat:3") {
-		t.Fatal("rating wasn't reflected after refresh")
+	for _, state := range []string{"new", "ai", "closed"} {
+		thread := api.Thread{ID: "test", Round: 3, State: state, Closed: state == "closed", CanRate: true}
+		page := a.renderChat(api.ChatPage{Thread: thread}, 0)
+		for _, id := range []string{"rate-chat:3", "query-plan", "query-data", "query-orders"} {
+			if hasChatAction(page, id) {
+				t.Fatalf("%s exposed %s", state, id)
+			}
+		}
 	}
 }
 
@@ -96,7 +93,7 @@ func TestChatHandoffRetry(t *testing.T) {
 	draft := map[string]string{"text": "draft", "file": "unavailable"}
 	attempt := func() {
 		t.Helper()
-		_, err := a.handle(event{"chat-human", draft})
+		_, err := a.handle(event{action: "chat-human", fields: draft})
 		if err == nil || err.Error() != "configuration" || a.humanKey == "" {
 			t.Fatal("offline handoff lost retry key")
 		}
@@ -183,22 +180,6 @@ func TestChatNotificationRoute(t *testing.T) {
 	}
 }
 
-func TestChatQueryDraft(t *testing.T) {
-	for _, q := range chatQueries() {
-		for _, fields := range []map[string]string{{"text": "未发送"}, {"file": "draft.png"}} {
-			if text, ok := queryDraft(q.id, fields); !ok || text != "" {
-				t.Fatal("overwrote draft")
-			}
-		}
-		if text, ok := queryDraft(q.id, nil); !ok || text == "" || text != q.label {
-			t.Fatal("query not filled")
-		}
-	}
-	if _, ok := queryDraft("send", nil); ok {
-		t.Fatal("intercepted send")
-	}
-}
-
 func TestChatReadingOrderAndComposer(t *testing.T) {
 	a := &app{page: "support"}
 	p := a.renderChat(api.ChatPage{Thread: api.Thread{ID: "conversation", Round: 1}, Messages: []api.ChatMessage{
@@ -215,5 +196,167 @@ func TestChatReadingOrderAndComposer(t *testing.T) {
 	}
 	if strings.Join(order, ",") != "outgoing:question,incoming:answer,text,send" {
 		t.Fatal(order)
+	}
+}
+
+func TestMemberChatPreviewIsReadOnly(t *testing.T) {
+	a := &app{page: "home"}
+	a.status.Logged = true
+	a.status.Remote.Features.Support = true
+	th := api.Thread{ID: "t", Round: 4, Owner: "A", OwnerAvatar: []byte("avatar"), Assigned: true, RefreshID: "private", State: "human", Unread: 1}
+	batch := api.ChatPage{Thread: th, Messages: []api.ChatMessage{
+		{Seq: 5, Source: "human", Staff: true, Round: 4, Name: "A", Text: "one"},
+		{Seq: 8, Source: "human", Staff: true, Round: 4, Name: "A", Text: "two", At: 601},
+		{Seq: 9, Source: "user", Round: 4, Text: "three", At: 602},
+	}}
+	p := a.previewChat(localConversation{ChatPage: batch, Draft: &localDraft{Thread: "t", Round: 4, Text: "unsent"}})
+	if a.page != "home" || a.chatSnapshot.ID != "" || a.visibleSeq != 0 || !p.chatPreview || p.chat.Seq != 0 || hasChatAction(p, "send") || !hasChatAction(p, "chat-photo") {
+		t.Fatal("preview invoked live behavior")
+	}
+	var tails, labels, avatars int
+	for _, r := range p.rows {
+		if r.kind == "image" && r.detail == "speaker" {
+			avatars++
+		}
+		if r.kind == "note" && r.text == "A" {
+			labels++
+		}
+		if r.bubbleTail {
+			tails++
+		}
+		if strings.HasPrefix(r.id, "consent:") || r.id == "text" && r.detail != "unsent" {
+			t.Fatal("stale action or lost draft")
+		}
+	}
+	if tails != 2 || labels != 1 || avatars != 1 {
+		t.Fatal("presentation", tails, labels, avatars)
+	}
+	w := &window{ui: &routeTestUI{}, out: make(chan page, 1), in: make(chan event, 2), pending: true, focused: true}
+	w.out <- p
+	if !w.tick() || !w.pending || !w.current.chatPreview || w.chatPresence(time.Now()) {
+		t.Fatal("premature read")
+	}
+	a.page = "support"
+	w.out <- a.renderChat(batch, 0)
+	if !w.tick() || !w.current.relabel || w.current.chatPreview || w.current.chat.Seq != 9 {
+		t.Fatal("lost live page or edits")
+	}
+	th.OwnerAvatar = []byte("changed")
+	if !chatChanged(batch.Thread, th) {
+		t.Fatal("owner photo not refreshed")
+	}
+	th.Round++
+	w.show(a.renderChat(api.ChatPage{Thread: th}, 0))
+	if w.current.relabel {
+		t.Fatal("draft crossed rounds")
+	}
+}
+
+func TestChatConsentIsRequestedOnly(t *testing.T) {
+	a := &app{page: "support"}
+	a.status.Logged = true
+	thread := api.Thread{ID: "test", Round: 1, State: "human", Member: true, Assigned: true, OwnerID: "seat"}
+	batch := api.ChatPage{Thread: thread}
+	p := a.renderChat(batch, 0)
+	if p.promptAction != "" || hasChatAction(p, "consent:diagnose:seat:300") || hasChatAction(p, "consent:refresh:seat:300") {
+		t.Fatal("unsolicited permission")
+	}
+	batch.Assistance, batch.AssistanceSeq = "diagnose", 9
+	p = a.renderChat(batch, 0)
+	if p.promptAction != "consent:diagnose:seat:300" || p.promptSeq != 9 {
+		t.Fatal("missing passive request")
+	}
+	batch.Thread.DiagnoseUntil = time.Now().Unix() + 300
+	p = a.renderChat(batch, 0)
+	if p.promptAction != "" || !hasChatAction(p, "consent:diagnose:seat:0") {
+		t.Fatal("expected revoke only")
+	}
+}
+
+func TestVisitorSupportHasNoMemberControls(t *testing.T) {
+	a := &app{}
+	if p := a.login(false); p.support.id != "" {
+		t.Fatal("disabled support exposed")
+	}
+	a.status.Remote.Features.Support = true
+	if p := a.login(false); p.support.id != "support" || len(p.tabs) > 0 {
+		t.Fatal("missing guest entry")
+	}
+	a.page = "support"
+	batch := api.ChatPage{Thread: api.Thread{ID: "test", Round: 1, Assigned: true, OwnerID: "seat", State: "human", Unread: 3, Member: true}, Assistance: "diagnose", AssistanceSeq: 4}
+	p := a.renderChat(batch, 0)
+	if p.shortcut.id != "login" || p.promptAction != "" || a.unread != 0 {
+		t.Fatal("member state leaked into visitor chat")
+	}
+	if _, err := a.handle(event{action: "consent:diagnose:seat:300"}); err == nil {
+		t.Fatal("guest could grant access")
+	}
+	a.login(false)
+	if a.activeChat() || a.chatSnapshot.ID != "" {
+		t.Fatal("stale visitor thread")
+	}
+}
+
+func TestRemoteAssistanceOnlyLive(t *testing.T) {
+	a := &app{page: "support"}
+	a.status.Logged = true
+	th := api.Thread{ID: "test", Round: 1, State: "ai", Member: true, AssistRevision: 1}
+	b := api.ChatPage{Thread: th, Messages: []api.ChatMessage{{Seq: 32, Name: "n", Text: "request"}}, Remote: &api.AssistState{Grants: []api.AssistGrant{{ID: "key", Seq: 32, State: "pending", Current: true}}}}
+	if p := a.renderChat(b, 0); p.promptAction != "assist-view:key" || p.promptSeq != 32 {
+		t.Fatalf("no live request: %s", p.promptAction)
+	}
+	if p := a.renderChat(b, 32); p.promptAction != "" {
+		t.Fatal("history triggered request")
+	}
+	b.Remote.Grants[0].State = "later"
+	if p := a.renderChat(b, 0); p.promptAction != "" {
+		t.Fatal("deferred prompt reopened")
+	}
+	b.Remote.Grants[0].State = "pending"
+	b.Remote.Grants[0].Seq = 33
+	if p := a.renderChat(b, 0); p.promptAction != "" {
+		t.Fatal("prompt before explanation")
+	}
+	b.Remote.Grants[0].Seq = 32
+	b.Remote.Grants[0].Current = false
+	if p := a.renderChat(b, 0); p.promptAction != "" {
+		t.Fatal("another device prompt")
+	}
+	next := th
+	next.AssistRevision++
+	if !chatChanged(th, next) {
+		t.Fatal("missed assistance-only event")
+	}
+}
+
+func TestRemoteAssistanceRefreshAndLatePrompt(t *testing.T) {
+	a := &app{page: "support", chatSnapshot: api.Thread{ID: "session", Member: true, Round: 1}}
+	a.status.Logged = true
+	a.status.Remote.Features.Support = true
+	if !a.mayOpenAssistance("pending") || !a.mayOpenAssistance("") {
+		t.Fatal("live request blocked")
+	}
+	a.before = 42
+	if a.mayOpenAssistance("pending") {
+		t.Fatal("prompt during history navigation")
+	}
+	a.before = 0
+	a.page = "assist"
+	if !a.mayOpenAssistance("") || a.mayOpenAssistance("pending") {
+		t.Fatal("manual refresh or stale scheduled request")
+	}
+	a.chatSnapshot.Closed = true
+	if a.mayOpenAssistance("") {
+		t.Fatal("closed chat")
+	}
+	a.chatSnapshot.Closed = false
+	a.status.Logged = false
+	if a.mayOpenAssistance("") {
+		t.Fatal("logged out")
+	}
+	a.status.Logged = true
+	a.status.Remote.Features.Support = false
+	if a.mayOpenAssistance("") {
+		t.Fatal("support disabled")
 	}
 }

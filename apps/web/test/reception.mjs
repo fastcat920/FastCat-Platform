@@ -79,6 +79,8 @@ try {
   assert.equal(await field('接待智能体').count(), 0)
   await fit()
   await field('默认接待方式').selectOption('schedule')
+  assert.equal(await field('官网访客').isVisible(), false)
+  await page.getByText(/按入口单独设置/).click()
   await field('官网访客').selectOption('manual')
   await field('会员中心').selectOption('human_first')
   await field('客户端').selectOption('ai_first')
@@ -146,7 +148,7 @@ try {
   await button('确认转交').click()
   await page.getByText('会话已转交给同事').waitFor()
   await page.getByRole('dialog').waitFor({ state: 'hidden' })
-  await page.getByText('当前没有待处理的会话').waitFor()
+  await page.getByText('你暂无负责的会话').waitFor()
   assert.deepEqual(transfers, [
     { owner: 'me', target: 'next', round: 1 },
     { owner: 'me', target: 'next', round: 1 },

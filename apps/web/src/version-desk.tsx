@@ -224,10 +224,10 @@ export function VersionDesk() {
     needsPreset: boolean
   }>()
   const [due, schedule] = useState('')
-  const { target } = useSpace()
+  const { target, can, visit } = useSpace()
   const [view, choose] = usePageState<string>(
     'view',
-    target.filter === 'history' ? '发布记录' : '当前版本',
+    target.filter === 'history' ? '发布记录' : target.filter === 'stats' ? '版本统计' : '当前版本',
   )
   if (!data) return message
   function open(action: Action, r?: Release) {
@@ -415,12 +415,18 @@ export function VersionDesk() {
             />
           )}
           <p className="caption">
-            全量发布后，官网、会员中心和文档可使用下载地址。TestFlight 仅供客户端更新。
+            客户端在下次检查更新时读取版本。全量发布后，官网、会员中心和文档可使用下载地址。TestFlight
+            仅供客户端更新。接口地址和功能开关请在「客户端配置」中调整。
           </p>
         </>
       )}
       {view === '版本统计' && (
         <>
+          {can('deviceStats') && (
+            <div className="actions">
+              <button onClick={() => visit('deviceStats', { filter: 'version' })}>查看各版本在线用户</button>
+            </div>
+          )}
           <AdminTable
             label={view}
             items={data.stats}

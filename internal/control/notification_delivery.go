@@ -256,21 +256,53 @@ func (s *Server) sendNotice(ctx context.Context, j noticeJob, now int64) noticeR
 	case "telegram":
 		return s.noticeTelegram(ctx, j, n)
 	case "push":
-		return s.noticePush(ctx, j, now)
+		return s.noticePush(ctx, j, now, prefs)
 	}
 	return skipNotice("CHANNEL")
 }
-func (s *Server) noticePush(ctx context.Context, j noticeJob, now int64) noticeResult {
+
+// Both delivery queues replace the same launcher badge. Count the visible
+// inbox and the conversation in one snapshot, without counting chat links twice.
+// Registrations have a device ID, while queued jobs identify a push binding.
+func (s *Server) memberDeviceUnread(ctx context.Context, uid, binding, device string, now int64) (inbox, chat int, err error) {
+	err = s.DB.QueryRow(ctx, `SELECT
+ (SELECT count(*) FROM notification_messages WHERE recipient=$1 AND audience='user' AND visible AND `+inboxOnly+` AND read_at=0 AND
+   ann_inbox(recipient,coalesce((SELECT s.device_id FROM sessions s JOIN push_devices p ON p.session_digest=s.digest WHERE p.binding=$2),$3),resource,ann_round,$4)),
+ (SELECT count(*) FROM support_threads t JOIN support_messages m ON m.thread_id=t.id
+   WHERE t.account_id=$1 AND m.from_staff AND m.seq>t.member_seen)`, uid, binding, device, now).Scan(&inbox, &chat)
+	return
+}
+
+// Staff devices show the desk inbox plus mine_unread for active, assigned
+// conversations. Never include a personal inbox or the shared waiting queue.
+func (s *Server) staffDeviceUnread(ctx context.Context, uid, binding string, now int64) (int, error) {
+	var count int
+	err := s.DB.QueryRow(ctx, `WITH seat AS (
+ SELECT s.* FROM (`+staffNoticeAccess+`) s JOIN push_devices d ON d.owner=s.id
+ WHERE d.binding=$1 AND d.enabled AND d.channel='staff_apns' AND s.account_id=$2
+ ) SELECT
+ (SELECT count(*) FROM notification_messages m JOIN seat s ON m.recipient=s.account_id
+  WHERE m.visible AND m.read_at=0 AND `+staffInboxOnly+` AND ((s.admin AND m.audience='admin') OR (s.support AND m.audience='support'))
+    AND ann_inbox(m.recipient,'',m.resource,m.ann_round,$3)) +
+ (SELECT count(*) FROM support_threads t JOIN seat s ON s.id=t.assigned
+  JOIN support_messages m ON m.thread_id=t.id AND m.round_no=t.round_no LEFT JOIN accounts a ON t.account_id=a.id
+  WHERE NOT t.closed AND NOT m.from_staff AND m.seq>t.staff_seen AND t.latest>0
+    AND ((t.account_id IS NULL AND t.guest_until>$3) OR (a.id IS NOT NULL AND NOT a.suspended AND a.closed_at=0)))`, binding, uid, now).Scan(&count)
+	return count, err
+}
+
+func (s *Server) noticePush(ctx context.Context, j noticeJob, now int64, prefs noticePreferences) noticeResult {
 	var sealed []byte
 	var channel string
 	var m mobilepush.Message
-	err := s.DB.QueryRow(ctx, `SELECT d.channel,d.sealed,d.environment,d.language,d.platform FROM push_devices d WHERE d.binding=$1 AND d.enabled
+	var preview bool
+	err := s.DB.QueryRow(ctx, `SELECT d.channel,d.sealed,d.environment,d.language,d.platform,d.chat_preview FROM push_devices d WHERE d.binding=$1 AND d.enabled
  AND d.last_seen>$4::bigint-2592000 AND (
  ($3='user' AND d.channel<>'staff_apns' AND (d.owner=$2 OR EXISTS(SELECT FROM support_threads t WHERE t.id=d.owner AND t.account_id=$2))
  AND (EXISTS(SELECT FROM sessions x JOIN devices u ON u.id=x.device_id WHERE u.account_id=$2 AND x.digest=d.session_digest AND x.expires>$4 AND NOT x.revoked AND NOT u.revoked)
  OR EXISTS(SELECT FROM web_sessions w WHERE w.account_id=$2 AND w.digest=d.session_digest AND w.expires>$4)))
  OR ($3<>'user' AND d.channel='staff_apns' AND EXISTS(SELECT FROM staff s JOIN staff_sessions x ON x.staff_id=s.id
- WHERE s.account_id=$2 AND s.id=d.owner AND s.enabled AND x.digest=d.session_digest AND x.expires>$4)))`, j.endpoint, j.uid, j.audience, now).Scan(&channel, &sealed, &m.Environment, &m.Language, &m.Platform)
+ WHERE s.account_id=$2 AND s.id=d.owner AND s.enabled AND x.digest=d.session_digest AND x.expires>$4)))`, j.endpoint, j.uid, j.audience, now).Scan(&channel, &sealed, &m.Environment, &m.Language, &m.Platform, &preview)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return skipNotice("STALE_DEVICE")
 	}
@@ -291,14 +323,32 @@ func (s *Server) noticePush(ctx context.Context, j noticeJob, now int64) noticeR
 	m.Token = string(token)
 	m.ID = strconv.FormatInt(j.mid, 10)
 	m.Thread = "notifications"
-	// Keep rendered titles, account fields and conversation text off the lock screen.
+	m.Support = supportSoundKind(j.kind)
+	m.Silent = !prefs.audible(j.kind)
+	// Never copy rendered inbox text or account fields. A real conversation
+	// may opt into a separate, redacted APNs alert at the point of delivery.
 	m.Notice = "有一条新消息"
 	if m.Language == "en" {
 		m.Notice = "You have a new message"
 	}
-	if err = s.DB.QueryRow(ctx, `SELECT count(*) FROM notification_messages WHERE recipient=$1 AND audience=$2 AND visible AND read_at=0 AND
- ann_inbox(recipient,coalesce((SELECT s.device_id FROM sessions s JOIN push_devices p ON p.session_digest=s.digest WHERE p.binding=$3),''),resource,ann_round,$4)`, j.uid, j.audience, j.endpoint, now).Scan(&m.Unread); err != nil {
+	if channel == mobilepush.StaffAPNs {
+		m.Unread, err = s.staffDeviceUnread(ctx, j.uid, j.endpoint, now)
+	} else {
+		var inbox, chat int
+		inbox, chat, err = s.memberDeviceUnread(ctx, j.uid, j.endpoint, "", now)
+		m.Unread = inbox + chat
+	}
+	if err != nil {
 		return retryNotice("DB")
+	}
+	if preview && m.Support && j.fields["preview"] != "yes" {
+		// A notification ID and a chat sequence refer to different tables.
+		if seq, parseErr := strconv.ParseInt(j.fields["seq"], 10, 64); parseErr == nil && seq > 0 {
+			m.Chat, err = s.chatPushAlert(ctx, j.endpoint, j.fields["resource"], seq, now, m.Language)
+			if err != nil {
+				return retryNotice("DB")
+			}
+		}
 	}
 	if !s.markTransmitting(ctx, j) {
 		return retryNotice("LEASE")

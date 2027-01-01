@@ -59,9 +59,10 @@ extension DeskModel {
     do {
       let inbox = try await api.call("noticeFeed")
       guard logged, generation == sessionGeneration, !Task.isCancelled else { return }
+      bridge.foreground(inbox["sound"])
       noticeUnread = inbox["unread"].int
       noticeLatest = inbox["items"].items.first?["id"].int ?? 0
-      if pushOptIn { bridge.badge(noticeUnread) }
+      if pushOptIn { bridge.badge(iconUnread) }
       await bridge.openPending()
     } catch let e as Failure where e.code == "unauthorized" {
       if generation == sessionGeneration { failure(e) }
@@ -131,7 +132,7 @@ struct DeskNotifications: View {
         }
       }
       .alert(
-        tr("FastCat 客服"),
+        tr("快猫客服"),
         isPresented: Binding(
           get: { model.error != nil }, set: { if !$0 { model.error = nil } })
       ) {
@@ -275,7 +276,7 @@ private struct DeskDuty: View {
           Button(tr("设置已变更，载入最新设置")) { Task { await load() } }
         }
         Button(tr("保存")) { Task { await save() } }
-          .buttonStyle(.borderedProminent)
+          .fcAction(.primary)
           .disabled(busy || stale || (mode == "schedule" && start == end))
       }
     }.task { await load() }

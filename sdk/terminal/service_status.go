@@ -43,7 +43,7 @@ func (m *Engine) serviceStatus(ctx context.Context, body []byte) (any, error) {
 	_ = json.Unmarshal(body, &in)
 	var rows []client.Result
 	report := map[string]any{}
-	add := func(row client.Result) { rows = append(rows, row); m.partial(row.Stage, 9, rows) }
+	add := func(row client.Result) { rows = append(rows, row); m.partialReport("toolStatus", row.Stage, 9, rows) }
 	m.step("account", 0, 9)
 	var a api.Account
 	begin := time.Now()

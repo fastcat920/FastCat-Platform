@@ -16,12 +16,18 @@ INSERT INTO notification_messages(event_id,recipient,ann_round,audience,title,bo
 SELECT id,target,split_part(ref,'/',2)::bigint,'user','sample','for test','inbox','article',true,'zh',2 FROM events RETURNING id
 )
 INSERT INTO notification_deliveries(message_id,channel,mode,state,due,updated) SELECT id,ch,'unread',CASE WHEN ch='inbox' THEN 'accepted' ELSE 'queued' END,2,2 FROM messages CROSS JOIN unnest(ARRAY['inbox','mail']) ch`)
-	type entry struct{ ID, Event, Recipients, Deliveries, Accepted int64 }
+	type entry struct {
+		ID, Event, Recipients, Deliveries, Accepted, Failed int64
+		Unknown                                             int64 `json:"unknown_count"`
+	}
 	req := map[string]any{"grouped": true, "conditions": []map[string]string{{"field": "article", "op": "=", "value": "article"}}}
 	var rows []entry
 	must(t, f.admin.Do(ctx, "POST", path, req, &rows))
 	expect(t, len(rows) == 51 && rows[0].Deliveries == 6 && rows[0].Recipients == 3 && rows[0].Accepted == 3, "group after pagination or lost recipients: %d", len(rows))
 	first := rows[0]
+	noticeExec(t, f, `UPDATE notification_deliveries d SET state=CASE WHEN m.recipient='1' THEN 'unknown' ELSE 'failed' END FROM notification_messages m WHERE m.id=d.message_id AND d.channel='mail' AND m.resource='article'`)
+	must(t, f.admin.Do(ctx, "POST", path, req, &rows))
+	expect(t, len(rows) == 51 && rows[0].Accepted == 3 && rows[0].Failed == 2 && rows[0].Unknown == 1, "delivery states merged")
 	req["before"] = rows[49].ID
 	must(t, f.admin.Do(ctx, "POST", path, req, &rows))
 	expect(t, len(rows) == 5, "group cursor returned %d", len(rows))
@@ -29,6 +35,22 @@ INSERT INTO notification_deliveries(message_id,channel,mode,state,due,updated) S
 	expect(t, len(rows) == 6, "wrong release detail %d", len(rows))
 	must(t, f.admin.Do(ctx, "POST", path, map[string]any{"event": first.Event, "conditions": []map[string]string{{"field": "channel", "op": "=", "value": "mail"}}}, &rows))
 	expect(t, len(rows) == 3, "channel condition ignored")
+	noticeExec(t, f, `UPDATE notification_events SET fields='{"preview":"yes"}' WHERE ref='article/1'`)
+	conditions := make([]map[string]string, 20)
+	for i := range conditions {
+		conditions[i] = map[string]string{"field": "article", "op": "=", "value": "article"}
+	}
+	req = map[string]any{"conditions": conditions, "grouped": true, "record_type": "tests"}
+	must(t, f.admin.Do(ctx, "POST", path, req, &rows))
+	expect(t, len(rows) == 1 && rows[0].Deliveries == 6, "test scope ignored")
+	req["event"] = rows[0].Event
+	req["grouped"] = false
+	req["record_type"] = "business"
+	must(t, f.admin.Do(ctx, "POST", path, req, &rows))
+	expect(t, len(rows) == 0, "test record shown as business")
+	req["record_type"] = "tests"
+	must(t, f.admin.Do(ctx, "POST", path, req, &rows))
+	expect(t, len(rows) == 6, "missing test deliveries")
 }
 
 func TestAnnouncementDistributionRules(t *testing.T) {

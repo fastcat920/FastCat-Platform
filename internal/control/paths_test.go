@@ -63,7 +63,7 @@ func TestManagedPaths(t *testing.T) {
 	const identity = "exit.test.invalid"
 	engines := map[string]policy.Config{"direct": {Default: "direct"}, "tunnel": {Default: "direct"}}
 	specs := map[string]service.Spec{
-		"exit":   {Role: "exit", Listen: exitAddr, Policies: engines, ProbeName: identity, BytesPerSecond: 1024 * 1024},
+		"exit":   {Role: "exit", Listen: exitAddr, Policies: engines, ProbeName: identity, BytesPerSecond: 1},
 		"first":  {Role: "front", Listen: frontAddr, ProbeName: identity, Endpoint: service.Endpoint{Address: exitAddr}},
 		"bridge": {Role: "tunnel", Listen: bridgeAddr, ProbeName: identity, Endpoint: service.Endpoint{Address: exitAddr, Peer: "second.test.invalid"}},
 		"second": {Role: "front", Listen: secondAddr, ProbeName: identity, Endpoint: service.Endpoint{Address: bridgeAddr, Peer: "bridge.test.invalid"}},
@@ -125,6 +125,18 @@ func TestManagedPaths(t *testing.T) {
 	defer second.CloseWithError(0, "done")
 	roundtrip(t, first, tcp, false)
 	roundtrip(t, second, udp, true)
+	// Two concurrent QUIC routes are still one device. Check the report
+	// through a cached (304) deployment, not just the initial configuration.
+	eventually(t, 8*time.Second, func() bool {
+		landing := ack("exit")
+		if !landing.Healthy {
+			t.Log("waiting for landing heartbeat", landing.Reason)
+		}
+		return landing.Healthy
+	})
+	var verified []api.Device
+	must(t, c.Do(ctx, "GET", "/v1/devices", nil, &verified))
+	expect(t, len(verified) == 1 && verified[0].VPNState == "online", "missing live VPN device %+v", verified)
 	for _, id := range []string{"first", "second"} {
 		stats := runners[id].Stats()
 		expect(t, stats.Up > 0 && stats.Down > 0, "inactive path %s %+v", id, stats)

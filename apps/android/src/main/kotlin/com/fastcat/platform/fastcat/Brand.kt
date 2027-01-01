@@ -13,14 +13,33 @@ object FCBrand {
     const val plans = "查看套餐"
     const val routes = "选择线路"
     const val auto = "自动选择"
-    const val group = "分组优选"
-    const val fixed = "指定线路"
+    const val group = "选择组"
+    const val fixed = "手动指定"
     const val connected = "已连接"
     const val offline = "未连接"
-    const val brand = "#284CCA"
+    const val brand = "#4566AE"
+    const val attention = "#CC1F36"
     const val success = "#048569"
     const val text = "#16223A"
     const val secondary = "#566982"
     const val background = "#F4F6FB"
     const val night = "#10141D"
+}
+
+internal object FCLayout {
+    const val action = 48
+    const val medium = 40
+    const val small = 32
+    const val icon = 44
+    const val menu = 54
+    const val detail = 66
+    const val node = 62
+    const val info = 146
+    const val feature = 68
+    const val description = 72
+    const val gap = 12
+    const val textPercent = 125
+    const val planMin = 304
+    const val planMax = 420
+    const val touch = 48
 }

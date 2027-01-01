@@ -71,7 +71,7 @@ func (s *Server) saveAccess(q *request) (any, error) {
 			}
 			if v.Remove {
 				var assigned bool
-				if e := tx.QueryRow(q, "SELECT EXISTS(SELECT FROM account_access WHERE group_id=$1)", v.ID).Scan(&assigned); e != nil {
+				if e := tx.QueryRow(q, "SELECT EXISTS(SELECT FROM account_access WHERE group_id=$1) OR EXISTS(SELECT FROM accounts WHERE $1=ANY(held_groups))", v.ID).Scan(&assigned); e != nil {
 					return e
 				}
 				if assigned || len(oldPlans)+len(oldLines) > 0 {
@@ -119,7 +119,7 @@ func (s *Server) saveAccess(q *request) (any, error) {
 		if e = checkUncovered(q, tx, `p.id=ANY($1::text[]) AND `+protectedPlan+` AND NOT EXISTS(SELECT 1`+enabledBinding+`)`, oldPlans); e != nil {
 			return e
 		}
-		_, e = tx.Exec(q, `UPDATE grants g SET expires=$3 FROM sessions s JOIN devices d ON d.id=s.device_id JOIN accounts a ON a.id=d.account_id WHERE g.session_digest=s.digest AND (a.plan_id=ANY($1::text[]) OR EXISTS(SELECT FROM account_access u WHERE u.account_id=a.id AND u.group_id=$4)) AND g.line_id=ANY($2::text[]) AND g.expires>$3 AND NOT EXISTS(SELECT FROM authorized_account_lines b WHERE b.account_id=a.id AND b.line_id=g.line_id)`, oldPlans, oldLines, time.Now().Unix(), v.ID)
+		_, e = tx.Exec(q, `UPDATE grants g SET expires=$3 FROM sessions s JOIN devices d ON d.id=s.device_id JOIN accounts a ON a.id=d.account_id WHERE g.session_digest=s.digest AND (a.plan_id=ANY($1::text[]) OR $4=ANY(a.held_groups) OR EXISTS(SELECT FROM account_access u WHERE u.account_id=a.id AND u.group_id=$4)) AND g.line_id=ANY($2::text[]) AND g.expires>$3 AND NOT EXISTS(SELECT FROM authorized_account_lines b WHERE b.account_id=a.id AND b.line_id=g.line_id)`, oldPlans, oldLines, time.Now().Unix(), v.ID)
 		return e
 	})
 	return map[string]string{"id": v.ID}, e
@@ -133,10 +133,10 @@ func (s *Server) editPlan(q *request) (any, error) {
 	p := v.After
 	b := v.Before
 	p.Name = strings.TrimSpace(p.Name)
-	if p.ID != b.ID || !shortName.MatchString(p.ID) || p.ID == "未开通" || p.Name == "" || len(p.Name) > 160 || p.Quota <= 0 || p.Devices < 1 || p.Devices > 200 {
+	if p.ID != b.ID || !shortName.MatchString(p.ID) || p.ID == "未开通" || p.Name == "" || len(p.Name) > 160 || p.Quota <= 0 || p.Devices < 1 || p.Devices > 200 || p.Bandwidth < 0 || p.Bandwidth > 100000 {
 		return nil, bad
 	}
-	tag, e := s.DB.Exec(q, `UPDATE plans SET name=$2,device_limit=$3,quota=$4 WHERE id=$1 AND name=$5 AND device_limit=$6 AND quota=$7`, p.ID, p.Name, p.Devices, p.Quota, b.Name, b.Devices, b.Quota)
+	tag, e := s.DB.Exec(q, `UPDATE plans SET name=$2,device_limit=$3,quota=$4,bandwidth_mbps=$8 WHERE id=$1 AND name=$5 AND device_limit=$6 AND quota=$7 AND bandwidth_mbps=$9`, p.ID, p.Name, p.Devices, p.Quota, b.Name, b.Devices, b.Quota, p.Bandwidth, b.Bandwidth)
 	if e == nil && tag.RowsAffected() != 1 {
 		return nil, conflict
 	}
@@ -198,6 +198,8 @@ func (s *Server) sortRecords(q *request) (any, error) {
 func (s *Server) batchMembers(q *request) (any, error) {
 	var v struct {
 		Action, Reason, Group, Subject, Body, BatchKey string
+		Limits                                         *memberLimits
+		Days                                           int
 		Members                                        []struct {
 			ID       string
 			Revision int64
@@ -232,11 +234,18 @@ func (s *Server) batchMembers(q *request) (any, error) {
 			return nil, bad
 		}
 	case "mail":
-	case "suspend", "restore", "close", "signout", "group":
+	case "limits", "extend":
+		if !q.staff.HasRole("manager") {
+			return nil, forbidden
+		}
+		if v.Action == "extend" && (v.Days < 1 || v.Days > 3650) || v.Action == "limits" && !v.Limits.valid() {
+			return nil, bad
+		}
+	case "suspend", "restore", "signout", "group":
 	default:
 		return nil, bad
 	}
-	if (v.Action == "close" || v.Action == "group") && !q.staff.HasRole("manager") {
+	if v.Action == "group" && !q.staff.HasRole("manager") {
 		return nil, forbidden
 	}
 	e := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
@@ -245,24 +254,37 @@ func (s *Server) batchMembers(q *request) (any, error) {
 		}
 		ids := []string{}
 		for _, m := range v.Members {
-			var money, suspended bool
-			if e := tx.QueryRow(q, "SELECT balance>0 OR commission>0,suspended FROM accounts WHERE id=$1 AND management_revision=$2 AND closed_at=0 AND ($3 OR NOT EXISTS(SELECT FROM staff WHERE account_id=$1 AND enabled)) FOR UPDATE", m.ID, m.Revision, v.Action == "mail").Scan(&money, &suspended); e != nil {
+			var suspended bool
+			if e := tx.QueryRow(q, "SELECT suspended FROM accounts WHERE id=$1 AND management_revision=$2 AND closed_at=0 AND ($3 OR NOT EXISTS(SELECT FROM staff WHERE account_id=$1 AND enabled)) FOR UPDATE", m.ID, m.Revision, v.Action == "mail").Scan(&suspended); e != nil {
 				return conflict
 			}
 			ids = append(ids, m.ID)
+			if v.Action == "extend" {
+				tag, e := tx.Exec(q, "UPDATE accounts SET expires=expires+$2,management_revision=management_revision+1 WHERE id=$1 AND plan_id<>'未开通' AND expires>$3", m.ID, v.Days*86400, time.Now().Unix())
+				if e != nil {
+					return e
+				}
+				if tag.RowsAffected() != 1 {
+					return conflict
+				}
+				continue
+			}
+			if v.Action == "limits" || v.Action == "group" && v.Limits != nil {
+				if !v.Limits.valid() {
+					return bad
+				}
+				if e := v.Limits.apply(q, tx, m.ID); e != nil {
+					return e
+				}
+				if v.Action == "limits" {
+					continue
+				}
+			}
 			if v.Action == "broadcast" {
 				if suspended {
 					return conflict
 				}
 				if _, e := tx.Exec(q, `SELECT notify_enqueue('account.broadcast',$1,$2,jsonb_build_object('subject',$3::text,'detail',$4::text))`, q.staff.ID+"/"+v.BatchKey, m.ID, v.Subject, v.Body); e != nil {
-					return e
-				}
-				continue
-			}
-			if v.Action == "close" {
-				copy := *q
-				copy.account = m.ID
-				if e := closeLockedAccount(&copy, tx, money); e != nil {
 					return e
 				}
 				continue
@@ -297,7 +319,7 @@ func (s *Server) batchMembers(q *request) (any, error) {
 						return e
 					}
 				}
-				if _, e := tx.Exec(q, "UPDATE accounts SET management_revision=management_revision+1 WHERE id=$1", m.ID); e != nil {
+				if _, e := tx.Exec(q, "UPDATE accounts SET held_groups=NULL, management_revision=management_revision+1 WHERE id=$1", m.ID); e != nil {
 					return e
 				}
 				if _, e := tx.Exec(q, `UPDATE grants g SET expires=$2 FROM sessions s JOIN devices d ON d.id=s.device_id WHERE g.session_digest=s.digest AND d.account_id=$1 AND g.expires>$2 AND NOT EXISTS(SELECT FROM authorized_account_lines b WHERE b.account_id=$1 AND b.line_id=g.line_id)`, m.ID, time.Now().Unix()); e != nil {
@@ -312,7 +334,7 @@ func (s *Server) batchMembers(q *request) (any, error) {
 				return e
 			}
 			if v.Action != "restore" {
-				if e := invalidateIdentity(q, tx, m.ID, true); e != nil {
+				if e := invalidateIdentity(q, tx, m.ID); e != nil {
 					return e
 				}
 			}
@@ -324,6 +346,13 @@ func (s *Server) batchMembers(q *request) (any, error) {
 }
 
 func checkOverrideCoverage(ctx context.Context, tx pgx.Tx, group, line string) error {
+	if err := checkUncovered(ctx, tx, `EXISTS(SELECT FROM accounts a WHERE a.plan_id=p.id AND a.held_groups IS NOT NULL
+ AND ($1='' OR $1=ANY(a.held_groups))
+ AND ($2='' OR EXISTS(SELECT FROM authorized_account_lines b WHERE b.account_id=a.id AND b.line_id=$2))
+ AND NOT EXISTS(SELECT FROM authorized_account_lines b JOIN lines l ON l.id=b.line_id
+ WHERE b.account_id=a.id AND l.id<>$2 AND l.enabled AND l.retired_at IS NULL))`, group, line); err != nil {
+		return err
+	}
 	return checkUncovered(ctx, tx, `EXISTS(SELECT FROM account_access u JOIN accounts a ON a.id=u.account_id
  WHERE a.plan_id=p.id AND ($1='' OR u.group_id=$1)
  AND ($2='' OR EXISTS(SELECT FROM access_lines x WHERE x.group_id=u.group_id AND x.line_id=$2))
@@ -342,7 +371,7 @@ func (s *Server) dispatchMemberMessage(ctx context.Context) error {
 	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		var uid, kind string
 		err := tx.QueryRow(ctx, `SELECT n.id,u.id,n.kind,u.email,n.subject,n.body
-   FROM member_messages n JOIN accounts u ON u.id=n.account_id JOIN plans p ON p.id=u.plan_id
+   FROM member_messages n JOIN accounts u ON u.id=n.account_id JOIN account_plans p ON p.account_id=u.id
    JOIN notification_legacy h ON h.fingerprint=notice_fingerprint(n.id) AND h.source='mail' CROSS JOIN mail_channel mc
    WHERE h.state='queued'
    AND u.closed_at=0 AND (n.kind='manual' OR (mc.enabled AND mc.settings->>n.kind='true' AND NOT u.suspended AND

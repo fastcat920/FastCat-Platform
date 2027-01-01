@@ -1,3 +1,4 @@
+import { brandName } from './web-language'
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { Bell } from 'lucide-react'
 import { useApp, useTask, Modal } from './ui'
@@ -16,7 +17,7 @@ type Item = {
   destination: string
   resource: string
 }
-type Feed = { unread: number; items: Item[] }
+type Feed = { unread: number; items: Item[]; sound?: { message?: number; support?: number } }
 const inbox = '/v1/admin/inbox'
 const links: PageKey[] = [
   'versions',
@@ -70,7 +71,8 @@ export function StaffBell() {
         !first.read
       ) {
         try {
-          const alert = new Notification('FastCat', {
+          const alert = new Notification(brandName, {
+            silent: !!feed.sound && first.id !== feed.sound.message && first.id !== feed.sound.support,
             body: '后台有新的待处理消息',
             tag: 'fastcat-inbox',
           })

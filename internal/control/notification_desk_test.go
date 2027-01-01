@@ -46,6 +46,12 @@ func TestNoticeDeskShiftAndEscalation(t *testing.T) {
 	var feed json.RawMessage
 	must(t, a.Do(ctx, "GET", "/v1/admin/inbox", nil, &feed))
 	expect(t, !strings.Contains(string(feed), "sensitive"), "private conversation leaked")
+	var initial struct {
+		Unread int
+		Items  []struct{ Kind string }
+	}
+	must(t, json.Unmarshal(feed, &initial))
+	expect(t, initial.Unread == 0 && len(initial.Items) == 0, "new chat duplicated in staff inbox: %+v", initial)
 	must(t, a.Do(ctx, "POST", "/v1/admin/support/"+th.ID+"/claim", nil, nil))
 	noticeDrain(t, f, now+1)
 	count(staff.ID, "desk.assignment", 1)
@@ -103,6 +109,12 @@ func TestNoticeDeskPresenceAndHandoff(t *testing.T) {
 	now := time.Now().Unix() + 1
 	noticeDrain(t, f, now)
 	noticeCount(t, f, "SELECT count(*) FROM notification_messages m JOIN notification_events e ON e.id=m.event_id WHERE e.kind='desk.handoff'", 2)
+	var handoff struct {
+		Unread int
+		Items  []json.RawMessage
+	}
+	must(t, a.Do(ctx, "POST", "/v1/admin/inbox/list", M{"before": 99999}, &handoff))
+	expect(t, handoff.Unread == 0 && len(handoff.Items) == 0, "handoff repeated in inbox")
 	must(t, a.Do(ctx, "POST", "/v1/admin/support/"+th.ID+"/claim", nil, nil))
 	view := M{"thread": th.ID, "visible": true}
 	must(t, a.Do(ctx, "POST", "/v1/admin/support/presence", view, nil))
@@ -120,6 +132,8 @@ func TestNoticeDeskPresenceAndHandoff(t *testing.T) {
 	expect(t, m.sent.Load() == 0, "visible customer notified")
 	view["visible"] = false
 	must(t, member.Do(ctx, "POST", "/v1/support/presence", view, nil))
+	// A pre-upgrade mute must no longer suppress a background chat reply.
+	noticeExec(t, f, `INSERT INTO notification_preferences(account_id,config,revision) SELECT id,'{"language":"zh","muted":["support.reply"]}',1 FROM accounts WHERE email=$1`, mail)
 	reply("reply2")
 	noticeDrain(t, f, now+4)
 	expect(t, m.sent.Load() == 1, "background customer not notified")
@@ -182,6 +196,19 @@ func TestNoticeDeskNativeAssignment(t *testing.T) {
 	send("followup")
 	noticeDrain(t, f, now)
 	expect(t, len(mock.payloads) == 1 && strings.Contains(mock.payloads[0], "notification") && !strings.Contains(mock.payloads[0], "private chat") && !strings.Contains(mock.payloads[0], th.ID), "staff notification must be generic and assigned once")
+	var badge struct{ Aps struct{ Badge int } }
+	var summary struct {
+		Unread int
+		Items  []struct{ Kind string }
+	}
+	must(t, json.Unmarshal([]byte(mock.payloads[0]), &badge))
+	must(t, first.Do(ctx, "GET", "/v1/admin/inbox", nil, &summary))
+	expect(t, summary.Unread == 1 && len(summary.Items) == 1 && summary.Items[0].Kind == "desk.assignment", "expected only the assignment in staff inbox: %+v", summary)
+	mine := fetchDeskQueue(t, first, "mine", "", 0).Counts["mine_unread"]
+	if mine < 1 || badge.Aps.Badge != summary.Unread+mine {
+		t.Fatalf("staff launcher badge got %d, inbox %d assigned %d", badge.Aps.Badge, summary.Unread, mine)
+	}
+
 	noticeCount(t, f, "SELECT count(*) FROM push_jobs", 0)
 	var id int64
 	must(t, f.db.QueryRow(ctx, `SELECT m.id FROM notification_messages m JOIN notification_events e ON e.id=m.event_id WHERE m.recipient=$1 AND e.kind='desk.message' AND m.visible`, actor.ID).Scan(&id))
@@ -240,4 +267,44 @@ func TestNoticeDeskBusy(t *testing.T) {
 		must(t, f.db.QueryRow(t.Context(), "SELECT notification_on_duty($1,$2),notification_available($1,$2),notification_desk_receiving($1,$2),notification_servicing($1,$2)", s.ID, time.Now().Unix()).Scan(&active, &available, &receiving, &servicing))
 		expect(t, active == (mode == "on") && available == active && receiving == (mode != "off") && servicing == receiving, "wrong availability for %s", mode)
 	}
+}
+
+func TestDeskPresenceRoles(t *testing.T) {
+	f := newFixture(t, time.Minute)
+	ctx := t.Context()
+	desk, actor := f.staffAccount(t, "dualrole", "manager")
+	member := f.device(t)
+	_, err := member.Login(ctx, "dualrole@example.invalid", "Dedicated-test-only-dualrole", "member")
+	must(t, err)
+	var th api.Thread
+	must(t, member.Do(ctx, "POST", "/v1/support/open", nil, &th))
+	send := func(key string) int64 {
+		var msg api.ChatMessage
+		must(t, member.Do(ctx, "POST", "/v1/support/send", api.ChatPost{Thread: th.ID, Key: key, Text: "转人工"}, &msg))
+		return msg.Seq
+	}
+	send("open")
+	must(t, desk.Do(ctx, "POST", "/v1/admin/support/"+th.ID+"/claim", nil, nil))
+	must(t, f.admin.Do(ctx, "POST", pushBase+"staff_apns/save", pushInput(0, appleKey(t)), nil))
+	must(t, desk.Do(ctx, "POST", "/v1/admin/support/push/register", api.PushRegistration{DeviceID: "staff_installation_abc", Provider: "apns", Token: strings.Repeat("ab", 32), Enabled: true, Environment: "sandbox"}, nil))
+	view := map[string]any{"thread": th.ID, "visible": true}
+	must(t, member.Do(ctx, "POST", "/v1/support/presence", view, nil))
+	check := func(guest, staff, legacy bool) {
+		t.Helper()
+		var a, b, c bool
+		must(t, f.db.QueryRow(ctx, "SELECT notification_viewing($1,$2,$3,false),notification_viewing($1,$2,$3,true),notification_viewing($1,$2,$3)", actor.ID, th.ID, time.Now().Unix()).Scan(&a, &b, &c))
+		expect(t, a == guest && b == staff && c == legacy, "member=%v desk=%v compatibility=%v", a, b, c)
+	}
+	first := send("from-member")
+	check(true, false, false)
+	noticeCount(t, f, "SELECT count(*) FROM push_jobs WHERE seq=$1", 1, first)
+	must(t, desk.Do(ctx, "POST", "/v1/admin/support/presence", view, nil))
+	check(true, true, true)
+	second := send("while-reading")
+	noticeCount(t, f, "SELECT count(*) FROM push_jobs WHERE seq=$1", 0, second)
+	view["visible"] = false
+	must(t, member.Do(ctx, "POST", "/v1/support/presence", view, nil))
+	check(false, true, true)
+	must(t, desk.Do(ctx, "POST", "/v1/admin/support/send", api.ChatPost{Thread: th.ID, Key: "reply-as-staff", Text: "reply"}, nil))
+	check(false, true, false)
 }

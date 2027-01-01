@@ -7,22 +7,26 @@ export function Handle({
   items,
   id,
   group,
+  onReorder,
   disabled = false,
 }: {
   items: string[]
   id: string
   group?: string
+  onReorder?: (before: string[], after: string[]) => void
   disabled?: boolean
 }) {
   const { api, notify, reload } = useApp()
   const { busy, run } = useTask()
   const grip = useRef<HTMLButtonElement>(null)
+  const dragType = onReorder ? 'application/x-payment-order' : 'application/x-guide-order'
   const index = items.indexOf(id)
   const locked = disabled || busy || items.length < 2 || index < 0
   function move(from: number, to: number) {
     if (locked || from < 0 || to < 0 || to >= items.length || from === to) return
     const order = items.slice()
     order.splice(to, 0, ...order.splice(from, 1))
+    if (onReorder) return onReorder(items, order)
     run(async () => {
       try {
         await api.request(orderPath, {
@@ -45,7 +49,7 @@ export function Handle({
     row.addEventListener(
       'dragover',
       (e) => {
-        if (!e.dataTransfer?.types.includes('application/x-guide-order')) return
+        if (!e.dataTransfer?.types.includes(dragType)) return
         e.preventDefault()
         e.dataTransfer.dropEffect = 'move'
         row.classList.add('guideDrop')
@@ -64,7 +68,7 @@ export function Handle({
       'drop',
       (e) => {
         clear()
-        const data = e.dataTransfer?.getData('application/x-guide-order')
+        const data = e.dataTransfer?.getData(dragType)
         if (!data) return
         e.preventDefault()
         let source
@@ -97,7 +101,7 @@ export function Handle({
       draggable={!locked}
       onDragStart={(e) => {
         e.dataTransfer.effectAllowed = 'move'
-        e.dataTransfer.setData('application/x-guide-order', JSON.stringify([group, id]))
+        e.dataTransfer.setData(dragType, JSON.stringify([group, id]))
       }}
       onKeyDown={(e) => {
         if (['ArrowUp', 'ArrowDown'].includes(e.key)) {

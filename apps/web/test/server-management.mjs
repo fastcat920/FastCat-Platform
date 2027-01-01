@@ -50,6 +50,14 @@ try {
   assert.equal(await page.locator('.resourceBars[data-level="warn"]').count(), 1)
   assert.equal(await page.locator('.resourceBars[data-level="high"]').count(), 1)
   await shot('desktop')
+  assert.ok(
+    await page
+      .locator('.serverSection .recordGrid')
+      .first()
+      .evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
+    'default server columns should fit',
+  )
+  await page.getByText('在线 / 已启用').waitFor()
   for (const width of [320, 390, 768, 1080, 1200, 1440]) {
     await page.setViewportSize({ width, height: 850 })
     const bar = page.locator('.sectionTools').first()

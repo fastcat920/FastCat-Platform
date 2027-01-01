@@ -2243,6 +2243,15 @@ td .secondary {
   background: var(--surface);
   padding-block: 5px;
 }
+.has-actions .direct-actions .toolbar {
+  display: inline-flex;
+  justify-content: center;
+  gap: 4px;
+}
+.has-actions .direct-actions .button {
+  min-height: 32px;
+  padding-inline: 6px;
+}
 .row-trigger::after {
   content: '';
   border: solid currentColor;

@@ -87,7 +87,7 @@ function OrderTimeline({ order: o }: { order: RecordItem }) {
         <span>
           {quoteOriginal(q)} · {when(o.created)}
           <small>
-            优惠后 {money(q.final)} · 应付 {money(q.payable)}
+            订单金额 {money(q.final)} · 应收 {money(q.payable)}
           </small>
         </span>
       </Line>
@@ -177,8 +177,8 @@ export function OrderRecords() {
     refunded: ['有退款', yesNo],
     plan: ['套餐名称', 'text'],
     months: ['周期（月）', 'number'],
-    amount: ['应付（元）', 'number'],
-    payable: ['实付（元）', 'number'],
+    amount: ['订单金额（元）', 'number'],
+    payable: ['实际收款（元）', 'number'],
     commission: ['佣金（元）', 'number'],
     created: ['创建时间', 'date'],
     paid: ['支付时间', 'date'],
@@ -268,13 +268,28 @@ export function OrderRecords() {
               disabled={!result?.items.length}
               onClick={() =>
                 csv('订单', [
-                  ['订单号', '邮箱', '商品', '状态', '应付分', '创建时间'],
+                  [
+                    '订单号',
+                    '邮箱',
+                    '商品',
+                    '状态',
+                    '订单金额（分）',
+                    '余额抵扣（分）',
+                    '应收（分）',
+                    '实际收款（分）',
+                    '已退款（分）',
+                    '创建时间',
+                  ],
                   ...(result?.items || []).map((o) => [
                     o.order_no || o.id,
                     o.email,
                     title(o),
                     state(o),
+                    o.quote.final,
+                    o.state === 'paid' ? o.quote.balance || 0 : '',
                     o.quote.payable,
+                    o.state === 'paid' ? o.quote.payable : '',
+                    o.refunded || 0,
                     when(o.created),
                   ]),
                 ])
@@ -333,9 +348,9 @@ export function OrderRecords() {
                 ],
                 ['套餐', (o) => o.quote.plan_name || o.plan_name || o.quote.plan || '—'],
                 ['周期', (o) => (o.quote.action === 'purchase' ? cycle(o.quote.months) : '—')],
-                ['应付', (o) => money(o.quote.final)],
+                ['订单金额', (o) => money(o.quote.final)],
                 [
-                  '实付',
+                  '实际收款',
                   (o) =>
                     o.state === 'paid' ? (
                       <>
@@ -478,8 +493,10 @@ export function OrderRecords() {
             </Line>
             <Metrics
               items={[
-                ['优惠后', money(selected.quote.final)],
-                ['应付', money(selected.quote.payable)],
+                ['订单金额', money(selected.quote.final)],
+                selected.state === 'paid'
+                  ? ['实际收款', money(selected.quote.payable)]
+                  : ['应收', selected.state === 'pending' ? money(selected.quote.payable) : '—'],
                 ['已退款', money(selected.refunded || 0)],
               ]}
             />

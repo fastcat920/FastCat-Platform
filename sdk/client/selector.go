@@ -201,6 +201,7 @@ func (c Client) openLine(ctx context.Context, l api.Line, roots *x509.CertPool, 
 		r.Status = classify(e)
 		return nil, r, e
 	}
+	ctx = protocol.WithEntryLookup(ctx, c.EntryDNS)
 	addresses, delay := entranceOrder(l)
 	l.Entrances = nil
 	start := time.Now()

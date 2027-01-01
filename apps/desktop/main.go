@@ -39,17 +39,27 @@ func (d device) SignMessage(msg []byte) []byte {
 }
 
 type secrets struct {
-	Device      []byte
-	Preferences string
-	Session     string
+	LegacyDone                bool
+	LoginEmail, LoginPassword string
+	Device                    []byte
+	Preferences               string
+	Session                   string
 }
 type vault interface {
 	Load() (secrets, error)
 	Save(secrets) error
 }
 type app struct {
+	historyExpanded             bool
+	orderList                   orderFeed
+	trafficList                 trafficFeed
+	documents                   []api.Article
+	legacyUnavailable           bool
+	guideDir                    string
 	theme                       string
 	mediaMenu                   mediaMenu
+	lastMedia                   checkPage
+	dns                         dnsEditor
 	tools                       toolPrefs
 	connectedAt                 time.Time
 	installEpoch                atomic.Uint64
@@ -78,7 +88,9 @@ type app struct {
 	status                      state
 	overview                    overview
 	latency                     latencyReport
-	expanded                    map[string]bool
+	homeSamples                 homeLatency
+	expanded, searchExpanded    map[string]bool
+	routeQuery                  string
 	page                        string
 	locale                      string
 	checkout                    *basket
@@ -91,12 +103,12 @@ type app struct {
 	before, visibleSeq          int64
 	code, challenge             string
 	storedRevision              int64
-	system                      bool
 	adapter                     bool
 	fullTunnel                  bool
 	qrExpiry                    int64
 	unread                      int64
 	alerts                      desktopNotices
+	lastBadges                  cachedBadges
 	refreshAt                   time.Time
 }
 
@@ -171,9 +183,11 @@ func (a *app) setup() error {
 	config["preferences"] = data.Preferences
 	config["remote_cache"] = a.cache
 	config["rule_dir"] = filepath.Join(a.dir, "rules")
+	config["chat_dir"] = filepath.Join(a.dir, "member-chat")
 	config["update_dir"] = filepath.Join(a.dir, "updates")
 	config["name"] = map[string]string{"linux": "Linux", "windows": "Windows"}[a.target.Platform]
 	config["target"] = a.target
+	config["os_version"] = deviceOSVersion()
 	b, _ := json.Marshal(config)
 	core, e := terminal.New(string(b), device{key}, data.Session)
 	if e != nil {
@@ -189,12 +203,17 @@ func (a *app) setup() error {
 	}
 	a.page = "login"
 	if a.status.Logged {
+		a.restoreBadges()
 		a.page = "home"
 		a.selected, a.group = a.status.PreferredLine, a.status.PreferredGroup
 	}
 	return nil
 }
 func (a *app) close() {
+	if a.guideDir != "" {
+		_ = os.RemoveAll(a.guideDir)
+		a.guideDir = ""
+	}
 	if a.core != nil {
 		a.core.Close()
 	}
@@ -216,6 +235,9 @@ func (a *app) call(op string, args, out any) error {
 		next := a.saved
 		next.Preferences = prefs
 		next.Session = session
+		if op == "legacyLogin" && session != "" && a.saved.Session == "" {
+			next.LegacyDone = true
+		}
 		if e := a.vault.Save(next); e != nil {
 			a.core.Close()
 			a.core = nil
@@ -239,6 +261,11 @@ func (a *app) call(op string, args, out any) error {
 		}
 		return errors.New(fault.Error)
 	}
+	if op == "password" || op == "recover" || op == "emailChange" || op == "closeAccount" {
+		if err := a.saveLogin("", ""); err != nil {
+			return err
+		}
+	}
 	if out == nil {
 		return nil
 	}
@@ -250,36 +277,56 @@ func (a *app) call(op string, args, out any) error {
 	if e := json.Unmarshal(reply, out); e != nil {
 		return errors.New("unavailable")
 	}
-	if p, ok := out.(*state); ok && (op == "status" || op == "login" || op == "claim") && !p.Connected && p.Logged && !a.lab {
+	if p, ok := out.(*state); ok && (op == "status" || op == "login" || op == "legacyLogin" || op == "claim") && !p.Connected && p.Logged && !a.lab {
 		a.restoreTransport(p.Transport)
+	}
+	if p, ok := out.(*state); ok && p.Logged && (op == "login" || op == "legacyLogin" || op == "claim") {
+		// A visitor conversation must never seed a member page or badge.
+		a.clearChat()
 	}
 	return nil
 }
 func (a *app) reset() {
+	if a.dir != "" {
+		_ = os.Remove(filepath.Join(a.dir, "unread.json"))
+	}
+	a.lastBadges = cachedBadges{}
 	a.restoreAt = time.Time{}
 	a.page = "login"
 	a.status = state{Remote: a.status.Remote}
+	a.historyExpanded = false
+	a.orderList = orderFeed{}
+	a.trafficList = trafficFeed{}
+	a.documents = nil
 	a.mediaMenu = mediaMenu{}
+	a.lastMedia = checkPage{}
 	a.tools = toolPrefs{}
+	a.dns = dnsEditor{}
 	a.adapter = false
 	a.fullTunnel = false
-	a.system = false
 	a.overview = overview{}
+	a.refreshAt = time.Time{}
 	a.latency = latencyReport{}
-	a.expanded = nil
+	a.homeSamples = homeLatency{}
+	a.resetDirectory()
 	a.selected = ""
 	a.group = ""
 	a.confirm = nil
 	a.checkout = nil
+	a.clearChat()
+	a.alerts = desktopNotices{}
+	a.challenge = ""
+	a.code = ""
+}
+
+func (a *app) clearChat() {
 	a.chatSnapshot = api.Thread{}
 	a.humanKey = ""
 	a.chatRetryHash, a.chatRetryKey = "", ""
 	a.visibleSeq = 0
 	a.before = 0
 	a.unread = 0
-	a.alerts = desktopNotices{}
-	a.challenge = ""
-	a.code = ""
+	a.viewingHistory = false
 }
 func main() {
 	runtime.LockOSThread()
@@ -339,10 +386,17 @@ func (a *app) transportMode() string {
 	return "adapter"
 }
 
+func (a *app) connectionArgs() map[string]any {
+	mode := a.transportMode()
+	return map[string]any{
+		"line": a.selected, "group": a.group, "mode": mode,
+		"system": terminal.DesktopSystemProxy(mode, a.lab),
+	}
+}
+
 func (a *app) restoreTransport(value string) {
 	a.fullTunnel = value == "tun"
 	a.adapter = a.fullTunnel || value == "adapter"
-	a.system = value == "system"
 	a.status.Transport = value
 }
 func (a *app) saveTransport(value string) (page, error) {
@@ -351,4 +405,51 @@ func (a *app) saveTransport(value string) (page, error) {
 	}
 	a.restoreTransport(value)
 	return a.home()
+}
+
+// Login values use the existing OS-protected vault only after an explicit opt-in.
+func (a *app) saveLogin(email, password string) error {
+	if a.lab || (a.saved.LoginEmail == email && a.saved.LoginPassword == password) {
+		return nil
+	}
+	next := a.saved
+	next.LoginEmail, next.LoginPassword = email, password
+	if a.vault == nil || a.vault.Save(next) != nil {
+		return errVault
+	}
+	a.saved = next
+	return nil
+}
+
+type cachedBadges struct {
+	Scope   string
+	Chat    int64
+	Notices int
+	Unified bool
+}
+
+func (a *app) restoreBadges() {
+	if a.lab || a.dir == "" || a.status.UnreadScope == "" {
+		return
+	}
+	data, e := os.ReadFile(filepath.Join(a.dir, "unread.json"))
+	var b cachedBadges
+	if e != nil || json.Unmarshal(data, &b) != nil || b.Scope != a.status.UnreadScope {
+		return
+	}
+	a.lastBadges = b
+	a.unread, a.alerts.unread, a.alerts.unified = b.Chat, b.Notices, b.Unified
+}
+func (a *app) cacheBadges() {
+	if a.lab || !a.status.Logged || a.dir == "" || a.status.UnreadScope == "" {
+		return
+	}
+	b := cachedBadges{a.status.UnreadScope, a.unread, a.alerts.unread, a.alerts.unified}
+	if b == a.lastBadges {
+		return
+	}
+	data, _ := json.Marshal(b)
+	if atomicFile(filepath.Join(a.dir, "unread.json"), data) == nil {
+		a.lastBadges = b
+	}
 }

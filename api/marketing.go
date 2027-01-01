@@ -113,15 +113,16 @@ type GiftExport struct {
 	Confirm  bool  `json:"confirm"`
 }
 type GiftPreview struct {
-	Name     string    `json:"name"`
-	Suffix   string    `json:"suffix"`
-	PlanName string    `json:"plan_name,omitempty"`
-	Offer    GiftOffer `json:"offer"`
-	Mode     string    `json:"mode"`
-	Previous int64     `json:"previous"`
-	Until    int64     `json:"until"`
-	Version  string    `json:"version"`
-	Expires  int64     `json:"expires"`
+	Name       string    `json:"name"`
+	Suffix     string    `json:"suffix"`
+	PlanName   string    `json:"plan_name,omitempty"`
+	PlanNameEN string    `json:"plan_name_en,omitempty"`
+	Offer      GiftOffer `json:"offer"`
+	Mode       string    `json:"mode"`
+	Previous   int64     `json:"previous"`
+	Until      int64     `json:"until"`
+	Version    string    `json:"version"`
+	Expires    int64     `json:"expires"`
 }
 type GiftRedeem struct {
 	Code     string `json:"code"`

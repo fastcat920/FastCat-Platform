@@ -32,7 +32,9 @@ struct LoginCode: View {
       while qr["expires"].int > Int(Date().timeIntervalSince1970) {
         try await Task.sleep(nanoseconds: 2_000_000_000)
         do {
-          model.restoreChoice(try await model.api.call("claim", ["id": qr["id"]]))
+          let state = try await model.api.call("claim", ["id": qr["id"]])
+          model.restoreUnread(state)
+          model.restoreChoice(state)
           model.signedIn = true
           model.sheet = nil
           await model.reload()
@@ -51,6 +53,7 @@ struct LoginCode: View {
     VStack(spacing: 24) {
       if expired {
         Button(tr("刷新二维码")) { retry += 1 }
+          .fcAction(.secondary, size: .medium)
       } else if let image {
         Image(decorative: image, scale: 1)
           .interpolation(.none).resizable().scaledToFit()
@@ -80,7 +83,7 @@ struct LoginCode: View {
       guard !busy, qr.id.isEmpty else { return }
       guard value.range(of: "^fastcat://login/[a-f0-9]{48}$", options: .regularExpression) != nil
       else {
-        error = tr("请扫描 FastCat 登录二维码")
+        error = tr("请扫描快猫登录二维码")
         return
       }
       busy = true
@@ -98,7 +101,7 @@ struct LoginCode: View {
       do {
         _ = try await model.api.call("approve", ["id": qr["id"], "check": qr["check"]])
         model.sheet = nil
-        model.message = tr("已确认登录")
+        model.feedback.show(tr("已确认登录"))
       } catch { model.handle(error) }
     }
     var body: some View {
@@ -111,9 +114,10 @@ struct LoginCode: View {
               Text(tr("仅当你在目标设备上发起登录，且两端核对码一致时才确认。"))
             }
             Section {
-              Button(tr("确认登录")) { Task { await approve() } }.clientPrimaryAction()
-                .disabled(busy)
-              Button(tr("取消")) { dismiss() }
+              FCButtonGroup {
+                Button(tr("确认登录")) { Task { await approve() } }.clientPrimaryAction(loading: busy)
+                Button(tr("取消")) { dismiss() }.fcAction(.neutral)
+              }.disabled(busy).fcStandalone()
             }
           }
         } else if let error {

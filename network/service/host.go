@@ -128,7 +128,7 @@ func (h *Host) start(parent context.Context, s Spec) (*running, error) {
 		if e != nil {
 			return nil, e
 		}
-		n := &exit.Node{Remote: h.Remote, Public: h.Public, Meter: &exit.Ledger{Dir: filepath.Join(h.StateDir, "usage"), Remote: h.Remote}, Poll: h.Poll, BytesPerSecond: s.BytesPerSecond,
+		n := &exit.Node{Remote: h.Remote, Public: h.Public, Meter: &exit.Ledger{Dir: filepath.Join(h.StateDir, "usage"), Remote: h.Remote}, Poll: h.Poll,
 			AcceptLine: func(line string) bool { return engines[line] != nil },
 			Dial: func(c context.Context, line, network, target string) (net.Conn, error) {
 				engine := engines[line]

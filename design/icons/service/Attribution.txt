@@ -1,0 +1,6 @@
+Material Design Icons by Google
+https://github.com/google/material-design-icons
+Licensed under Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+ServiceIcons.json contains outlines extracted from the MaterialIcons-Regular font
+used by the native FastCatAPP iOS client, normalized to a 24 by 24 view box.

@@ -21,6 +21,11 @@ var supportSchema string
 
 func (s *Server) supportRoutes(m *http.ServeMux) {
 	s.assistantRoutes(m)
+	m.HandleFunc("GET /v1/admin/assistance", s.wrap(s.assistCenter, "admin"))
+	m.HandleFunc("POST /v1/admin/assistance", s.wrap(s.assistCenter, "admin"))
+	m.HandleFunc("POST /v1/admin/support/{id}/assist", s.wrap(s.remoteAssist, "admin"))
+	m.HandleFunc("POST /v1/support/assist/task", s.wrap(s.assistTask, "device"))
+	m.HandleFunc("POST /v1/support/assist", s.wrap(s.remoteAssist, "user"))
 	m.HandleFunc("POST /v1/support/guest", s.wrap(s.guest, "login"))
 	m.HandleFunc("POST /v1/support/link", s.wrap(s.linkThread, "user"))
 	m.HandleFunc("POST /v1/support/open", s.wrap(s.openThread, "chat"))
@@ -92,7 +97,7 @@ func (s *Server) linkThread(q *request) (any, error) {
 	return result, e
 }
 
-const threadSQL = `SELECT t.id,t.account_id IS NOT NULL,coalesce(a.email,''),coalesce(t.assigned,''),coalesce(f.name,''),t.closed,t.latest,
+const threadSQL = `SELECT coalesce((SELECT max(e.seq) FROM assist_grants g JOIN assist_events e ON e.request_id=g.id WHERE g.thread_id=t.id AND g.round_no=t.round_no),0),t.id,t.account_id IS NOT NULL,coalesce(a.email,''),coalesce(t.assigned,''),coalesce(f.name,''),t.closed,t.latest,
  t.member_seen,t.staff_seen,
  (SELECT count(*) FROM support_messages m WHERE m.thread_id=t.id AND m.from_staff<>$1 AND (NOT $1 OR m.round_no=t.round_no) AND m.seq>CASE WHEN $1 THEN t.staff_seen ELSE t.member_seen END),
  coalesce(d.expires,0),coalesce(x.expires,0),coalesce(x.request_id,''),coalesce(x.session_digest,''),t.round_no,t.channel,
@@ -109,7 +114,7 @@ func readThread(r pgx.Row, q *request) (api.Thread, error) {
 	var v api.Thread
 	var mail, owner, session string
 	var avatar []byte
-	e := r.Scan(&v.ID, &v.Member, &mail, &owner, &v.Owner, &v.Closed, &v.Latest, &v.Seen, &v.PeerSeen, &v.Unread, &v.DiagnoseUntil, &v.RefreshUntil, &v.RefreshID, &session, &v.Round, &v.Channel, &v.State, &v.WaitingSince, &v.Rating, &v.CanRate, &v.Subject, &v.Priority, &v.Due, &v.Progress, &v.DeskRevision, &v.Note, &avatar)
+	e := r.Scan(&v.AssistRevision, &v.ID, &v.Member, &mail, &owner, &v.Owner, &v.Closed, &v.Latest, &v.Seen, &v.PeerSeen, &v.Unread, &v.DiagnoseUntil, &v.RefreshUntil, &v.RefreshID, &session, &v.Round, &v.Channel, &v.State, &v.WaitingSince, &v.Rating, &v.CanRate, &v.Subject, &v.Priority, &v.Due, &v.Progress, &v.DeskRevision, &v.Note, &avatar)
 	if e != nil {
 		return v, e
 	}
@@ -183,6 +188,11 @@ func (s *Server) openThread(q *request) (any, error) {
 	return t, e
 }
 func (s *Server) threadStatus(q *request) (any, error) {
+	if q.account != "" && q.device != "" && q.r.Header.Get("X-FCP-Assist") == "1" {
+		if err := registerAssistance(q, s.DB, time.Now().Unix()); err != nil {
+			return nil, err
+		}
+	}
 	t, e := readThread(s.DB.QueryRow(q, threadSQL+" WHERE t.account_id=$3 OR (t.id=$4 AND t.guest_digest=$5 AND t.guest_until>$2)", false, time.Now().Unix(), q.account, q.visitor, q.token), q)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return api.Thread{}, nil
@@ -324,12 +334,47 @@ func (s *Server) messages(q *request) (any, error) {
 				m.Actor = ""
 			}
 		}
+		if v.Assistance != "" {
+			policy, err := getAssistPolicy(q, tx)
+			if err != nil {
+				return err
+			}
+			if !policy.legacyPermitted(v.Assistance) {
+				v.Assistance, v.AssistanceSeq = "", 0
+			}
+		}
 		if len(v.Messages) > 60 {
 			v.Messages = v.Messages[:60]
 			v.More = true
 		}
 		if seek.After == 0 {
 			slices.Reverse(v.Messages)
+		}
+		if seek.Before == 0 && v.Thread.Member && q.account != "" && q.device != "" && q.r.Header.Get("X-FCP-Assist") == "1" {
+			now := time.Now().Unix()
+			if e = registerAssistance(q, tx, now); e != nil {
+				return e
+			}
+			if v.Thread.AssistRevision > 0 {
+				if e = s.expireAssistance(q, tx, v.Thread, now); e != nil {
+					return e
+				}
+				state, err := assistanceState(q, tx, v.Thread, now, true)
+				if err != nil {
+					return err
+				}
+				for _, g := range state.Grants {
+					if g.Current && g.State == "pending" {
+						if err = silenceAssistReminder(q, tx, v.Thread.ID); err != nil {
+							return err
+						}
+						break
+					}
+				}
+				v.Remote = &state
+			} else {
+				v.Remote = &api.AssistState{Now: now}
+			}
 		}
 		return chatPresentation(q, tx, &v)
 	})
@@ -515,6 +560,10 @@ func (s *Server) sendMessage(q *request) (any, error) {
 		}
 		return recordReception(q, tx, t, now)
 	})
+	if e == nil && staff {
+		wakeQueue(s.noticeWake)
+		wakeQueue(s.pushWake)
+	}
 	return v, e
 }
 

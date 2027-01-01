@@ -2,10 +2,12 @@ package main
 
 import (
 	"errors"
-	"fastcat.local/platform/api"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
+
+	"fastcat.local/platform/api"
 )
 
 type confirmation struct {
@@ -19,6 +21,10 @@ func (a *app) confirmAction(title, body, back, op string, args any) page {
 	p := a.frame(title)
 	p.label(body)
 	p.primary(tr("确认"), "yes")
+	switch op {
+	case "logout", "closeAccount", "revoke", "cancel", "advance":
+		p.rows[len(p.rows)-1].detail = "confirm-danger"
+	}
 	p.button(tr("取消"), back)
 	return p
 }
@@ -28,6 +34,7 @@ func (a *app) refresh() error {
 		return e
 	}
 	a.overview = fresh
+	a.refreshAt = time.Now().Add(15 * time.Second)
 	a.applyLines(fresh.Network)
 	return nil
 }
@@ -65,7 +72,7 @@ func groupName(g api.Group) string {
 	if g.Name != "" {
 		return g.Name
 	}
-	return tr("分组优选")
+	return tr("线路分组")
 }
 
 func (a *app) syncLines(force bool) (page, error) {
@@ -74,10 +81,11 @@ func (a *app) syncLines(force bool) (page, error) {
 		return keep, nil
 	}
 	var delta struct {
-		Changed bool
-		Network api.Network
+		Changed        bool
+		ResetSelection bool `json:"reset_selection"`
+		Network        api.Network
 	}
-	args := map[string]any{"version": a.overview.Network.Version, "force": force}
+	args := map[string]any{"version": a.overview.Network.Version, "force": force, "line": a.selected, "group": a.group}
 	if err := a.call("networkSync", args, &delta); err != nil {
 		if !a.status.Logged {
 			return a.open("login")
@@ -96,6 +104,10 @@ func (a *app) syncLines(force bool) (page, error) {
 	if !delta.Changed {
 		return keep, nil
 	}
+	if delta.ResetSelection {
+		a.selected, a.group = "", ""
+		a.status.PreferredLine, a.status.PreferredGroup, a.status.PreferredName = "", "", ""
+	}
 	a.applyLines(delta.Network)
 	// A line change must never discard unsaved text in a different form.
 	switch a.page {
@@ -104,15 +116,16 @@ func (a *app) syncLines(force bool) (page, error) {
 	case "lines":
 		return a.measureRoutes("lines")
 	}
+	a.patchRoots(&keep, "home")
 	return keep, nil
 }
 func (a *app) planName(id string) string {
-	if id == a.overview.Account.Plan && a.overview.Account.PlanName != "" && id != "未开通" {
-		return a.overview.Account.PlanName
+	if id == a.overview.Account.Plan && localized(a.overview.Account.PlanName, a.overview.Account.PlanNameEN) != "" && id != "未开通" {
+		return localized(a.overview.Account.PlanName, a.overview.Account.PlanNameEN)
 	}
 	for _, v := range a.overview.Store {
 		if v.Plan == id {
-			return v.Name
+			return localized(v.Name, v.NameEN)
 		}
 	}
 	return tr("尚未开通套餐")
@@ -120,33 +133,49 @@ func (a *app) planName(id string) string {
 func (a *app) profile() page {
 	o := a.overview
 	p := a.frame(tr(fcAccount))
+	p.root = true
 	if image := a.thumbnail(); len(image) > 0 {
-		p.picture(image)
+		p.rows = append(p.rows, item{kind: "image", image: image, detail: "avatar"})
 	}
-	p.button(o.Account.Email+"  ›", "identity")
+	p.menu(tr("账号信息"), o.Account.Email, "identity")
+	p.groupServiceRows(0)
+	plan := len(p.rows)
 	a.planCard(&p, true)
+	p.groupServiceRows(plan)
 	p.heading(tr("我的服务"))
-	p.button(fmt.Sprintf(tr("设备管理     %d / %d"), len(o.Devices), o.Account.Devices), "devices")
-	p.button(tr("钱包余额    ")+money(o.Wallet.Balance), "wallet")
-	p.button(tr(fcOrders), "orders")
-
-	p.button(tr("兑换礼品卡"), "redeem")
-	p.button(tr("文档"), "content")
-	p.button(tr("工具设置"), "tools")
-	if a.status.Remote.Features.Support {
-		p.shortcut = item{kind: "button", text: tr(fcSupport), id: "support"}
+	services := len(p.rows)
+	active, _ := a.deviceLists()
+	p.menu(tr("设备管理"), deviceCountText(len(active), o.Account.Devices), "devices")
+	p.menu(tr("流量明细"), "", "traffic")
+	p.menu(tr("钱包余额"), money(o.Wallet.Balance), "wallet")
+	p.menu(tr(fcOrders), "", "orders")
+	p.menu(tr("兑换礼品卡"), "", "redeem")
+	p.menu(tr("使用文档"), "", "content")
+	p.groupServiceRows(services)
+	p.menu(tr("工具设置"), "", "tools")
+	p.groupServiceRows(len(p.rows) - 1)
+	if v := a.status.Remote.Version; v != "" {
+		label := strings.ReplaceAll(tr("当前版本：V{0}"), "{0}", v)
+		if a.status.Remote.Update != nil {
+			label += "  •"
+		}
+		p.button(label, "version")
 	}
 	return p
 }
 func (a *app) identity() page {
 	p := a.frame(tr("账号信息"))
 	p.heading(a.overview.Account.Email)
-	p.button(tr("更换头像"), "avatar")
-	p.button(tr("修改邮箱"), "emailChange")
-	p.button(tr("修改密码"), "password")
+	p.add("button", tr("复制邮箱"), "copy:email", a.overview.Account.Email)
+	p.groupServiceRows(0)
+	changes := len(p.rows)
+	p.menu(tr("更换头像"), "", "avatar")
+	p.menu(tr("修改邮箱"), "", "emailChange")
+	p.menu(tr("修改密码"), "", "password")
+	p.groupServiceRows(changes)
 	p.button(tr("退出登录"), "logout")
 	p.button(tr("注销账户"), "closeAccount")
-	p.button(tr("返回"), "profile")
+	p.backTo("profile")
 	return p
 }
 func (a *app) form(op string) page {
@@ -159,6 +188,7 @@ func (a *app) form(op string) page {
 		p.add("password", tr("再次输入新密码"), "repeat", "")
 	case "redeem":
 		p.add("password", tr("礼品卡兑换码"), "code", "")
+		p.button(tr("礼品卡记录"), "giftHistory")
 	default:
 		if op != "deposit" {
 			p.label(tr("可用佣金    ") + money(a.overview.Wallet.Commission))
@@ -168,8 +198,18 @@ func (a *app) form(op string) page {
 			p.field(tr("收款方式与账号"), "destination")
 		}
 	}
+	p.groupServiceRows(0)
 	p.primary(yn(op == "redeem", tr("预览权益"), yn(op == "deposit", tr("下一步"), tr("确认 ")+title)), "submit:"+op)
-	p.button(tr("返回"), yn(op == "withdraw" || op == "transfer", "invite", "profile"))
+	switch op {
+	case "deposit":
+		p.backTo("wallet")
+	case "password":
+		p.backTo("identity")
+	case "redeem":
+		p.backTo("profile")
+	default:
+		p.backTo("invite")
+	}
 	return p
 }
 func (a *app) submit(op string, fields map[string]string) (page, error) {
@@ -216,6 +256,7 @@ func (a *app) submit(op string, fields map[string]string) (page, error) {
 func (a *app) invites() page {
 	w := a.overview.Wallet
 	p := a.frame(tr(fcInvite))
+	p.root = true
 	if w.Disabled || w.Code == "" {
 		p.heading(tr("邀请已暂停"))
 	} else {
@@ -223,29 +264,47 @@ func (a *app) invites() page {
 		p.add("button", tr("复制邀请码"), "copy:code", w.Code)
 		if a.overview.InviteURL != "" {
 			p.add("button", tr("复制邀请链接"), "copy:link", a.overview.InviteURL)
-		}
-		if a.overview.InviteURL != "" {
 			p.button(tr("邀请二维码"), "inviteQR")
 		}
 	}
-	p.note(fmt.Sprintf(tr("已邀请 %d 人     有效邀请 %d 人     返佣 %.2f%%"), w.Invited, w.Valid, float64(w.ReferralBP)/100))
+	p.groupServiceRows(0)
+	stats := len(p.rows)
+	p.metrics([3]string{tr("已邀请"), tr("有效邀请"), tr("返佣比例")}, [3]string{
+		strings.ReplaceAll(tr("{0} 人"), "{0}", fmt.Sprint(w.Invited)),
+		strings.ReplaceAll(tr("{0} 人"), "{0}", fmt.Sprint(w.Valid)),
+		strconv.FormatFloat(float64(w.ReferralBP)/100, 'f', -1, 64) + "%",
+	})
 	p.button(tr("有效邀请 ？"), "validity")
+	p.groupServiceRows(stats)
+	commission := len(p.rows)
 	p.heading(tr("可用佣金    ") + money(w.Commission))
 	showTerms(&p, w)
-	p.button(tr("邀请奖励"), "rewards")
+	commissionStart := len(p.rows)
 	for _, b := range [][2]string{{tr("划转到钱包"), "transfer"}, {tr("申请提现"), "withdraw"}} {
 		if o := w.Policy; o != nil && (b[1] == "transfer" && o.NoTransfer || b[1] == "withdraw" && (o.NoWithdrawal || w.Commission < o.MinWithdrawal)) {
 			continue
 		}
 		if w.Commission > 0 {
-			p.button(b[0], b[1])
+			if len(p.rows) == commissionStart {
+				p.primary(b[0], b[1])
+			} else {
+				p.button(b[0], b[1])
+			}
 		} else {
 			p.note(b[0] + tr(" · 暂无可用佣金"))
 		}
 	}
-	p.button(tr("邀请记录"), "recipients:1")
-	p.button(tr("佣金明细"), "commission")
-	p.button(tr("提现记录"), "withdrawals")
+	if w.Commission > 0 && len(p.rows)-commissionStart == 2 {
+		p.rows[commissionStart].detail = "pair-left"
+		p.rows[commissionStart+1].detail = "pair-right"
+	}
+	p.groupServiceRows(commission)
+	records := len(p.rows)
+	p.menu(tr("邀请奖励"), "", "rewards")
+	p.menu(tr("邀请记录"), "", "recipients:1")
+	p.menu(tr("佣金明细"), "", "commission")
+	p.menu(tr("提现记录"), "", "withdrawals")
+	p.groupServiceRows(records)
 	return p
 }
 func (a *app) recipients(index int) (page, error) {
@@ -270,12 +329,12 @@ func (a *app) recipients(index int) (page, error) {
 	if v.More {
 		p.button(tr("下一页"), "recipients:"+strconv.Itoa(index+1))
 	}
-	p.button(tr("返回"), "invite")
+	p.backTo("invite")
 	return p, nil
 }
 
 func (a *app) records(op string) (page, error) {
-	p := a.frame(map[string]string{"commission": tr("佣金明细"), "history": tr("收支明细"), "withdrawals": tr("提现记录"), "orders": tr(fcOrders), "content": tr("文档")}[op])
+	p := a.frame(map[string]string{"commission": tr("佣金明细"), "history": tr("收支明细"), "withdrawals": tr("提现记录"), "orders": tr(fcOrders), "content": tr("使用文档")}[op])
 	switch op {
 	case "history", "commission":
 		var list []api.Entry
@@ -306,77 +365,18 @@ func (a *app) records(op string) (page, error) {
 			p.label(date(v.Created) + "    " + money(v.Amount) + "    " + statusLabel(v.State))
 		}
 	case "content":
-		var docs []api.Article
-		if e := a.call(op, nil, &docs); e != nil {
-			return p, e
-		}
-		var previous string
-		for _, v := range docs {
-			if v.Kind != "guide" {
-				continue
-			}
-			category := v.Category
-			if category == "" {
-				category = tr("文档")
-			}
-			if previous != category {
-				p.heading(category)
-				previous = category
-			}
-			p.label(v.Title)
-			p.label(v.Body)
-			p.note(date(v.Updated))
-		}
+		return a.guideDirectory()
 	case "orders":
-		var list []api.Order
-		if e := a.call(op, nil, &list); e != nil {
-			return p, e
-		}
-		for _, v := range list {
-			name := orderType(v.Quote)
-			if v.Quote.Action != "deposit" {
-				plan := v.Quote.PlanName
-				if plan == "" {
-					plan = a.planName(v.Quote.Plan)
-				}
-				name += " · " + plan
-				if v.Quote.Months > 0 {
-					name += " · " + cycle(v.Quote.Months)
-				}
-			}
-			p.heading(name + "   " + money(v.Quote.Final))
-			p.label(date(v.Created) + "    " + statusLabel(v.State))
-			number := v.Number
-			if number == "" {
-				number = v.ID
-			}
-			p.add("receipt", tr("订单号    ")+number, "", "")
-			if v.ServiceUntil > 0 {
-				p.note(tr("完成后到期时间") + "    " + date(v.ServiceUntil))
-			}
-			if v.Quote.Change != nil {
-				p.showPlanChange(v.Quote, v.State)
-				p.note(tr("旧套餐折抵") + "    " + money(v.Quote.Credit))
-			}
-			if v.Quote.Balance > 0 {
-				p.note(tr("余额抵扣") + "    " + money(v.Quote.Balance))
-			}
-			if v.State == "paid" {
-				p.note(tr("在线支付") + "    " + money(v.Quote.Payable))
-			}
-			if v.Refunded > 0 {
-				p.note(tr("已退款") + " · " + money(v.Refunded))
-			}
-			if v.State == "pending" {
-				p.primary(yn(a.lab, tr("模拟支付"), tr("继续支付"))+"    "+money(v.Quote.Payable), "pay:"+v.ID)
-				p.button(tr("取消订单"), "cancel:"+v.ID)
-			}
-		}
+		return a.moreOrders(false)
 	}
 	if len(p.rows) == 0 {
 		p.note(tr("暂无记录"))
 	}
 	p.button(tr("刷新"), op)
-	p.button(tr("返回"), yn(op == "commission" || op == "withdrawals", "invite", yn(op == "history", "wallet", "profile")))
+	if op == "commission" || op == "withdrawals" {
+		p.backTo("invite")
+	} else {
+		p.backTo(yn(op == "history", "wallet", "profile"))
+	}
 	return p, nil
 }

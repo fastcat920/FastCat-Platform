@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fastcat.local/platform/api"
 	"fastcat.local/platform/sdk/client"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +136,23 @@ func TestMarketingRewardLimits(t *testing.T) {
 	expect(t, referralWallet(t, c).Policy.NoTransfer, "legacy edit dropped options")
 	expect(t, x.admin.Do(ctx, "POST", "/v1/admin/referral-policy", api.ReferralPolicy{Revision: 3, BP: 100, Options: &api.ReferralOptions{Kinds: []string{"reset"}}}, nil) != nil, "invalid eligible kind")
 }
+func TestInviteFormatUpgrade(t *testing.T) {
+	x := sale(t)
+	ctx := t.Context()
+	x.sponsor(api.ReferralOptions{})
+	_, err := x.db.Exec(ctx, `DELETE FROM invite_format_migrations;
+ UPDATE accounts SET invite_code='legacy-'||member_no;
+ CREATE TABLE invite_before AS SELECT id,invite_code,inviter,commission,promoter_revision FROM accounts`)
+	must(t, err)
+	must(t, x.svc.Migrate(ctx))
+	must(t, x.svc.Migrate(ctx))
+	var good bool
+	must(t, x.db.QueryRow(ctx, `SELECT count(*)>=2 AND count(DISTINCT a.invite_code)=count(*) AND bool_and(
+ a.invite_code ~ '^[A-Za-z0-9]{8}$' AND a.invite_code<>b.invite_code AND
+ a.promoter_revision=b.promoter_revision+1 AND a.inviter IS NOT DISTINCT FROM b.inviter AND a.commission=b.commission)
+ FROM accounts a JOIN invite_before b USING(id)`).Scan(&good))
+	expect(t, good, "invite upgrade must rotate exactly once and preserve sponsor and commission")
+}
 func TestMarketingPromoterRegistration(t *testing.T) {
 	x := sale(t)
 	ctx := t.Context()
@@ -169,8 +187,11 @@ func TestMarketingPromoterRegistration(t *testing.T) {
 		x.adminPost("promoters/update", op)
 	}
 	code := referralWallet(t, c).Code
-	expect(t, code != "" && code != w.Code && register(w.Code) != nil, "stale code")
+	expect(t, regexp.MustCompile("^[a-zA-Z0-9]{8}$").MatchString(code) && code != w.Code && register(w.Code) != nil, "stale code")
 	must(t, register(code))
+	var valid bool
+	must(t, x.db.QueryRow(ctx, "SELECT invite_code ~ '^[A-Za-z0-9]{8}$' FROM accounts WHERE email='signup@example.invalid'").Scan(&valid))
+	expect(t, valid, "signup code format")
 	var count int
 	must(t, x.db.QueryRow(ctx, "SELECT count(*) FROM coupons c JOIN accounts a ON a.id=c.account_id WHERE a.email='signup@example.invalid' AND c.template_id=$1", a.ID).Scan(&count))
 	expect(t, count == 1, "signup template")

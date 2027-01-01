@@ -1,6 +1,28 @@
 import Combine
 import Foundation
 
+#if !os(tvOS)
+  struct RememberedLogin: Codable {
+    let email: String
+    let password: String
+    static let preference = "login.remember"
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: preference) }
+
+    static func load() throws -> Self? {
+      guard let data = try Vault.read(Vault.rememberedLogin) else { return nil }
+      return try JSONDecoder().decode(Self.self, from: data)
+    }
+
+    func save() throws {
+      try Vault.save(Vault.rememberedLogin, JSONEncoder().encode(self))
+    }
+
+    static func forget() throws {
+      try Vault.save(Vault.rememberedLogin, Data())
+    }
+  }
+#endif
+
 enum Sheet: String, Identifiable {
   case article, notices, support, documents, devices, shop, qr, signup, orders, lines, wallet, redeem, news, rewards, giftHistory,
     deposit, password, recovery, emailChange, closure, avatar,
@@ -9,7 +31,7 @@ enum Sheet: String, Identifiable {
   var title: String {
     switch self {
     case .support: tr("在线客服")
-    case .documents: tr("文档")
+    case .documents: tr("使用文档")
     case .account: tr("账号信息")
     case .inviteHistory: tr("邀请记录")
     case .commission: tr("佣金明细")
@@ -41,6 +63,30 @@ enum Sheet: String, Identifiable {
     }
   }
 }
+// Native stacks on iPhone / Apple TV and the detail column on Mac use the
+// same routes. A repeated destination unwinds to its existing instance.
+enum MemberPage: Hashable {
+  case screen(Sheet)
+  case tool(ToolPage)
+  #if os(macOS)
+    case guide(GuideDestination)
+    case order(String)
+    case resolver(DNSGroup)
+  #endif
+
+  var title: String {
+    switch self {
+    case .screen(let page): page.title
+    case .tool(let page): page.title
+    #if os(macOS)
+      case .guide(let document): document.title
+      case .order: tr("订单详情")
+      case .resolver(let group):group.title
+    #endif
+    }
+  }
+}
+
 @MainActor
 final class Member: ObservableObject {
   let api = API()
@@ -48,10 +94,11 @@ final class Member: ObservableObject {
     let vpn = VPN()
   #endif
   #if os(macOS) && !FCP_MAC_TUNNEL
-    @Published var systemProxy = false
     @Published var endpoint = ""
   #endif
-  @Published var remote = Value.none
+  @Published var remote = Value.none {
+    didSet { if oldValue["features"]["support"].flag != supportEnabled { updateAppIcon() } }
+  }
   @Published var missingConfiguration = false
   var showedBuild = 0
   var offeredAt = Date.distantPast
@@ -88,7 +135,6 @@ final class Member: ObservableObject {
   #endif
   var tunnelActive: Bool {
     #if FCP_SYSTEM_TUNNEL
-      guard #available(macOS 13, *) else { return false }
       return useTunnel && !local
     #elseif targetEnvironment(simulator) || (os(macOS) && !FCP_MAC_TUNNEL)
       return false
@@ -117,7 +163,7 @@ final class Member: ObservableObject {
       remote = try await api.call(manual ? "remote" : pulse ? "updatePulse" : "foreground")
       if !visibleTabs.contains(tab) { tab = 0 }
       if !supportEnabled { unread = 0; if sheet == .support { sheet = nil } }
-      if manual && update.fields.isEmpty { message = tr("已是最新版本") }
+      if manual && update.fields.isEmpty { feedback.show(tr("已是最新版本")) }
     } catch {
       if manual || remote["expires"].int <= Int(Date().timeIntervalSince1970) { handle(error) }
     }
@@ -130,9 +176,61 @@ final class Member: ObservableObject {
       showingUpdate = true
     }
   }
-  @Published var unread = 0
+  private(set) var unreadScope = ""
+  private let unreadKey = "FastCat.unread.v1"
+
+  // A single snapshot, scoped to the authenticated session. Never store message content.
+  func restoreUnread(_ state: Value) {
+    let scope = state["unreadScope"].string
+    guard !scope.isEmpty, scope != unreadScope else { return }
+    if let data = UserDefaults.standard.data(forKey: unreadKey),
+       let cached = try? JSONDecoder().decode(Value.self, from: data), cached["scope"].string == scope {
+      unifiedRewards = cached["unified"].flag
+      noticeUnread = max(0, cached["notices"].int)
+      unread = supportEnabled ? max(0, cached["support"].int) : 0
+    }
+    unreadScope = scope
+    updateAppIcon()
+  }
+
+  var iconUnread: Int { tabUnread(0) }
+
+  func updateAppIcon() {
+    guard signedIn, !unreadScope.isEmpty else { return }
+    #if !os(macOS)
+      guard pushOptIn else { return }
+    #endif
+    NoticeBridge.shared.badge(iconUnread)
+  }
+
+  private func persistUnread() {
+    guard signedIn, !unreadScope.isEmpty else { return }
+    updateAppIcon()
+    let snapshot = Value.object(["scope": .string(unreadScope), "support": .number(unread),
+                                 "notices": .number(noticeUnread), "unified": .bool(unifiedRewards)])
+    if let data = try? JSONEncoder().encode(snapshot) {
+      UserDefaults.standard.set(data, forKey: unreadKey)
+    }
+  }
+
+  @Published var unread = 0 { didSet { if oldValue != unread { persistUnread() } } }
+  private var inboxBusy = false
+  private var inboxPending = false
   func syncInbox() async {
-    guard supportEnabled, signedIn, sheet != .support else { return }
+    if inboxBusy { inboxPending = true; return }
+    inboxBusy = true
+    defer { inboxBusy = false }
+    repeat {
+      inboxPending = false
+      if !(await fetchInbox()), !Task.isCancelled, !inboxPending {
+        do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+        _ = await fetchInbox()
+      }
+    } while inboxPending
+  }
+
+  private func fetchInbox() async -> Bool {
+    guard supportEnabled, signedIn, sheet != .support, !Task.isCancelled else { return true }
     let generation = sessionGeneration
     do {
       let info = try await api.call("supportStatus")
@@ -141,31 +239,30 @@ final class Member: ObservableObject {
       }
     } catch let failure as Failure where failure.code == "unauthorized" {
       if generation == sessionGeneration { handle(failure) }
-    } catch {}
+    } catch { return false }
+    return true
   }
-  @Published var unifiedRewards = false
+  @Published var unifiedRewards = false { didSet { if oldValue != unifiedRewards { persistUnread() } } }
   var offerUnread: Int { unifiedRewards ? 0 : snapshot["marketing"]["unread"].int }
   @Published var storeAnnouncement = Value.none
+  @Published var headlines: [Value] = []
   @Published var announcement = Value.none
   @Published var announcementVersion = ""
   @Published var selectedAnnouncement = ""
-  @Published var noticeUnread = 0
+  @Published var inboxCounts: (messages: Int, announcements: Int)?
+  @Published var noticeUnread = 0 { didSet { if oldValue != noticeUnread { persistUnread() } } }
   @Published var noticeLatest = 0
+  @Published var inboxRead = InboxReadState()
+  var noticesPending = false
   @Published var pushOptIn = false
   @Published var pushDescription = tr("本机已关闭通知")
   var syncingNotices = false
   var localAlerts = false
-  @Published var unreadByTab = Value.none
+  var inboxBadge: Int { noticeUnread + offerUnread }
+
   func tabUnread(_ index: Int) -> Int {
-    switch index {
-    case 0:
-      let assigned = unreadByTab["store"].int + unreadByTab["invite"].int + unreadByTab["profile"].int
-      return max(0, noticeUnread - assigned) + offerUnread
-    case 1: return unreadByTab["store"].int
-    case 2: return unreadByTab["invite"].int
-    case 3: return unreadByTab["profile"].int + (supportEnabled ? unread : 0)
-    default: return 0
-    }
+    // The inbox owns these notifications. Their deep-link destinations are not extra unread items.
+    index == 0 ? inboxBadge + (supportEnabled ? unread : 0) : 0
   }
   private var syncingOffers = false
   func syncOffers() async {
@@ -187,6 +284,12 @@ final class Member: ObservableObject {
 
   private var syncingLines = false
   private(set) var sessionGeneration = 0
+  private var overview = OverviewRefresh()
+
+  func reloadIfStale() async {
+    guard signedIn, overview.needsRefresh(now: ProcessInfo.processInfo.systemUptime) else { return }
+    await reload()
+  }
   private func reconcileLines(previous: String) {
     // Missing preferences can reappear. Do not silently switch to global automatic.
     if let groupInfo = network["groups"].items.first(where: { $0.id == group }) {
@@ -217,11 +320,18 @@ final class Member: ObservableObject {
     syncingLines = true
     defer { syncingLines = false }
     do {
+      let previousLine = selected, previousGroup = group
       let delta = try await api.call(
-        "networkSync", ["version": .string(version), "force": .bool(force)])
+        "networkSync", ["version": .string(version), "force": .bool(force),
+                        "line": .string(previousLine), "group": .string(previousGroup)])
       guard !Task.isCancelled, generation == sessionGeneration, signedIn,
         version == network["version"].string, delta["changed"].flag
       else { return }
+      if delta["reset_selection"].flag, selected == previousLine, group == previousGroup {
+        selected = ""
+        group = ""
+        savedName = ""
+      }
       applyLines(delta["network"])
     } catch let error as Failure where error.code == "unauthorized" {
       if generation == sessionGeneration && signedIn { handle(error) }
@@ -229,6 +339,7 @@ final class Member: ObservableObject {
   }
   @Published var ready = false
   @Published var signedIn = false
+  @Published var legacyUnavailable = false
   @Published var local = false
   @Published var busy = false
   private(set) var connectedAt: Date?
@@ -237,15 +348,71 @@ final class Member: ObservableObject {
   }
   @Published var connecting = false
   @Published var switchingTo = ""
+  @Published var homeSamples: Fields = [:]
+  var homeSampleVersion = ""
   @Published var actualID = ""
   @Published var actualName = ""
   @Published var savedName = ""
   @Published var recovering = false
   @Published var failedGroup = false
-  @Published var snapshot = Value.none
+  @Published var snapshot = Value.none {
+    didSet { if !unifiedRewards && oldValue["marketing"]["unread"].int != offerUnread { updateAppIcon() } }
+  }
+  let feedback = MemberFeedback()
   @Published var message: String?
-  @Published var sheet: Sheet?
-  @Published var tab = 0
+  #if os(macOS)
+    var dnsDraft = DNSDraft()
+  #endif
+  @Published var memberPath: [MemberPage] = [] {
+    didSet {
+      if oldValue != memberPath { feedback.clear() }
+      #if os(macOS)
+        if oldValue.contains(.tool(.dns)) && !memberPath.contains(.tool(.dns)) { dnsDraft = DNSDraft() }
+      #endif
+    }
+  }
+  @Published var loginSheet: Sheet? {
+    didSet { if oldValue != loginSheet { feedback.clear() } }
+  }
+
+  // Keep the existing account, notification and tunnel entry points. Login
+  // dialogs must not become destinations in the next account's navigation.
+  var sheet: Sheet? {
+    get {
+      if !signedIn { return loginSheet }
+      if case .screen(let page) = memberPath.last { return page }
+      return nil
+    }
+    set {
+      guard let page = newValue else {
+        if !memberPath.isEmpty { memberPath.removeAll() }
+        loginSheet = nil
+        return
+      }
+      if signedIn { visit(.screen(page)) }
+      else { loginSheet = page }
+    }
+  }
+
+  func visit(_ page: MemberPage) {
+    if let index = memberPath.firstIndex(of: page) {
+      memberPath.removeSubrange((index + 1)...)
+    } else {
+      memberPath.append(page)
+    }
+  }
+
+  func back(from page: MemberPage) {
+    if memberPath.last == page { memberPath.removeLast() }
+  }
+
+  @Published var tab = 0 {
+    didSet {
+      guard tab != oldValue else { return }
+      feedback.clear()
+      if !memberPath.isEmpty { memberPath.removeAll() }
+    }
+  }
   @Published var routingMode = "rule"
   @Published var changingMode = false
   @Published var selected = ""
@@ -265,20 +432,30 @@ final class Member: ObservableObject {
     message = (e as? Failure)?.localizedDescription ?? tr("暂时无法完成，请重试")
   }
   func clear() {
+    feedback.clear()
+    unreadScope = ""
+    UserDefaults.standard.removeObject(forKey: unreadKey)
     #if os(macOS) && !FCP_MAC_TUNNEL
       restoreTask?.cancel()
       restoreTask = nil
       pendingRestore = false
     #endif
     NoticeBridge.shared.clear()
+    inboxCounts = nil
     noticeUnread = 0
-    unreadByTab = .none
     storeAnnouncement = .none
+    overview = OverviewRefresh()
+    homeSamples = [:]
+    homeSampleVersion = ""
+    headlines = []
     announcement = .none
     announcementVersion = ""
     selectedAnnouncement = ""
     unifiedRewards = false
     noticeLatest = 0
+    inboxRead = InboxReadState()
+    noticesPending = false
+    inboxTab = .all
     localAlerts = false
     sessionGeneration += 1
     #if os(macOS) && !FCP_MAC_TUNNEL
@@ -295,11 +472,8 @@ final class Member: ObservableObject {
     actualName = ""
     savedName = ""
     routingMode = "rule"
-    #if os(macOS) && !FCP_MAC_TUNNEL
-      systemProxy = false
-      #if FCP_SYSTEM_TUNNEL
-        useTunnel = false
-      #endif
+    #if FCP_SYSTEM_TUNNEL
+      useTunnel = false
     #endif
     recovering = false
     switchingTo = ""
@@ -340,6 +514,7 @@ final class Member: ObservableObject {
         offeredAt = Date()
       }
       signedIn = state["logged"].flag
+      restoreUnread(state)
       restoreChoice(state)
       local = state["lab"].flag
       #if os(macOS) && !FCP_MAC_TUNNEL
@@ -379,14 +554,27 @@ final class Member: ObservableObject {
   }
   func refresh() async throws {
     let generation = sessionGeneration
-    let next = try await api.call("overview")
-    guard signedIn, generation == sessionGeneration else { return }
+    let id = overview.begin()
+    let next: Value
+    do {
+      next = try await api.call("overview")
+    } catch {
+      guard generation == sessionGeneration,
+        overview.complete(id, success: false, now: ProcessInfo.processInfo.systemUptime) else { return }
+      throw error
+    }
+    guard signedIn, generation == sessionGeneration,
+      overview.complete(id, success: true, now: ProcessInfo.processInfo.systemUptime) else { return }
     let previous = network["version"].string
     snapshot = next
     reconcileLines(previous: previous)
   }
   func resumeAccount() async {
     guard signedIn else { return }
+    guard overview.needsRefresh(now: ProcessInfo.processInfo.systemUptime, foreground: true) else {
+      await health()
+      return
+    }
     // The foreground overview already includes this device's route version.
     // Keep the existing account refresh and avoid a second list download.
     do {
@@ -403,6 +591,22 @@ final class Member: ObservableObject {
     guard signedIn else { return }
     do { try await refresh() } catch { handle(error) }
   }
+  #if !os(tvOS)
+    @Published var loginRevision = 0
+
+    func forgetLogin(matching email: String? = nil) {
+      guard !local else { return }
+      do {
+        if let email, let login = try RememberedLogin.load(),
+          login.email.caseInsensitiveCompare(email.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame {
+          return
+        }
+        try RememberedLogin.forget()
+        loginRevision += 1
+      } catch { handle(error) }
+    }
+  #endif
+
   func signIn(_ email: String, _ password: String, invite: String? = nil, code: String = "") async {
     guard !busy else { return }
     busy = true
@@ -419,7 +623,17 @@ final class Member: ObservableObject {
         values["invite"] = nil
         values["code"] = nil
       }
-      restoreChoice(try await api.call("login", values))
+      let state = try await api.call("login", values)
+      restoreUnread(state)
+      restoreChoice(state)
+      #if !os(tvOS)
+        if !local && RememberedLogin.enabled {
+          do {
+            try RememberedLogin(email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+                                password: password).save()
+          } catch { handle(error) }
+        }
+      #endif
       signedIn = true
       sheet = nil
       try await refresh()
@@ -430,8 +644,11 @@ final class Member: ObservableObject {
       vpn.disconnect()
     #endif
     do {
-      _ = try await api.call("logout")
+      let result = try await api.call("logout")
       clear()
+      if result["logout_unconfirmed"].flag {
+        message = tr("本机已退出，暂未确认名额释放。可在官网或其他设备上移除本机。")
+      }
     } catch { handle(error) }
   }
   func shop(_ plan: Value, coupon: String = "", deposit: Int = 0, months: Int = -1) {
