@@ -257,7 +257,7 @@ cd "$(dirname "$0")"
 name=${PWD##*/}
 exec 7>.setup-lock
 flock -n 7 || exit 0
-while [[ -f ".local/stacks/$name/current" ]];do
+while [[ ! -f .setup-complete && -f ".local/stacks/$name/current" ]];do
   if flock -n -E 75 .install-lock bash current/tools/stack.sh finalize "$name";then touch .setup-complete;exit 0
   else code=$?;fi
   if [[ $code == 75 ]];then sleep 15;else echo "初始化暂未完成，稍后自动重试";sleep 120;fi
