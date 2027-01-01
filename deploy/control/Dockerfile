@@ -7,8 +7,8 @@ COPY init.sql /docker-entrypoint-initdb.d/10-fastcat.sql
 FROM ${PHP} AS platform
 ENTRYPOINT []
 ENV FCP_CLOUD_PHP=/usr/local/bin/php
-COPY server worker bootstrap.json /
 RUN apk add --no-cache python3 && mkdir -p /var/lib/fastcat/geo && chown 65532:65532 /var/lib/fastcat/geo
+COPY server worker bootstrap.json /
 USER 65532:65532
 ENV FCP_OSS_BOOTSTRAP=/bootstrap.json
 CMD ["/server","-container"]

@@ -121,7 +121,9 @@ if [[ "$op" == build ]];then
  chmod 755 "$context"/{server,worker}
  tag=$(python3 tools/stack-settings.py digest "$context" "$(docker image inspect "$base" "$php" --format '{{.Id}}')")
  for stage in storage platform; do
-   docker build --pull=false --network=none --build-arg "BASE=$base" --build-arg "PHP=$php" --target "$stage" -t "$FCP_STACK-$stage:$tag" "$context"
+   build_network=none
+   if [[ $stage == platform ]];then build_network=default;fi
+   docker build --pull=false --network="$build_network" --build-arg "BASE=$base" --build-arg "PHP=$php" --target "$stage" -t "$FCP_STACK-$stage:$tag" "$context"
  done
  printf '%s\n' "$tag" > "$dir/next"
  if [[ -s "$dir/current" ]];then mv "$dir/next" "$dir/candidate";else mv "$dir/next" "$dir/current";fi
