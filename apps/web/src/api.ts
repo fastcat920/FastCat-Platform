@@ -377,6 +377,38 @@ export class API {
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 60000)
   }
+  async previewMigration<T>(panel: File, devices: File, extra?: File): Promise<T> {
+    const path = '/v1/admin/migration/preview'
+    const form = new FormData()
+    form.set('panel', panel)
+    form.set('devices', devices)
+    if (extra) form.set('extra', extra)
+    const hashes = []
+    for (const file of [panel, devices, extra]) {
+      hashes.push(
+        hex(
+          new Uint8Array(
+            await crypto.subtle.digest('SHA-256', file ? await file.arrayBuffer() : new ArrayBuffer(0)),
+          ),
+        ),
+      )
+    }
+    const body = hashes.join('')
+    const headers = new Headers({ 'X-FCP-Files': body })
+    await this.sign(headers, 'POST', path, body)
+    const res = await fetch(path, {
+      method: 'POST',
+      headers,
+      body: form,
+      credentials: 'omit',
+      mode: 'same-origin',
+      redirect: 'error',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(245000),
+    })
+    if (!res.ok) throw Error('备份上传失败，请检查文件大小、登录状态或反向代理限制')
+    return res.json()
+  }
   async request<T>(
     path: string,
     data?: unknown,
@@ -398,7 +430,9 @@ export class API {
       redirect: 'error',
       credentials: path === '/v1/admin/backups/google' ? 'same-origin' : 'omit',
       signal: AbortSignal.timeout(
-        path.startsWith('/v1/admin/cloud-desk/') || path.startsWith('/v1/admin/releases/')
+        path === '/v1/admin/migration/stage' ||
+          path.startsWith('/v1/admin/cloud-desk/') ||
+          path.startsWith('/v1/admin/releases/')
           ? 165000
           : 20000,
       ),

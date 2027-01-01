@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
@@ -23,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -107,6 +109,16 @@ func main() {
 		defer pool.Close()
 		backend = pool
 		s := &control.Server{BootstrapManagerOnly: true, AgentReleases: releases, DB: pool, Admin: os.Getenv("FCP_ADMIN"), Key: ed25519.NewKeyFromSeed(seed)}
+		if key := os.Getenv("FCP_FCBOARD_KEY_HEX"); key != "" {
+			k, err := hex.DecodeString(key)
+			gateway, ge := hex.DecodeString(os.Getenv("FCP_FCBOARD_GATEWAY_KEY_HEX"))
+			until, ue := strconv.ParseInt(os.Getenv("FCP_FCBOARD_UNTIL"), 10, 64)
+			if err != nil || ge != nil || ue != nil || len(k) != 32 || len(gateway) < 32 || bytes.Equal(k, gateway) || until <= 0 {
+				log.Fatal("invalid FCBoard migration configuration")
+			}
+			s.MigrationOnly = os.Getenv("FCP_FCBOARD_SERVE_LEGACY") != "1"
+			s.FCBoard = &control.FCBoardBridge{Key: k, GatewayKey: gateway, Until: until}
+		}
 		if s.DeviceProxies, e = devicegeo.Trusted(os.Getenv("FCP_DEVICE_PROXIES")); e != nil {
 			log.Fatal(e)
 		}

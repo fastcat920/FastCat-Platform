@@ -1,3 +1,4 @@
+import { MigrationUpload } from './migration-upload'
 import { Card, useLoad } from './ui'
 import { useSpace } from './workspace'
 import './migration.css'
@@ -26,68 +27,71 @@ export default function Migration() {
   const { visit } = useSpace()
   const { data, message, loading, refresh } = useLoad<Group[]>('/v1/admin/migration/groups', 30000, true)
   return (
-    <Card
-      title="权限组迁移"
-      extra={
-        <button disabled={loading} onClick={refresh}>
-          刷新状态
-        </button>
-      }
-    >
-      <p className="caption">
-        权限组随旧平台数据自动迁入，保留套餐、用户授权和 FCN 节点关联。新建 FCP
-        节点时直接选择迁入的权限组。
-      </p>
-      {message}
-      {data && !data.length && <p>暂无迁入的权限组，无需预先建组或导入映射文件。</p>}
-      {data && data.length > 0 && (
-        <>
-          <div className="migrationSummary">
-            已迁入 {data.length} 组 · 待处理 {data.filter((g) => status(g) !== '节点可用').length} 组
-            <button onClick={() => visit('permissions')}>权限组管理</button>
-            <button className="primary" onClick={() => visit('lines')}>
-              节点管理
-            </button>
-          </div>
-          <div className="migrationTable">
-            <table>
-              <thead>
-                <tr>
-                  {[
-                    '权限组',
-                    '关联套餐',
-                    '原 FCN 节点（已启用）',
-                    'FCP 节点（可用 / 授权）',
-                    '核对状态',
-                  ].map((v) => (
-                    <th key={v}>{v}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {data.map((g) => (
-                  <tr key={g.id}>
-                    <td>
-                      {g.name}
-                      <small>原 ID {g.legacy_id}</small>
-                    </td>
-                    <td>{g.plans}</td>
-                    <td>{rates(g.old_rates) || '—'}</td>
-                    <td>
-                      {g.ready} / {g.rates.length}
-                      <small>{rates(g.rates)}</small>
-                    </td>
-                    <td>{status(g)}</td>
+    <div className="stack">
+      <MigrationUpload done={refresh} />
+      <Card
+        title="权限组迁移"
+        extra={
+          <button disabled={loading} onClick={refresh}>
+            刷新状态
+          </button>
+        }
+      >
+        <p className="caption">
+          权限组随旧平台数据自动迁入，保留套餐、用户授权和 FCN 节点关联。新建 FCP
+          节点时直接选择迁入的权限组。
+        </p>
+        {message}
+        {data && !data.length && <p>暂无迁入的权限组，无需预先建组或导入映射文件。</p>}
+        {data && data.length > 0 && (
+          <>
+            <div className="migrationSummary">
+              已迁入 {data.length} 组 · 待处理 {data.filter((g) => status(g) !== '节点可用').length} 组
+              <button onClick={() => visit('permissions')}>权限组管理</button>
+              <button className="primary" onClick={() => visit('lines')}>
+                节点管理
+              </button>
+            </div>
+            <div className="migrationTable">
+              <table>
+                <thead>
+                  <tr>
+                    {[
+                      '权限组',
+                      '关联套餐',
+                      '原 FCN 节点（已启用）',
+                      'FCP 节点（可用 / 授权）',
+                      '核对状态',
+                    ].map((v) => (
+                      <th key={v}>{v}</th>
+                    ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className="caption">
-            这里只显示节点授权和可用性。正式切换前仍需核对用户实际下发、计费倍率和连通性。
-          </p>
-        </>
-      )}
-    </Card>
+                </thead>
+                <tbody>
+                  {data.map((g) => (
+                    <tr key={g.id}>
+                      <td>
+                        {g.name}
+                        <small>原 ID {g.legacy_id}</small>
+                      </td>
+                      <td>{g.plans}</td>
+                      <td>{rates(g.old_rates) || '—'}</td>
+                      <td>
+                        {g.ready} / {g.rates.length}
+                        <small>{rates(g.rates)}</small>
+                      </td>
+                      <td>{status(g)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="caption">
+              这里只显示节点授权和可用性。正式切换前仍需核对用户实际下发、计费倍率和连通性。
+            </p>
+          </>
+        )}
+      </Card>
+    </div>
   )
 }

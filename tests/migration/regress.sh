@@ -51,6 +51,7 @@ case "$stage" in
   10) : "${FCP_MIGRATION_CONTAINER:?full Docker id of a labelled local PG17 tmpfs container}"
       : "${FCP_MIGRATION_LABEL:?matching fc.migration label}"
       python3 -B tests/migration/test_handoff.py
+      python3 -B tests/migration/test_upload.py
       python3 -B tests/migration/test_line_review.py
       python3 -B tests/migration/test_preflight.py
       go build -mod=readonly -o "$dir/fcboard-lab" ./cmd/fcboard-lab

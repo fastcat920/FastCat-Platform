@@ -21,8 +21,8 @@ import (
 //go:embed fcboard.sql
 var fcboardSchema string
 
-// FCBoardBridge is never enabled by the ordinary server or inferred from
-// traffic. The migration lab explicitly supplies an independent, ephemeral key.
+// FCBoardBridge requires explicit configuration. Enabling legacy HTTP routes
+// is a separate decision from permitting the import.
 type FCBoardBridge struct {
 	Key            []byte
 	GatewayKey     []byte
@@ -170,15 +170,27 @@ func (s *Server) ImportFCBoard(ctx context.Context, data *FCBoardSnapshot, commi
 		data.Captured <= 0 || data.Captured > time.Now().Unix()+60 || len(data.Users) == 0 {
 		return report, errors.New("invalid snapshot metadata or inactive migration bridge")
 	}
-	fingerprint, err := s.FCBoard.snapshotStamp(data)
-	if err != nil {
-		return report, err
-	}
 	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return report, err
 	}
 	defer tx.Rollback(context.Background())
+	report, err = s.stageFCBoard(ctx, tx, data)
+	if err != nil || report.Replay {
+		return report, err
+	}
+	if !commit {
+		return report, tx.Rollback(ctx)
+	}
+	return report, tx.Commit(ctx)
+}
+
+func (s *Server) stageFCBoard(ctx context.Context, tx pgx.Tx, data *FCBoardSnapshot) (FCBoardReport, error) {
+	var report FCBoardReport
+	fingerprint, err := s.FCBoard.snapshotStamp(data)
+	if err != nil {
+		return report, err
+	}
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(62381109)"); err != nil {
 		return report, err
 	}
@@ -222,10 +234,7 @@ func (s *Server) ImportFCBoard(ctx context.Context, data *FCBoardSnapshot, commi
 			return report, ErrFCBoardConflict
 		}
 	}
-	if !commit {
-		return report, tx.Rollback(ctx)
-	}
-	return report, tx.Commit(ctx)
+	return report, nil
 }
 
 func (job *fcImport) importIdentities() error {

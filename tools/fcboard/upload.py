@@ -1,0 +1,162 @@
+"""Read-only conversion of mysqldump data and pg_dump plain COPY records."""
+import datetime
+import gzip
+import io
+import json
+import re
+import sys
+
+from normalize import MAX_BYTES, unique, COMMUNITY, FINANCIAL, TRAFFIC, NETWORK, GATEWAY
+from line_review import direct
+
+TABLES = {k for k in COMMUNITY | FINANCIAL | TRAFFIC | NETWORK if k.startswith('v2_')}
+TABLES.update(('v2_user', 'v2_plan', 'v2_server_group'))
+EXTRA = {'source', 'captured', 'controls', 'verified_sessions', 'opening_balances',
+         'traffic_barriers', 'referral_terms', 'policy'}
+ESC = {'n':'\n','t':'\t','r':'\r','b':'\b','0':'\0','Z':'\x1a','f':'\f','v':'\v'}
+TOKEN = re.compile(r"""\s*(NULL|[-+]?\d+(?:\.\d+)?|'(?:[^'\\]|\\.|'')*')\s*([,)])""",re.I)
+
+
+def ensure(condition):
+    if not condition:
+        raise ValueError('unsupported dump')
+
+
+def text(data):
+    if data.startswith(b'\x1f\x8b'):
+        data = gzip.GzipFile(fileobj=io.BytesIO(data)).read(MAX_BYTES+1)
+    ensure(len(data)<=MAX_BYTES)
+    return data.decode('utf-8-sig')
+
+
+def mysql(data):
+    result, columns = {}, {}
+    current = None
+    for line in io.StringIO(data):
+        line = line.strip()
+        if not line or line.startswith(('--', '#')):
+            continue
+        if current:
+            if line.startswith(')'):
+                current = None
+            elif line.startswith('`'):
+                columns[current].append(line.split('`')[1])
+            continue
+        create = re.match(r'CREATE TABLE (?:IF NOT EXISTS )?`(\w+)`\s*\($',line,re.I)
+        if create:
+            current = create[1]
+            ensure(current not in columns)
+            columns[current] = []
+            if current in TABLES:
+                result[current] = []
+            continue
+        match = re.match(r'INSERT INTO `(\w+)`\s*(?:\(([^()]*)\)\s*)?VALUES\s*',line,re.I)
+        if not match:
+            ensure(not re.match(r'(INSERT|REPLACE|UPDATE|DELETE|LOAD|ALTER TABLE .* ADD COLUMN)\b',line,re.I))
+            continue
+        table = match[1]
+        if table not in TABLES:
+            continue
+        fields = columns.get(table) if not match[2] else [s.strip(' `') for s in match[2].split(',')]
+        ensure(fields and len(fields)==len(set(fields)))
+        rows = result.setdefault(table, [])
+        pos = match.end()
+        while True:
+            ensure(line[pos]=='(')
+            pos+=1
+            values=[]
+            while True:
+                token = TOKEN.match(line,pos)
+                ensure(token)
+                val=token[1]
+                if val[0]=="'":
+                    val=re.sub(r"\\(.)|''",lambda m: ESC.get(m[1],m[1]) if m[1] else "'",val[1:-1])
+                elif val.upper()=='NULL':
+                    val=None
+                elif '.' not in val:
+                    val=int(val)
+                values.append(val)
+                pos=token.end()
+                if token[2]==')':
+                    break
+            ensure(len(fields)==len(values))
+            rows.append(dict(zip(fields,values)))
+            if line[pos:pos+1]==';':
+                ensure(pos+1==len(line))
+                break
+            ensure(line[pos]==',')
+            pos+=1
+            while line[pos].isspace():
+                pos+=1
+    ensure(not current and 'v2_user' in result)
+    return result
+
+
+def postgres(data):
+    result={}
+    lines=iter(io.StringIO(data))
+    for line in lines:
+        if not line.startswith('COPY '):
+            continue
+        match=re.fullmatch(r'COPY (?:public\.)?(\w+) \(([^()]*)\) FROM stdin;',line.strip())
+        ensure(match)
+        table=match[1]
+        fields=[s.strip() for s in match[2].split(',')]
+        ensure(len(set(fields))==len(fields))
+        if table in GATEWAY:
+            ensure(table not in result)
+            result[table]=[]
+        for line in lines:
+            if line.rstrip('\r\n')==r'\.':
+                break
+            if table not in GATEWAY:
+                continue
+            vals=line.rstrip('\r\n').split('\t')
+            ensure(len(fields)==len(vals))
+            row={}
+            for k,val in zip(fields,vals):
+                if k.startswith(('last_ip','business_token','business_sub','subscribe_token_cipher','user_agent')):
+                    continue
+                if val==r'\N':
+                    row[k]=None
+                    continue
+                v=re.sub(r'\\(.)',lambda m: ESC.get(m[1],m[1]),val)
+                if k in ('device_limit','device_limit_override'):
+                    v=int(v)
+                elif k in ('last_login_at','last_seen_at','created_at','revoked_at','expires_at'):
+                    v=re.sub(r'([+-]\d{2})$',r'\1:00',v)
+                    dt=datetime.datetime.fromisoformat(v)
+                    ensure(dt.tzinfo is not None)
+                    v=int(dt.timestamp())
+                row[k]=v
+            result[table].append(row)
+        else:
+            raise ValueError('truncated COPY')
+    ensure('dg_users' in result)
+    return result
+
+
+def convert(panel,devices,extra):
+    a,b=text(panel),text(devices)
+    old=json.loads(a,object_pairs_hook=unique) if a.lstrip().startswith('{') else mysql(a)
+    dg=json.loads(b,object_pairs_hook=unique) if b.lstrip().startswith('{') else postgres(b)
+    info=json.loads(text(extra),object_pairs_hook=unique) if extra else {}
+    ensure(set(old)<=TABLES and set(dg)<=GATEWAY and set(info)<=EXTRA)
+    missing=sorted((TABLES-set(old))|(GATEWAY-set(dg))|(EXTRA-set(info)))
+    if missing:
+        return dict(missing=missing, counts={k:len(v) for k,v in {**old,**dg}.items()})
+    controls=info.pop('controls')
+    return dict(snapshot=direct({**old,**dg,**info},controls))
+
+
+def main():
+    inputs=[]
+    for _ in range(3):
+        size=int.from_bytes(sys.stdin.buffer.read(4),'big')
+        ensure(size<=MAX_BYTES)
+        inputs.append(sys.stdin.buffer.read(size))
+    json.dump(convert(*inputs),sys.stdout,allow_nan=False,separators=(',',':'))
+
+
+if __name__=='__main__':
+    main()

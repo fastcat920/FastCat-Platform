@@ -8,7 +8,7 @@ FROM ${PHP} AS platform
 ENTRYPOINT []
 ENV FCP_CLOUD_PHP=/usr/local/bin/php
 COPY server worker bootstrap.json /
-RUN mkdir -p /var/lib/fastcat/geo && chown 65532:65532 /var/lib/fastcat/geo
+RUN apk add --no-cache python3 && mkdir -p /var/lib/fastcat/geo && chown 65532:65532 /var/lib/fastcat/geo
 USER 65532:65532
 ENV FCP_OSS_BOOTSTRAP=/bootstrap.json
 CMD ["/server","-container"]

@@ -1,0 +1,70 @@
+import gzip
+import json
+import unittest
+from test_handoff import rehearsal
+from upload import mysql,postgres,convert,EXTRA
+
+
+class Upload(unittest.TestCase):
+    def test_sql(self):
+        panel="""CREATE TABLE `v2_user` (
+          `id` int,
+          `email` varchar(32)
+        ) ENGINE=InnoDB;
+        INSERT INTO `v2_user` VALUES (1,'a,;b'),(2,'he''llo');
+        """
+        self.assertEqual(mysql(panel)['v2_user'][1]['email'],"he'llo")
+        self.assertRaises(ValueError,mysql,panel+"INSERT INTO `v2_user` VALUES (1,now());")
+        device="COPY public.dg_users (id, device_limit, created_at) FROM stdin;\nu1\t2\t2024-01-01 00:00:00+00\n\\.\n"
+        self.assertEqual(postgres(device)['dg_users'][0]['created_at'],1704067200)
+        self.assertRaises(ValueError,postgres,device[:-3])
+        self.assertIn('policy',convert(gzip.compress(panel.encode()),device.encode(),b'')['missing'])
+
+    def test_both(self):
+        raw=rehearsal()
+        raw['controls']=raw.pop('handoff')['control']
+        files=[json.dumps({k:v for k,v in raw.items() if k.startswith(prefix)}).encode()
+               for prefix in ('v2_', 'dg_')]
+        extra=json.dumps({k:raw[k] for k in EXTRA}).encode()
+        self.assertTrue(convert(*files,extra)['snapshot']['handoff']['direct_groups'])
+        self.assertRaises(ValueError,convert,*files[::-1],extra)
+        parsed=convert(*(s.encode() for s in dumps(raw)))
+        self.assertEqual(parsed,convert(*files,extra))
+
+
+
+
+
+def dumps(raw):
+    import datetime
+    def literal(v):
+        if v is None:
+            return 'NULL'
+        if isinstance(v, int):
+            return str(int(v))
+        if isinstance(v, (list,dict)):
+            v=json.dumps(v)
+        return "'" + str(v).replace("\\","\\\\").replace("'","''").replace("\n","\\n")+"'"
+    def field(k,v):
+        if v is None:
+            return r'\N'
+        if k.endswith('_at') and isinstance(v,int):
+            return datetime.datetime.fromtimestamp(v,datetime.timezone.utc).isoformat()
+        return str(v).replace("\\","\\\\").replace("\t","\\t").replace("\n","\\n")
+    sql,pg=[],[]
+    for name,rows in raw.items():
+        if name.startswith('v2_'):
+            cols=list(rows[0]) if rows else ['id']
+            sql.append(f'CREATE TABLE `{name}` (\n'+',\n'.join(f'`{c}` TEXT' for c in cols)+'\n);')
+            for row in rows:
+                sql.append(f'INSERT INTO `{name}` VALUES ('+','.join(literal(row[c]) for c in cols)+');')
+        if name.startswith('dg_'):
+            cols=list(rows[0]) if rows else ['id']
+            pg.append(f'COPY public.{name} ('+', '.join(cols)+') FROM stdin;')
+            for row in rows:
+                pg.append('\t'.join(field(c,row[c]) for c in cols))
+            pg.append(r'\.')
+    return ['\n'.join(sql),'\n'.join(pg),json.dumps({k:raw[k] for k in EXTRA})]
+
+if __name__=='__main__':
+    unittest.main()

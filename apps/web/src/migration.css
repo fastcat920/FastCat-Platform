@@ -21,3 +21,21 @@
   overflow-wrap: anywhere;
   max-width: 260px;
 }
+.migrationFiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr));
+  gap: 14px;
+  margin: 18px 0;
+}
+.migrationFiles label {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+.migrationFiles small {
+  opacity: 0.75;
+}
+.migrationFiles input {
+  min-width: 0;
+  width: 100%;
+}

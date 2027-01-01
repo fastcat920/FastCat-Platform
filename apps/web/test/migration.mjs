@@ -27,7 +27,21 @@ try {
   await btn('网络管理').click()
   await btn('数据迁移').click()
   await p.getByText(/暂无迁入的权限组/).waitFor()
-  assert.equal(await p.locator('input[type=file]:visible').count(), 0)
+  const inputs = p.locator('.migrationFiles input')
+  await inputs.first().waitFor()
+  assert.equal(await inputs.count(), 3)
+  const preview = btn('检查兼容性并预览')
+  assert.ok(await preview.isDisabled())
+  for (const [i, doc] of [{ v2_user: [{}] }, { dg_devices: [{}] }].entries())
+    await inputs
+      .nth(i)
+      .setInputFiles({
+        name: 'backup.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify(doc)),
+      })
+  await preview.click()
+  await p.getByText(/请补齐以下资料/).waitFor()
   const row = { id: 'a', name: '青铜', legacy_id: 2, plans: 1, old_rates: [12500], rates: [], ready: 0 }
   await p.route(web + '/v1/admin/migration/groups', (r) => r.fulfill({ json: [row] }))
   const check = async (title) => {

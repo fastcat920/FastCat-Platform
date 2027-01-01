@@ -50,6 +50,8 @@ var seatSchema string
 var deskPresenceSchema string
 
 type Server struct {
+	MigrationOnly                      bool
+	migration                          migrationSlot
 	FCBoard                            *FCBoardBridge
 	DeviceProxies                      devicegeo.Proxies
 	DeviceGeo                          devicegeo.Resolver
@@ -254,7 +256,7 @@ func (s *Server) Register(m *http.ServeMux) {
 	s.taskRoutes(m)
 	s.routeHandlers(m)
 	s.identityRoutes(m)
-	if s.FCBoard != nil {
+	if s.FCBoard != nil && !s.MigrationOnly {
 		m.HandleFunc("POST /v1/auth/fcboard/exchange", s.wrap(s.fcExchange, "login"))
 		m.HandleFunc("/api/v1/guest/payment/notify/{method}/{uuid}", s.fcPaidReceipt)
 		s.fcRoutes(m)
@@ -282,6 +284,11 @@ func (s *Server) Register(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/admin/plans/sort", s.wrap(s.sortRecords, "admin"))
 	m.HandleFunc("POST /v1/admin/lines/sort", s.wrap(s.sortRecords, "admin"))
 	m.HandleFunc("POST /v1/admin/orders/assign", s.wrap(s.assignOrder, "admin"))
+	m.HandleFunc("GET /v1/admin/migration/status", s.wrap(s.migrationStatus, "admin"))
+	m.HandleFunc("POST /v1/admin/migration/preview", s.wrap(s.migrationPreview, "admin"))
+	for _, action := range []string{"stage", "commit", "rollback"} {
+		m.HandleFunc("POST /v1/admin/migration/"+action, s.wrap(s.migrationAction, "admin"))
+	}
 	m.HandleFunc("GET /v1/admin/migration/groups", s.wrap(s.migrationGroups, "admin"))
 	m.HandleFunc("GET /v1/admin/access-groups", s.wrap(s.accessGroups, "admin"))
 	m.HandleFunc("POST /v1/admin/access-groups", s.wrap(s.saveAccess, "admin"))
@@ -383,7 +390,18 @@ func (s *Server) wrap(fn reply, scope string) http.HandlerFunc {
 		if r.Pattern == "POST /v1/account/avatar" || r.Pattern == "POST /v1/support/send" || r.Pattern == "POST /v1/admin/support/send" {
 			limit = 768 << 10
 		}
-		body, e := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+		var body []byte
+		var e error
+		if r.Pattern == "POST /v1/admin/migration/preview" {
+			body = []byte(r.Header.Get("X-FCP-Files"))
+			if len(body) != 192 {
+				sendError(w, bad)
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 132<<20)
+		} else {
+			body, e = io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+		}
 		if e != nil || r.URL.RawQuery != "" || r.URL.RawPath != "" {
 			sendError(w, bad)
 			return
