@@ -4,11 +4,102 @@ fastcat_panel_bootstrap() (
   set -euo pipefail
   umask 077
   local repo=fastcat920/FastCat-Platform dir url
+  fail() { echo "$*" >&2; exit 1; }
+  has() { command -v "$1" >/dev/null 2>&1; }
+  platform() {
+    case "$1:$2" in
+      ubuntu:22.04|ubuntu:24.04|debian:12|debian:13) family=apt; distro=$1 ;;
+      centos:9|centos:10|rocky:9|rocky:10|almalinux:9|almalinux:10) family=dnf; distro=centos ;;
+      rhel:9|rhel:10) family=dnf; distro=rhel ;;
+      *) fail "此系统暂不支持自动安装依赖，请预装 Docker、Compose 和基础工具后重试" ;;
+    esac
+  }
+  architecture() {
+    case "$1" in
+      x86_64|amd64) arch=amd64 ;;
+      aarch64|arm64) arch=arm64 ;;
+      *) fail "暂不支持架构 $1，仅支持 AMD64 和 ARM64" ;;
+    esac
+  }
+  compose_ready() {
+    local -a cmd
+    if docker compose version >/dev/null 2>&1; then cmd=(docker compose)
+    elif docker-compose version >/dev/null 2>&1; then cmd=(docker-compose)
+    else return 1; fi
+    "${cmd[@]}" up --help 2>/dev/null | grep -w -- --wait >/dev/null
+  }
+  prepare() (
+    local site=${1:-prod} arch family distro pair pkg
+    local -a base=() engine=()
+    [[ $(uname -s) == Linux && -t 0 ]] || fail "请在 Linux 交互终端运行"
+    architecture "$(uname -m)"
+    [[ $site =~ ^[a-z][a-z0-9-]{2,30}$ ]] || fail "无效站点名"
+    site=${FCP_PANEL_HOME:-/opt/fastcat}/$site
+    [[ ! -e "$site/current" && ! -e "$site/.local" ]] || fail "站点已存在，请使用 upgrade"
+    echo "FastCat Panel · Linux $arch"
+    for pair in curl:curl python3:python3 openssl:openssl flock:util-linux tar:tar sha256sum:coreutils; do
+      has "${pair%:*}" || base+=("${pair#*:}")
+    done
+    has docker || engine+=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin)
+    compose_ready || engine+=(docker-compose-plugin)
+    if (( ${#base[@]} + ${#engine[@]} )); then
+      [[ $EUID == 0 && -r /etc/os-release ]] || fail "请使用 root 安装缺失依赖：${base[*]-} ${engine[*]-}"
+      . /etc/os-release
+      if [[ $ID == ubuntu ]]; then platform "$ID" "$VERSION_ID"; else platform "$ID" "${VERSION_ID%%.*}"; fi
+      umask 022
+      echo "${PRETTY_NAME:-$ID} · 缺少或需升级：${base[*]-} ${engine[*]-}"
+      read -rp "允许安装依赖并在需要时使用 Docker 官方软件源？[y/N] " answer
+      [[ $answer == [yY] ]] || fail "安装已取消"
+      if [[ $family == apt ]]; then
+        apt-get update
+        apt-get install -y --no-remove ca-certificates ${base[@]+"${base[@]}"}
+        if (( ${#engine[@]} )); then
+          if has docker && ! dpkg-query -W -f='${Status}' docker-ce-cli 2>/dev/null | grep -q 'install ok installed'; then
+            case "$ID" in
+              ubuntu) engine=(docker-compose-v2) ;;
+              debian) [[ $VERSION_ID == 13 ]] || fail "请先为现有 Docker 安装支持 --wait 的 Compose 插件"; engine=(docker-compose) ;;
+            esac
+          elif ! apt-cache show docker-ce 2>/dev/null | grep '^Package: docker-ce$' >/dev/null; then
+            local suite
+            case "$ID:$VERSION_ID" in
+              ubuntu:22.04) suite=jammy ;; ubuntu:24.04) suite=noble ;;
+              debian:12) suite=bookworm ;; debian:13) suite=trixie ;;
+            esac
+            install -d -m 0755 /etc/apt/keyrings
+            curl -q --proto '=https' -fsS "https://download.docker.com/linux/$distro/gpg" -o "$dir/docker.asc"
+            install -m 0644 "$dir/docker.asc" /etc/apt/keyrings/fastcat-docker.asc
+            echo "deb [arch=$arch signed-by=/etc/apt/keyrings/fastcat-docker.asc] https://download.docker.com/linux/$distro $suite stable" >/etc/apt/sources.list.d/fastcat-docker.list
+            apt-get update
+          fi
+          apt-get install -y --no-remove "${engine[@]}"
+        fi
+      else
+        dnf install -y ca-certificates ${base[@]+"${base[@]}"}
+        if (( ${#engine[@]} )); then
+          if ! dnf repolist --enabled | grep -E '^docker-ce-stable[[:space:]]' >/dev/null; then
+            dnf install -y dnf-plugins-core
+            dnf config-manager --add-repo "https://download.docker.com/linux/$distro/docker-ce.repo"
+          fi
+          dnf install "${engine[@]}"
+        fi
+      fi
+      for pkg in curl python3 openssl flock tar sha256sum docker; do has "$pkg" || fail "缺少 $pkg"; done
+      compose_ready || fail "Docker Compose 需要支持 up --wait"
+    fi
+    if ! docker info >/dev/null 2>&1; then
+      [[ $EUID == 0 ]] && has systemctl || fail "请先启动 Docker 并检查访问权限"
+      read -rp "启动 Docker 并设置开机自启？[y/N] " answer
+      [[ $answer == [yY] ]] || fail "安装已取消"
+      systemctl enable --now docker
+      docker info >/dev/null || fail "Docker 不可用，请检查服务和访问权限"
+    fi
+  )
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  if [[ ${1:-} != --verify-only ]]; then prepare "${1:-prod}"; fi
   for tool in curl openssl python3; do
     command -v "$tool" >/dev/null || { echo "缺少 $tool，请先安装" >&2; exit 1; }
   done
-  dir=$(mktemp -d)
-  trap 'rm -rf "$dir"' EXIT
   cat >"$dir/release.pem" <<'KEY'
 -----BEGIN PUBLIC KEY-----
 MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAuCxzOdkJ5q2xaK+Az0MF
