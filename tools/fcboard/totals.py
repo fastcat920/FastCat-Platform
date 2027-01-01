@@ -20,6 +20,9 @@ def measure(raw):
     if any(type(raw[t]) is not list for t in arrays):
         raise ValueError('table not an array')
     counts={field:len(raw[table]) for field,table in ROWS.items()}
+    from normalize import OPTIONAL_NETWORK
+    nodes=raw['v2_server_v2node']+[n for t in OPTIONAL_NETWORK for n in raw.get(t,[])]
+    counts['nodes']=len(nodes)
     people=raw['v2_user']
     orders=raw['v2_order']
     counts.update(
@@ -33,7 +36,7 @@ def measure(raw):
         cancelled_orders=sum(o['status']==2 for o in orders),
         channel_cents=sum(o['total_amount']+(o['handling_amount'] or 0) for o in orders
                           if o['status'] in (3,4) and o['payment_id']),
-        enabled_nodes=sum(n['show'] for n in raw['v2_server_v2node']),
+        enabled_nodes=sum(n['show'] for n in nodes),
         daily_up=sum(d['u'] for d in raw['v2_stat_user']),daily_down=sum(d['d'] for d in raw['v2_stat_user']),
         receipts=sum(len(n['applied']) for n in raw['traffic_barriers']),
         settled_cents=sum(s['get_amount'] for s in raw['v2_commission_log']),

@@ -41,8 +41,21 @@ func fcBindingPolicy(x *FCBoardSnapshot, report *FCBoardReport) {
 	for _, g := range x.Rights.Groups {
 		groups[g.ID] = map[int64]int64{}
 	}
+	roots := make(map[int64]FCBoardNode)
 	for _, n := range x.Nodes {
-		if !n.Enabled {
+		if n.Parent == 0 {
+			roots[n.ID] = n
+		}
+	}
+	for _, n := range x.Nodes {
+		if n.Parent != 0 {
+			root, ok := roots[n.Parent]
+			if !ok || !root.Enabled {
+				continue
+			}
+			n.Rate = root.Rate
+		}
+		if !n.Enabled || n.Hidden {
 			continue
 		}
 		for _, g := range n.Groups {
@@ -259,7 +272,7 @@ func fcControlTotals(x *FCBoardSnapshot) map[string]int64 {
 		out[p.Pocket+"_entries"]++
 	}
 	for _, n := range x.Nodes {
-		if n.Enabled {
+		if n.Enabled && !n.Hidden {
 			out["enabled_nodes"]++
 		}
 	}

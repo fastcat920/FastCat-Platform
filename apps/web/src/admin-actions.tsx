@@ -35,7 +35,11 @@ type Group = {
   plans: string[]
   lines: string[]
 }
-export type AccessData = { groups: Group[]; lines: { id: string; name: string }[] }
+export type AccessData = {
+  legacy?: { group: string; source: string; id: number; name: string }[]
+  groups: Group[]
+  lines: { id: string; name: string }[]
+}
 export function Permissions() {
   const { api, notify, reload } = useApp()
   const { busy, submit } = useTask()
@@ -62,11 +66,18 @@ export function Permissions() {
       .filter((x) => g[k].includes(x.id))
       .map((x) => x.name)
       .join('、')
+  const oldByGroup = new Map<string, NonNullable<AccessData['legacy']>>()
+  for (const item of data.legacy ?? []) {
+    const members = oldByGroup.get(item.group)
+    if (members) members.push(item)
+    else oldByGroup.set(item.group, [item])
+  }
+  const legacy = (g: Group) => oldByGroup.get(g.id) ?? []
   const shown = data.groups.filter((g) =>
     matches(criteria, {
       name: g.name,
       plans: names(g, 'plans'),
-      lines: names(g, 'lines'),
+      lines: [names(g, 'lines'), ...legacy(g).map((n) => n.name)].filter(Boolean).join('、'),
       users: g.users || 0,
     }),
   )
@@ -129,7 +140,37 @@ export function Permissions() {
             columns={[
               ['权限组', (g) => <strong>{g.name}</strong>],
               ['关联套餐', (g) => links(g, 'plans')],
-              ['授权节点', (g) => links(g, 'lines')],
+              [
+                '授权节点',
+                (g) =>
+                  legacy(g).length ? (
+                    <div className="stack">
+                      {!!g.lines.length && <div>FCP {links(g, 'lines')}</div>}
+                      <details>
+                        <summary>旧版节点 · {legacy(g).length}</summary>
+                        <div className="actions">
+                          {legacy(g).map((n) =>
+                            can('legacyNodes') ? (
+                              <button
+                                className="itemName"
+                                key={n.source + '-' + n.id}
+                                onClick={() =>
+                                  visit('legacyNodes', { id: String(n.id), filter: n.source })
+                                }
+                              >
+                                {n.name}
+                              </button>
+                            ) : (
+                              <span key={n.source + '-' + n.id}>{n.name}</span>
+                            ),
+                          )}
+                        </div>
+                      </details>
+                    </div>
+                  ) : (
+                    links(g, 'lines')
+                  ),
+              ],
               [
                 '指定用户',
                 (g) =>
@@ -150,7 +191,7 @@ export function Permissions() {
                   <>
                     <button onClick={() => open(g)}>编辑</button>
                     <button
-                      disabled={!!(g.plans.length + g.lines.length + (g.users || 0))}
+                      disabled={!!(g.plans.length + g.lines.length + legacy(g).length + (g.users || 0))}
                       onClick={() => open(g, true)}
                     >
                       删除

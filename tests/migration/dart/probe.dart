@@ -9,6 +9,20 @@ Future<void> main() async {
     test['envelope'], keys: {'lab': test['key']},
   );
   final doc = loadYaml(config);
+  if (test['protocols'] == true) {
+    if (config.contains('never-share-this') || config.contains('node-credential-')) {
+      throw StateError('server data in subscription');
+    }
+    final types = <String,String>{};
+    for (final p in doc['proxies']) {
+      types[p['name']] = p['type'];
+      if (p['type'] == 'hysteria2' && p['obfs-password'] != 'client-transport-value') {
+        throw StateError('transport credential missing');
+      }
+    }
+    stdout.writeln(jsonEncode(types));
+    return;
+  }
   final names = <String>[];
   for (final p in doc['proxies']) {
     if (p['uuid'] != test['uuid']) throw StateError('mismatched owner');

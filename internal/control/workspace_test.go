@@ -37,7 +37,8 @@ func TestWorkspaceJobIsolation(t *testing.T) {
 		name string
 		size int
 	}{
-		{"manager", 51}, {"operator", 8}, {"finance", 5}, {"support", 7}, {"ops", 15}, {"publisher", 7},
+		// The web panel groups mail, push and tgbot under one channel page.
+		{"manager", 53}, {"operator", 8}, {"finance", 5}, {"support", 7}, {"ops", 15}, {"publisher", 7},
 	} {
 		staff, _ := f.staffAccount(t, r.name, r.name)
 		var m menu
@@ -47,7 +48,7 @@ func TestWorkspaceJobIsolation(t *testing.T) {
 			expect(t, !seen[p], "duplicate %s", p)
 			seen[p] = true
 		}
-		for _, key := range []string{"systemJobs", "backups", "deviceStats", "assistance"} {
+		for _, key := range []string{"systemJobs", "backups", "deviceStats", "assistance", "legacyNodes"} {
 			expect(t, seen[key] == (r.name == "manager"), "%s system access %s", r.name, key)
 		}
 		expect(t, !seen["site"], "retired site editor visible")
@@ -66,7 +67,7 @@ func TestWorkspaceJobIsolation(t *testing.T) {
 		var stats map[string]json.RawMessage
 		must(t, staff.Do(ctx, "POST", "/v1/admin/workbench", map[string]int64{"from": 1, "until": 50000}, &stats))
 		expect(t, seen["orders"] == (stats["finance"] != nil) && seen["coupons"] == (stats["operator"] != nil) && seen["desk"] == (stats["support"] != nil), "%s leaked result", r.name)
-		for _, pair := range [][2]string{{"mail", "mail"}, {"alerts", "alerts"}, {"seats", "seats"}, {"reception", "support/policy"}, {"serviceStats", "support/stats/7"}, {"referrals", "referral-policy"}, {"replies", "support/replies"}} {
+		for _, pair := range [][2]string{{"legacyNodes", "legacy-nodes"}, {"mail", "mail"}, {"alerts", "alerts"}, {"seats", "seats"}, {"reception", "support/policy"}, {"serviceStats", "support/stats/7"}, {"referrals", "referral-policy"}, {"replies", "support/replies"}} {
 			err := staff.Do(ctx, "GET", "/v1/admin/"+pair[1], nil, nil)
 			expect(t, (err == nil) == seen[pair[0]], "%s %s %+v", r.name, pair[0], err)
 		}

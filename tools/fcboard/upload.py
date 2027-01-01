@@ -6,7 +6,7 @@ import json
 import re
 import sys
 
-from normalize import MAX_BYTES, unique, COMMUNITY, FINANCIAL, TRAFFIC, NETWORK, GATEWAY
+from normalize import MAX_BYTES, unique, COMMUNITY, FINANCIAL, TRAFFIC, NETWORK, GATEWAY, OPTIONAL_NETWORK
 from line_review import direct
 
 TABLES = {k for k in COMMUNITY | FINANCIAL | TRAFFIC | NETWORK if k.startswith('v2_')}
@@ -47,7 +47,7 @@ def mysql(data):
             current = create[1]
             ensure(current not in columns)
             columns[current] = []
-            if current in TABLES:
+            if current in TABLES|OPTIONAL_NETWORK:
                 result[current] = []
             continue
         match = re.match(r'INSERT INTO `(\w+)`\s*(?:\(([^()]*)\)\s*)?VALUES\s*',line,re.I)
@@ -55,7 +55,7 @@ def mysql(data):
             ensure(not re.match(r'(INSERT|REPLACE|UPDATE|DELETE|LOAD|ALTER TABLE .* ADD COLUMN)\b',line,re.I))
             continue
         table = match[1]
-        if table not in TABLES:
+        if table not in TABLES|OPTIONAL_NETWORK:
             continue
         fields = columns.get(table) if not match[2] else [s.strip(' `') for s in match[2].split(',')]
         ensure(fields and len(fields)==len(set(fields)))
@@ -141,7 +141,7 @@ def convert(panel,devices,extra):
     old=json.loads(a,object_pairs_hook=unique) if a.lstrip().startswith('{') else mysql(a)
     dg=json.loads(b,object_pairs_hook=unique) if b.lstrip().startswith('{') else postgres(b)
     info=json.loads(text(extra),object_pairs_hook=unique) if extra else {}
-    ensure(set(old)<=TABLES and set(dg)<=GATEWAY and set(info)<=EXTRA)
+    ensure(set(old)<=TABLES|OPTIONAL_NETWORK and set(dg)<=GATEWAY and set(info)<=EXTRA|{'entry_hosts'})
     missing=sorted((TABLES-set(old))|(GATEWAY-set(dg))|(EXTRA-set(info)))
     if missing:
         return dict(missing=missing, counts={k:len(v) for k,v in {**old,**dg}.items()})

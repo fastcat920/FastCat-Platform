@@ -51,9 +51,11 @@ func (s *Server) fcRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/v1/passport/auth/login", s.fcGatewayLogin)
 	m.HandleFunc("GET /api/v1/client/subscribe", s.fcSubscribe)
 	m.HandleFunc("GET /api/v2/server/config", s.fcNode)
+	m.HandleFunc("GET /api/v1/server/UniProxy/config", s.fcNode)
 	m.HandleFunc("GET /api/v1/server/UniProxy/user", s.fcNode)
 	m.HandleFunc("POST /api/v1/server/UniProxy/push", s.fcNode)
 	m.HandleFunc("POST /api/v1/server/UniProxy/alive", s.fcNode)
+	m.HandleFunc("GET /api/v1/server/UniProxy/alivelist", s.fcNode)
 	m.HandleFunc("GET /api/v1/guest/comm/config", func(w http.ResponseWriter, r *http.Request) {
 		if !s.FCBoard.enabled() {
 			w.WriteHeader(404)

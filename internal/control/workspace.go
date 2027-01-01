@@ -33,7 +33,7 @@ func workspacePages(employee api.Staff) []string {
 	add("ops", "servers", "lines", "egress", "cloud", "cloudHosts", "storage", "dns", "gtm", "cf", "certificates", "cloudConfig", "tgbot")
 	add("support", "desk", "replies", "knowledge")
 	add("publisher", "library", "documents", "versions", "config")
-	add("manager", "migration", "deviceStats", "payments", "seats", "reception", "serviceStats", "assistance", "assistant", "models", "audit", "settings", "backups", "systemJobs", "push", "mail", "noticeRules", "noticeTemplates", "noticeBroadcast", "noticeHistory")
+	add("manager", "legacyNodes", "migration", "deviceStats", "payments", "seats", "reception", "serviceStats", "assistance", "assistant", "models", "audit", "settings", "backups", "systemJobs", "push", "mail", "noticeRules", "noticeTemplates", "noticeBroadcast", "noticeHistory")
 	return pages
 }
 

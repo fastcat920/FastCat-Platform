@@ -62,6 +62,18 @@ func TestFCBoardRealNode(t *testing.T) {
 		t.Fatal("FC-Node protocol verification", e)
 	}
 	countFC(t, f, "SELECT count(*) FROM fcboard_alive WHERE ip_count=1", 1)
+	stAlive, recent := fcRequest(t, f, "GET", "server/UniProxy/alivelist"+fcNodeQuery, "", "")
+	var online struct {
+		Alive map[string]int64 `json:"alive"`
+	}
+	must(t, json.Unmarshal(recent, &online))
+	if stAlive != 200 || len(online.Alive) != 1 || online.Alive["123"] != 1 {
+		t.Fatal("node reported presence", stAlive)
+	}
+	stAlive, recent = fcRequest(t, f, "GET", "server/UniProxy/alivelist"+strings.Replace(fcNodeQuery, "71", "72", 1), "", "")
+	if stAlive != 200 || bytes.Contains(recent, []byte(`"123"`)) {
+		t.Fatal("presence leaked to another group", stAlive)
+	}
 	countFC(t, f, "SELECT count(*) FROM fcboard_usage WHERE up=3 AND down=6 AND billed_up=3 AND billed_down=7", 1)
 	countFC(t, f, "SELECT count(*) FROM accounts WHERE used=7121", 1)
 	status, b := fcRequest(t, f, "GET", "user/info", credential, "")

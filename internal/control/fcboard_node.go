@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"encoding/json"
+	"errors"
 	"fastcat.local/platform/api"
-	"fastcat.local/platform/internal/strictjson"
 	"github.com/jackc/pgx/v5"
 	"net/http"
 	"net/netip"
@@ -22,39 +22,108 @@ type FCBoardNodeLink struct {
 	Config    json.RawMessage `json:"config"`
 }
 
+type fcAuthenticatedNode struct {
+	Source     string
+	Node       FCBoardNode
+	ServerOnly []byte
+	Ready      bool
+}
+
+// Wire IDs overlap between tables. Match both the type and the credential,
+// and reject ambiguous matches across imports. Rotating a key in the panel
+// revokes the fallback in runtime.json for that specific node.
+func (s *Server) fcLookupNode(ctx context.Context, id int64, token string) (fcAuthenticatedNode, error) {
+	var out fcAuthenticatedNode
+	digest := api.Hash([]byte(token))
+	runtime, found := s.FCBoard.NodeLinks[id]
+	fallback := ""
+	if found && hmac.Equal([]byte(runtime.TokenHash), []byte(digest)) {
+		fallback = runtime.Source
+	}
+	rows, e := s.DB.Query(ctx, `SELECT n.source,n.definition,n.sealed,
+  n.enabled AND n.retired_at=0 AND coalesce(b.cut<=$4,false)
+  FROM fcboard_nodes n JOIN fcboard_import i ON i.source=n.source
+  LEFT JOIN fcboard_barriers b ON b.source=n.source AND b.legacy_id=n.legacy_id
+  WHERE n.legacy_id=$1 AND (n.definition->>'parent')::bigint=0 AND
+  ((n.token_hash<>'' AND n.token_hash=$2) OR (n.token_hash='' AND n.source=$3)) LIMIT 2`,
+		id, digest, fallback, time.Now().Unix())
+	if e != nil {
+		return out, e
+	}
+	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[fcAuthenticatedNode])
+}
+
 func (s *Server) fcNode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-cache")
 	q, e := url.ParseQuery(r.URL.RawQuery)
-	n, err := strconv.ParseInt(q.Get("node_id"), 10, 64)
-	link, ok := s.FCBoard.NodeLinks[n]
-	if !s.FCBoard.enabled() || !ok || n < 1 || e != nil || err != nil || strconv.FormatInt(n, 10) != q.Get("node_id") ||
-		len(q["token"]) != 1 || len(q["node_id"]) != 1 || len(q["node_type"]) != 1 || q.Get("node_type") != "v2node" ||
-		q.Get("token") == "" || !hmac.Equal([]byte(link.TokenHash), []byte(api.Hash([]byte(q.Get("token"))))) {
+	number, err := strconv.ParseInt(q.Get("node_id"), 10, 64)
+	kind := q.Get("node_type")
+	switch kind {
+	case "v2ray":
+		kind = "vmess"
+	case "hysteria2":
+		kind = "hysteria"
+	}
+	n := fcNodeID(kind, number)
+	if !s.FCBoard.enabled() || e != nil || err != nil || n == 0 || strconv.FormatInt(number, 10) != q.Get("node_id") ||
+		len(q["token"]) != 1 || len(q["node_id"]) != 1 || len(q["node_type"]) != 1 || q.Get("token") == "" || len(q.Get("token")) > 512 ||
+		(r.URL.Path == "/api/v2/server/config" && kind != "v2node") {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	var protocol string
-	e = s.DB.QueryRow(r.Context(), `SELECT definition->>'protocol' FROM fcboard_nodes JOIN fcboard_barriers USING(source,legacy_id)
-    WHERE source=$1 AND legacy_id=$2 AND enabled AND cut<=$3`, link.Source, n, time.Now().Unix()).Scan(&protocol)
+	auth, e := s.fcLookupNode(r.Context(), n, q.Get("token"))
 	if e != nil {
-		w.WriteHeader(fcNodeStatus(e))
+		if errors.Is(e, pgx.ErrNoRows) || errors.Is(e, pgx.ErrTooManyRows) {
+			w.WriteHeader(http.StatusUnauthorized)
+		} else {
+			w.WriteHeader(503)
+		}
+		return
+	}
+	link, _ := s.nodeRuntime(auth.Source, n)
+	link.Source = auth.Source
+	if !auth.Ready {
+		if r.URL.Path == "/api/v1/server/UniProxy/user" {
+			fcNodeETag(w, r, []byte(`{"users":[]}`))
+			return
+		}
+		w.WriteHeader(http.StatusConflict)
 		return
 	}
 	switch r.URL.Path {
-	case "/api/v2/server/config":
-		value, e := strictjson.Value(link.Config, 1<<20)
-		v, ok := value.(map[string]any)
-		if e != nil || !ok || v["protocol"] != protocol || v["base_config"] == nil || v["server_port"] == nil || v["tls_settings"] == nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
+	case "/api/v2/server/config", "/api/v1/server/UniProxy/config":
+		data, e := s.fcBuildConfig(auth.Source, auth.Node, link.Config, auth.ServerOnly)
+		if e != nil {
+			w.WriteHeader(503)
 			return
 		}
-		fcNodeETag(w, r, link.Config)
+		s.fcContact(r.Context(), link.Source, n, "config", 0)
+		fcNodeETag(w, r, data)
+	case "/api/v1/server/UniProxy/alivelist":
+		// UniProxy expects a map keyed by the legacy account number. Only reveal
+		// aggregate recent counts to the serving node for its own current roster.
+		var data []byte
+		e = s.DB.QueryRow(r.Context(), `SELECT jsonb_build_object('alive',coalesce(jsonb_object_agg(uid,ips),'{}'::jsonb)) FROM (
+   SELECT u.legacy_id uid,sum(a.ip_count) ips
+   FROM fcboard_served_accounts k JOIN fcboard_users u USING(account_id)
+   JOIN accounts account ON account.id=k.account_id JOIN account_plans p ON p.account_id=account.id
+   JOIN fcboard_alive a ON a.account_id=k.account_id AND a.source=k.source
+   JOIN fcboard_nodes host ON host.source=a.source AND host.legacy_id=a.legacy_id AND host.enabled
+   WHERE k.source=$1 AND k.legacy_id=$2 AND a.sampled>$3::bigint-120 AND NOT account.suspended AND account.closed_at=0 AND account.deleted_at=0
+   AND account.expires>$3 AND account.used<p.quota+account.bonus_bytes
+   GROUP BY u.legacy_id) recent`, auth.Source, n, time.Now().Unix()).Scan(&data)
+		if e != nil {
+			w.WriteHeader(503)
+			return
+		}
+		fcNodeETag(w, r, data)
 	case "/api/v1/server/UniProxy/user":
 		data, e := s.fcMembers(r.Context(), link, n)
 		if e != nil {
 			w.WriteHeader(fcNodeStatus(e))
 			return
 		}
+		s.fcContact(r.Context(), link.Source, n, "users", 0)
 		fcNodeETag(w, r, data)
 	case "/api/v1/server/UniProxy/push", "/api/v1/server/UniProxy/alive":
 		rows, ids, e := fcReadRows(w, r)
@@ -66,8 +135,20 @@ func (s *Server) fcNode(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				e = s.fcPush(r.Context(), link, n, batches[0], rows, ids)
+				if e == nil {
+					s.fcContact(r.Context(), link.Source, n, "push", 0)
+				}
 			} else {
 				e = s.fcAlive(r.Context(), link, n, rows, ids)
+				if e == nil {
+					online := 0
+					for _, v := range rows {
+						if len(v.([]any)) > 0 {
+							online++
+						}
+					}
+					s.fcContact(r.Context(), link.Source, n, "alive", online)
+				}
 			}
 		}
 		if e != nil {
@@ -79,6 +160,20 @@ func (s *Server) fcNode(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(404)
 	}
 }
+
+// Telemetry is best-effort. A failure here must not make a node retry a
+// successfully recorded traffic batch. Never save the observed addresses.
+func (s *Server) fcContact(ctx context.Context, source string, n int64, event string, count int) {
+	_, _ = s.DB.Exec(ctx, `INSERT INTO fcboard_node_contact AS c(source,legacy_id,last_config,last_users,last_push,online,sampled)
+ VALUES($1,$2,CASE WHEN $3='config' THEN $4::bigint ELSE 0 END,
+ CASE WHEN $3='users' THEN $4 ELSE 0 END,CASE WHEN $3='push' THEN $4 ELSE 0 END,
+ $5,CASE WHEN $3='alive' THEN $4 ELSE 0 END)
+ ON CONFLICT(source,legacy_id) DO UPDATE SET
+ last_config=greatest(c.last_config,excluded.last_config),last_users=greatest(c.last_users,excluded.last_users),last_push=greatest(c.last_push,excluded.last_push),
+ online=CASE WHEN excluded.sampled>=c.sampled THEN excluded.online ELSE c.online END,
+ sampled=greatest(c.sampled,excluded.sampled)`, source, n, event, time.Now().Unix(), count)
+}
+
 func fcNodeETag(w http.ResponseWriter, r *http.Request, data []byte) {
 	tag := "\"" + api.Hash(data) + "\""
 	w.Header().Set("ETag", tag)
@@ -101,9 +196,9 @@ func (s *Server) fcMembers(ctx context.Context, l FCBoardNodeLink, n int64) ([]b
 	now := time.Now().Unix()
 	rows, e := s.DB.Query(ctx, `WITH current_members AS MATERIALIZED (
  SELECT a.id,a.period,f.legacy_id,f.legacy_uuid,p.bandwidth_mbps,p.device_limit
- FROM fcboard_authorized_nodes k JOIN fcboard_users f USING(account_id)
+ FROM fcboard_served_accounts k JOIN fcboard_users f USING(account_id)
  JOIN accounts a ON a.id=k.account_id JOIN account_plans p ON p.account_id=a.id
- WHERE k.source=$1 AND k.legacy_id=$2 AND NOT a.suspended AND a.closed_at=0
+ WHERE k.source=$1 AND k.legacy_id=$2 AND NOT a.suspended AND a.closed_at=0 AND a.deleted_at=0
  AND a.expires>$3 AND a.used<p.quota+a.bonus_bytes AND f.legacy_uuid IS NOT NULL
  ), admitted AS (
  INSERT INTO fcboard_admissions SELECT $1,$2,id,period,$3 FROM current_members m

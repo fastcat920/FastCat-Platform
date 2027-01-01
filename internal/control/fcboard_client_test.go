@@ -97,14 +97,9 @@ func TestFCBoardLegacySubscription(t *testing.T) {
 		t.Skip("run the isolated Dart decoder fixture")
 	}
 
-	script, e := filepath.Abs("../../tools/fcboard/render.php")
-	must(t, e)
 	key := secureRandom(32)
 	f := migrationFixture(t)
 	dir := t.TempDir()
-	adapter, e := os.ReadFile(script)
-	must(t, e)
-	must(t, os.WriteFile(filepath.Join(dir, "render.php"), adapter, 0600))
 	dep, e := filepath.Abs("../../../FC-Board")
 	must(t, e)
 	must(t, os.Symlink(dep, filepath.Join(dir, "FC-Board")))
@@ -114,6 +109,7 @@ func TestFCBoardLegacySubscription(t *testing.T) {
 	must(t, f.svc.FCBoard.LoadLegacyRuntime(dir))
 	f.svc.FCBoard.PublicOrigin = "https://app.invalid"
 	x, credential := fcLoginSnapshot(t)
+	x.Nodes[0].Policies = append(x.Nodes[0].Policies, control.FCBoardPolicy{Family: "FastCat", Platform: "tvOS", Visibility: "show", Mode: "primary_only", Max: "3.9.0"})
 	_, e = f.svc.ImportFCBoard(t.Context(), &x, true)
 	must(t, e)
 	st, b := fcRequest(t, f, "GET", "user/getSubscribe", credential, "")
@@ -169,6 +165,8 @@ func TestFCBoardLegacySubscription(t *testing.T) {
 	path += "&flag=fastcat-v1"
 	check(path, modern, 2, true)
 	check(path, "FastCat/3.9.0 platform/Android", 1, false)
+	check(path, "FastCat/3.9.0 platform/tvOS", 1, false)
+	check(path, "FastCat/3.9.1 platform/tvOS", 0, false)
 	check(path, "FastCat/3.7.9 platform/iOS", 0, false)
 	check(path, "FastCat/3.9.0 platform/Linux", 0, false)
 	check("client/subscribe?token="+strings.Repeat("sub", 12)+"&flag=fastcat-v1", modern, 0, false)
@@ -180,6 +178,8 @@ func TestFCBoardEntryValidation(t *testing.T) {
 	f := migrationFixture(t)
 	for _, edit := range []func(*control.FCBoardNode){
 		func(n *control.FCBoardNode) { n.Entries[0].Primary = false },
+		func(n *control.FCBoardNode) { n.Entries[0].Host = "host.invalid:443" },
+		func(n *control.FCBoardNode) { n.Entries[1].Host = "A.INVALID."; n.Entries[1].Port = 443 },
 		func(n *control.FCBoardNode) { n.Protocol = "unsupported" },
 		func(n *control.FCBoardNode) { n.Pin = "invalid" },
 		func(n *control.FCBoardNode) { n.Groups = []int64{909} },

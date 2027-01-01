@@ -86,9 +86,9 @@ func TestFCBoardGatewayUpgrade(t *testing.T) {
 	}
 	php, e := exec.LookPath("php")
 	must(t, e)
-	script, e := filepath.Abs("../../tools/fcboard/render.php")
+	library, e := filepath.Abs("../../../FC-Board")
 	must(t, e)
-	f.svc.FCBoard.Renderer = &control.FCBoardRenderer{PHP: php, Script: script, KeyID: "lab", Key: secureRandom(32), Slots: make(chan struct{}, 2)}
+	f.svc.FCBoard.Renderer = &control.FCBoardRenderer{PHP: php, Library: library, KeyID: "lab", Key: secureRandom(32), Slots: make(chan struct{}, 2)}
 	path := "client/subscribe?flag=fastcat-v1&token=" + testDGSub
 	ua := "FastCat/3.9.0 platform/iOS"
 	if st, _ := fcRequest(t, f, "GET", path, "", ua); st != 200 {

@@ -16,7 +16,7 @@ const menus = [
   ['会员业务', '用户管理', '设备统计', '套餐管理', '权限组管理', '订单记录'],
   ['财务管理', '支付方式', '钱包流水', '对账与退款', '提现审核'],
   ['营销推广', '优惠券', '邀请返佣', '礼品卡', '优惠活动'],
-  ['网络管理', '服务器管理', '节点管理', '路由管理', '数据迁移'],
+  ['网络管理', '服务器管理', '节点管理', '旧版节点', '路由管理', '数据迁移'],
   [
     '云资源',
     '云账号',
@@ -32,6 +32,7 @@ const menus = [
   [
     '在线客服',
     '在线会话',
+    '远程协助',
     '快捷回复',
     '坐席管理',
     '接待设置',
@@ -511,7 +512,7 @@ try {
       new URL(r.request().url()).origin === web ? r.continue() : r.abort(),
     )
     await publicPage.goto(url)
-    const reader = publicPage.getByRole('region', { name: '文档详情' })
+    const reader = publicPage.getByRole('region', { name: '使用文档', exact: true })
     await reader.getByRole('heading', { name: '客户端安装帮助' }).waitFor()
     assert.equal(await publicPage.getByRole('dialog').count(), 0)
     await reader

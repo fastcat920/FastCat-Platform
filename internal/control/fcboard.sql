@@ -1,8 +1,4 @@
 -- Installed only when the isolated FCBoard adapter is configured.
-CREATE TABLE IF NOT EXISTS fcboard_import (
- source text PRIMARY KEY, fingerprint text NOT NULL, captured bigint NOT NULL,
- result jsonb NOT NULL, imported_at timestamptz NOT NULL DEFAULT now()
-);
 CREATE TABLE IF NOT EXISTS fcboard_users (
  source text NOT NULL REFERENCES fcboard_import,
  legacy_id bigint NOT NULL CHECK (legacy_id > 0),
@@ -69,16 +65,6 @@ CREATE TABLE IF NOT EXISTS fcboard_payment_checks(
 );
 ALTER TABLE fcboard_sessions ADD COLUMN IF NOT EXISTS subscription_hash text;
 CREATE UNIQUE INDEX IF NOT EXISTS fcboard_session_link ON fcboard_sessions(subscription_hash) WHERE subscription_hash IS NOT NULL;
-CREATE TABLE IF NOT EXISTS fcboard_nodes(
- source text NOT NULL REFERENCES fcboard_import,
- legacy_id bigint NOT NULL, definition jsonb NOT NULL,
- rate bigint NOT NULL CHECK(rate BETWEEN 0 AND 1000000), enabled boolean NOT NULL,
- PRIMARY KEY(source,legacy_id)
-);
-CREATE TABLE IF NOT EXISTS fcboard_node_groups(
- source text NOT NULL, legacy_id bigint NOT NULL, group_id text NOT NULL REFERENCES access_groups,
- PRIMARY KEY(source,legacy_id,group_id), FOREIGN KEY(source,legacy_id) REFERENCES fcboard_nodes
-);
 CREATE OR REPLACE VIEW fcboard_authorized_nodes AS
  SELECT DISTINCT g.source,g.legacy_id,u.account_id FROM fcboard_node_groups g
  JOIN fcboard_users u ON u.source=g.source
@@ -86,6 +72,16 @@ CREATE OR REPLACE VIEW fcboard_authorized_nodes AS
        WHERE NOT EXISTS(SELECT FROM account_access a WHERE a.account_id=ap.account_id)
        UNION ALL SELECT account_id,group_id FROM account_access) rights
  ON u.account_id=rights.account_id AND g.group_id=rights.group_id;
+-- One authorization per serving node and account, even when a user is
+-- entitled to several entry children or several matching access groups.
+CREATE OR REPLACE VIEW fcboard_served_accounts AS
+ SELECT DISTINCT k.source,root.legacy_id,k.account_id
+ FROM fcboard_authorized_nodes k
+ JOIN fcboard_nodes n ON n.source=k.source AND n.legacy_id=k.legacy_id
+ JOIN fcboard_nodes root ON root.source=k.source
+   AND root.legacy_id=coalesce(nullif((n.definition->>'parent')::bigint,0),n.legacy_id)
+ WHERE n.enabled AND n.retired_at=0 AND NOT coalesce((n.definition->>'hidden')::boolean,false)
+   AND root.enabled AND root.retired_at=0 AND (root.definition->>'parent')::bigint=0;
 CREATE TABLE IF NOT EXISTS fcboard_counters(
  account_id text NOT NULL REFERENCES fcboard_users(account_id),
  period bigint NOT NULL, upstream bigint NOT NULL CHECK(upstream>=0),
@@ -93,10 +89,6 @@ CREATE TABLE IF NOT EXISTS fcboard_counters(
  PRIMARY KEY(account_id,period)
 );
 
-CREATE TABLE IF NOT EXISTS fcboard_barriers(
- source text NOT NULL,legacy_id bigint NOT NULL,cut bigint NOT NULL,
- PRIMARY KEY(source,legacy_id), FOREIGN KEY(source,legacy_id) REFERENCES fcboard_nodes
-);
 CREATE TABLE IF NOT EXISTS fcboard_batches(
  source text NOT NULL,legacy_id bigint NOT NULL,batch text NOT NULL,
  fingerprint text NOT NULL,received bigint NOT NULL,opening boolean NOT NULL,

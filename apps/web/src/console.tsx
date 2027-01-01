@@ -45,6 +45,7 @@ import { Releases } from './infra'
 import { Library } from './operators'
 import { Announcements } from './announcements'
 const NotificationCenter = lazy(() => import('./notifications'))
+const LegacyNodes = lazy(() => import('./legacy-nodes'))
 const Migration = lazy(() => import('./migration'))
 const CloudPage = lazy(() => import('./cloud/CloudPage'))
 
@@ -91,6 +92,12 @@ function Content({ page }: { page: PageKey }) {
       return <GiftCenter />
     case 'campaigns':
       return <Promotions />
+    case 'legacyNodes':
+      return (
+        <Suspense fallback={<Empty>正在加载旧版节点…</Empty>}>
+          <LegacyNodes />
+        </Suspense>
+      )
     case 'migration':
       return <Suspense fallback={<Empty>正在加载迁移状态…</Empty>}><Migration /></Suspense>
     case 'servers':

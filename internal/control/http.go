@@ -288,6 +288,8 @@ func (s *Server) Register(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/admin/plans/sort", s.wrap(s.sortRecords, "admin"))
 	m.HandleFunc("POST /v1/admin/lines/sort", s.wrap(s.sortRecords, "admin"))
 	m.HandleFunc("POST /v1/admin/orders/assign", s.wrap(s.assignOrder, "admin"))
+	m.HandleFunc("GET /v1/admin/legacy-nodes", s.wrap(s.legacyCatalog, "admin"))
+	m.HandleFunc("POST /v1/admin/legacy-nodes", s.wrap(s.legacySave, "admin"))
 	m.HandleFunc("GET /v1/admin/legacy-config", s.wrap(s.legacySettings, "admin"))
 	m.HandleFunc("POST /v1/admin/legacy-config", s.wrap(s.legacySettings, "admin"))
 	m.HandleFunc("GET /v1/admin/migration/status", s.wrap(s.migrationStatus, "admin"))
@@ -380,7 +382,7 @@ func (s *Server) wrap(fn reply, scope string) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		limit := int64(64 << 10)
-		if r.Pattern == "POST /v1/agent/status" {
+		if r.Pattern == "POST /v1/agent/status" || r.Pattern == "POST /v1/admin/legacy-nodes" {
 			limit = 256 << 10
 		}
 		// Bound request memory independently of guide text length.

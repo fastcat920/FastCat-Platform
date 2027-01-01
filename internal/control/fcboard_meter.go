@@ -95,7 +95,7 @@ func (job *fcImport) importMeters() error {
 		}
 	}
 	for _, n := range job.data.Nodes {
-		if n.Enabled && !nodes[n.ID] {
+		if n.Enabled && n.Parent == 0 && !nodes[n.ID] {
 			job.report.issue(n.ID, "missing_traffic_barrier")
 		}
 	}

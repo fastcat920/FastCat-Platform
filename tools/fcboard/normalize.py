@@ -123,65 +123,148 @@ def rate_bp(value):
     whole,_,fraction=rate.partition('.')
     return int(whole)*10000+int(fraction.ljust(4,'0'))
 
+# Keep in sync with fcNodeID. V2node retains its original numeric ID.
+NODE_KINDS=('v2node','shadowsocks','vmess','vless','trojan','tuic','hysteria','anytls')
+OPTIONAL_NETWORK={'v2_server_'+kind for kind in NODE_KINDS[1:]}
+
+def wire_id(kind,value):
+    if kind=='v2ray': kind='vmess'
+    if kind=='hysteria2': kind='hysteria'
+    if kind not in NODE_KINDS or not 0<value<2**32:
+        raise Invalid('invalid node namespace or id')
+    return NODE_KINDS.index(kind)*2**32+value
+
+def legacy_obj(v):
+    if not v: return {}
+    if isinstance(v,str): v=json.loads(v,object_pairs_hook=unique)
+    if v in (None,[]): return {}
+    if type(v) is not dict: raise Invalid('expected protocol object')
+    return v
+
+def legacy_list(v):
+    if not v: return []
+    if isinstance(v,str): v=json.loads(v,object_pairs_hook=unique)
+    if v is None: return []
+    if type(v) is not list: raise Invalid('expected array')
+    return v
+
+def endpoint(host,port,name,primary,disabled=False):
+    ports=str(port)
+    first=re.split('[,-]',ports)[0]
+    item=dict(host=host,port=decimal_int(first),name=name,primary=primary and not disabled)
+    if ports!=first: item['ports']=ports
+    if disabled: item['disabled']=True
+    return item
+
+def transport(row,tls,protocol):
+    # Whitelist public fields. Raw server settings, passwords, API keys and
+    # private certificates must never enter the upload preview or node list.
+    net=legacy_obj(row.get('network_settings') or row.get('networkSettings'))
+    header=legacy_obj(net.get('headers'))
+    obfs=legacy_obj(row.get('obfs_settings'))
+    options={}
+    for k in ('server_port','tls','up_mbps','down_mbps','created_at'):
+        if row.get(k): options[k]=decimal_int(row[k])
+    for k in ('listen_ip','network','cipher','flow','obfs','congestion_control','udp_relay_mode'):
+        if row.get(k): options[k]=row[k]
+    for k in ('public_key','short_id','cert_mode','fingerprint','ech','ech_config'):
+        if tls.get(k): options[k]=tls[k]
+    for k in ('disable_sni','zero_rtt_handshake'):
+        if row.get(k) in (1,True,'1'): options[k]=True
+    if any(v in (1,True,'1') for v in (row.get('insecure'),row.get('allow_insecure'),
+            tls.get('allow_insecure'),tls.get('allowInsecure'))):
+        options['allow_insecure']=True
+    if row.get('padding_scheme'):
+        padding=row['padding_scheme']
+        if isinstance(padding,str) and not padding.lstrip().startswith('['):
+            padding=padding.splitlines()
+        options['padding_scheme']=legacy_list(padding)
+    options.update(path=net.get('path') or obfs.get('path'),service_name=net.get('serviceName'),
+        http_mode=net.get('mode'),host=header.get('Host') or net.get('host') or net.get('Host') or obfs.get('host'))
+    if row.get('encryption') not in (None,'','none'):
+        options['encryption']=row['encryption']
+    if protocol=='shadowsocks' and not str(options.get('cipher','')).startswith('2022-'):
+        options.pop('created_at',None)
+    return {k:v for k,v in options.items() if v}
+
 def nodes(raw):
-    # Entry hosts must be resolved by a trusted source exporter. Never read
-    # source encryption secrets or silently fall back to the wrong address.
-    servers={integer(row,'id'):row for row in raw['v2_server_v2node']}
-    if len(servers)!=len(raw['v2_server_v2node']):
-        raise Invalid('duplicate node')
+    servers={}
+    for kind in NODE_KINDS:
+        for row in raw.get('v2_server_'+kind,[]):
+            key=wire_id(kind,integer(row,'id'))
+            if key in servers: raise Invalid('duplicate node')
+            servers[key]=(kind,row)
     index={}
     for field in sorted(NETWORK-{'v2_server_v2node'}):
         for item in raw[field]:
-            n=integer(item,'server_id')
-            if item['server_type']!='v2node' or n not in servers:
-                raise Invalid('unmapped server type or id')
-            if field!='v2_node_entry_setting' and not flag(item,'enabled'):
-                continue
+            n=wire_id(item['server_type'],integer(item,'server_id'))
+            if n not in servers: raise Invalid('unmapped server type or id')
             index.setdefault((field,n),[]).append(item)
     out=[]
-    for n,row in servers.items():
+    # A live child can depend on a parent hidden from the subscriber list.
+    active_parents={wire_id(kind,decimal_int(r['parent_id'])) for kind,r in servers.values()
+                    if r.get('parent_id') and flag(r,'show')}
+    hosts=raw.get('entry_hosts',{})
+    if type(hosts) is not dict: raise Invalid('expected entry host map')
+    used=set()
+    for n,(kind,row) in servers.items():
+        parent=wire_id(kind,decimal_int(row['parent_id'])) if row.get('parent_id') else 0
+        if parent and parent not in servers: raise Invalid('missing parent')
+        if kind=='v2node': protocol=row['protocol']
+        elif kind=='hysteria':
+            version=decimal_int(row.get('version') or 1)
+            if version not in (1,2): raise Invalid('unknown hysteria version')
+            protocol='hysteria2' if version==2 else 'hysteria'
+        else: protocol=kind
         settings=index.get(('v2_node_entry_setting',n),[])
         pool=index.get(('v2_node_entry_pool',n),[])
         policies=index.get(('v2_node_entry_client_policy',n),[])
-        if len(settings)>1 or (pool and not settings) or (policies and not pool):
+        if len(settings)>1 or (pool and not settings) or (policies and not settings):
             raise Invalid('incomplete node policy')
-        setting=settings[0] if settings and pool else None
+        setting=settings[0] if settings else {}
         entries=[]
         for item in sorted(pool,key=lambda x:(integer(x,'priority'),integer(x,'id'))):
-            if not item.get('host'):
+            key=str(item['id'])
+            if key in used: raise Invalid('duplicate entry id')
+            used.add(key)
+            host=hosts.get(key) or item.get('host')
+            if not host or (item.get('host') and item['host']!=host):
                 raise Invalid('verified entry host required')
-            entries.append(dict(host=item['host'],port=decimal_int(item['port']),
-                name=item['name'],primary=flag(item,'is_primary')))
-        if not entries:
-            entries.append(dict(host=row['host'],port=decimal_int(row['port']),name=row['name'],primary=True))
-        tls=row['tls_settings'] or {}
-        if isinstance(tls,str):
-            tls=json.loads(tls,object_pairs_hook=unique)
+            entries.append(endpoint(host,item['port'],item['name'],flag(item,'is_primary'),not flag(item,'enabled')))
+        if not any(not e.get('disabled') for e in entries):
+            entries.insert(0,endpoint(row['host'],row['port'],row['name'],True))
+        tls=legacy_obj(row.get('tls_settings') or row.get('tlsSettings'))
         trust=tls.get('fcn_trust_mode','ca')
         if trust not in ('ca','spki') or (trust=='spki' and not tls.get('fcn_spki_sha256')):
             raise Invalid('unverified node identity')
-        groups=row['group_id']
-        if isinstance(groups,str):
-            groups=json.loads(groups)
-        if type(groups) is not list:
-            raise Invalid('expected group list')
-        rate=rate_bp(row['rate'])
+        groups=legacy_list(row.get('group_id'))
         mapped=[]
         for policy in sorted(policies,key=lambda x:(integer(x,'priority'),integer(x,'id'))):
-            mapped.append({k:policy[k] or '' for k in ('client_family','client_platform','user_agent',
+            mapped.append({k:policy.get(k) or '' for k in ('client_family','client_platform','user_agent',
                 'min_version','max_version','visibility','delivery_mode','check_url')})
-            mapped[-1]['check_interval']=integer(policy,'check_interval')
-        out.append(dict(id=n,parent=number_or(row,'parent_id'),rank=number_or(row,'sort'),
-            name=row['name'],groups=sorted(decimal_int(g) for g in groups),protocol=row['protocol'],
-            rate_bp=rate,enabled=flag(row,'show'),
-            sni=tls.get('server_name') or '',pin=tls['fcn_spki_sha256'] if trust=='spki' else '',
-            visibility=setting['client_visibility_mode'] if setting else 'all',
-            mode=setting['delivery_mode'] if setting else 'primary_only',
-            check_url=setting['check_url'] if setting else '',
-            check_interval=integer(setting,'check_interval') if setting else 0,
-            entries=entries,policies=mapped))
-    if not out:
-        raise Invalid('no migrated nodes')
+            mapped[-1]['check_interval']=decimal_int(policy.get('check_interval') or 0)
+            if not flag(policy,'enabled'): mapped[-1]['disabled']=True
+        active=flag(row,'show')
+        node=dict(id=n,parent=parent,rank=decimal_int(row.get('sort') or 0),
+            name=row['name'],groups=sorted(decimal_int(g) for g in groups),protocol=protocol,
+            rate_bp=rate_bp(row['rate']),enabled=active or n in active_parents,
+            sni=tls.get('server_name') or tls.get('serverName') or row.get('server_name') or (row['host'] if protocol.startswith('fcn-') else ''),
+            pin=tls['fcn_spki_sha256'] if trust=='spki' else '',
+            visibility=setting.get('client_visibility_mode') or 'all',
+            mode=setting.get('delivery_mode') or 'primary_only',
+            check_url=setting.get('check_url') or '',
+            check_interval=decimal_int(setting.get('check_interval') or 0),
+            entries=entries,policies=mapped)
+        if not active: node['hidden']=True
+        if kind!='v2node': node['kind']=kind
+        tags=legacy_list(row.get('tags'))
+        if tags: node['tags']=tags
+        if not parent:
+            opts=transport(row,tls,protocol)
+            if opts or not protocol.startswith('fcn-'): node['options']=opts
+        out.append(node)
+    if set(hosts)-used: raise Invalid('entry host not in frozen database')
+    if not out: raise Invalid('no migrated nodes')
     return sorted(out,key=lambda n:n['id'])
 
 TRAFFIC={'v2_stat_user','traffic_barriers'}
@@ -205,7 +288,7 @@ def traffic(raw):
         history.append(dict(user_id=integer(row,'user_id'),record_at=integer(row,'record_at'),
             rate_bp=rate_bp(row['server_rate']),u=integer(row,'u'),d=integer(row,'d')))
     for b in raw['traffic_barriers']:
-        barriers.append(dict(node=integer(b,'node'),cut=integer(b,'cut'),pending=integer(b,'pending'),
+        barriers.append(dict(node=wire_id(b.get('node_type','v2node'),integer(b,'node')),cut=integer(b,'cut'),pending=integer(b,'pending'),
             queues_empty=flag(b,'queues_empty'),unconfirmed=integer(b,'unconfirmed'),
             applied=sorted((receipt(x) for x in b['applied']),key=lambda x:x['batch'])))
     return dict(history=sorted(history,key=lambda r:(r['user_id'],r['record_at'],r['rate_bp'])),
@@ -243,7 +326,7 @@ def gateway(raw):
                 sessions=sorted(sessions,key=lambda x:x['token_hash']))
 
 def normalize(raw):
-    if set(raw)-NETWORK-FINANCIAL-TRAFFIC-GATEWAY-COMMUNITY-{'handoff','source','captured','v2_user','verified_sessions','v2_plan','v2_server_group','policy'}:
+    if set(raw)-NETWORK-OPTIONAL_NETWORK-{'entry_hosts'}-FINANCIAL-TRAFFIC-GATEWAY-COMMUNITY-{'handoff','source','captured','v2_user','verified_sessions','v2_plan','v2_server_group','policy'}:
         raise Invalid('unmapped top-level data')
     snapshot={'source': raw['source'],'captured':integer(raw,'captured'),
               'version':1,'users':[],'sessions':[]}
@@ -273,7 +356,7 @@ def normalize(raw):
         snapshot['rights']=rights(raw)
     if set(raw)&FINANCIAL:
         snapshot['finance']=finance(raw)
-    if set(raw)&NETWORK:
+    if set(raw)&(NETWORK|OPTIONAL_NETWORK):
         snapshot['nodes']=nodes(raw)
     if set(raw)&TRAFFIC:
         snapshot['traffic']=traffic(raw)

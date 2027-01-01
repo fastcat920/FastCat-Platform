@@ -13,7 +13,7 @@ set_exception_handler(static function(Throwable $e) {
     fwrite(STDERR, get_class($e).' '.basename($e->getFile()).'@'.$e->getLine()."\n");
     exit(1);
 });
-function base_path(){ return is_dir(__DIR__.'/FC-Board') ? __DIR__.'/FC-Board' : dirname(__DIR__,3).'/FC-Board'; }
+function base_path(){ return getenv('FCBOARD_LIBRARY') ?: (is_dir(__DIR__.'/FC-Board') ? __DIR__.'/FC-Board' : dirname(__DIR__,3).'/FC-Board'); }
 function config($key,$fallback=null){ return $GLOBALS['config'][$key]??$fallback; }
 function app($type){ if ($type!==App\Services\FastCatSubscriptionCipher::class) throw new LogicException(); return new $type(); }
 final class File{
@@ -39,6 +39,8 @@ $config=[
 $ua=trim($input['agent']);
 $client=(new Classifier())->classify($ua);
 $client['user_agent']=$ua;
+// Original classifier predates Apple's TV app. Respect its explicit platform.
+if (preg_match('~\bplatform[/\s:_-]*tvos\b~i',$ua)) $client['client_platform']='tvOS';
 $servers=[];
 $names=[];
 foreach ($input['nodes'] as $node) {
@@ -46,19 +48,56 @@ foreach ($input['nodes'] as $node) {
     // Both arrays arrive sorted by legacy priority then ID. Expansion occurs
     // after account/group authorization, in exactly one policy layer.
     foreach ($node['policies'] as $rule) {
+        if (!empty($rule['disabled'])) continue;
         if (Policy::clientPolicyMatches((object)$rule,$client)) { $match=$rule; break; }
     }
-    if (!Policy::clientVisibilityAllows($node['visibility'],$match!==null,$match['visibility']??null)) continue;
+    if (!Policy::clientVisibilityAllows($node['visibility'],$match!==null,($match['visibility']??'')?:null)) continue;
     $mode=($match['delivery_mode']??'')?:$node['mode'];
-    $key='v2node:'.$node['id'];
+    $kind=$node['kind']??'v2node';
+    $key=$kind.':'.$node['id'];
+    $o=$node['options']??[];
+    $network=[];
+    if (!empty($o['host'])) {
+        $network['host']=$o['host'];
+        $network['headers']=['Host'=>$o['host']];
+    }
+    if (isset($o['path'])) $network['path']=$o['path'];
+    if (isset($o['service_name'])) $network['serviceName']=$o['service_name'];
+    if (isset($o['http_mode'])) $network['mode']=$o['http_mode'];
+    $tls=[
+        'server_name'=>$node['sni'],'serverName'=>$node['sni'],
+        'allow_insecure'=>!empty($o['allow_insecure']),'allowInsecure'=>!empty($o['allow_insecure']),
+        'fcn_trust_mode'=>$node['pin']===''?'ca':'spki','fcn_spki_sha256'=>$node['pin'],
+        'short_id'=>$o['short_id']??'','public_key'=>$o['public_key']??'',
+        'ech'=>$o['ech']??'','ech_config'=>$o['ech_config']??'','fingerprint'=>$o['fingerprint']??'',
+    ];
+    $settings=[
+        'tls'=>$o['tls']??0,'tls_settings'=>$tls,'server_name'=>$node['sni'],
+        'network'=>$o['network']??'tcp','network_settings'=>$network,
+        'flow'=>$o['flow']??'','cipher'=>$o['cipher']??'','created_at'=>$o['created_at']??0,
+        'zero_rtt_handshake'=>!empty($o['zero_rtt_handshake']),'disable_sni'=>!empty($o['disable_sni']),
+        'insecure'=>!empty($o['allow_insecure']),'congestion_control'=>$o['congestion_control']??'cubic',
+        'udp_relay_mode'=>$o['udp_relay_mode']??'native','up_mbps'=>$o['up_mbps']??0,'down_mbps'=>$o['down_mbps']??0,
+        'version'=>$node['protocol']==='hysteria2'?2:1,
+    ];
+    if (!empty($o['obfs'])) {
+        $settings['obfs']=$o['obfs'];
+        $settings['obfs_password']=$node['obfs_password']??'';
+        if (!empty($o['host'])) $settings['obfs-host']=$o['host'];
+        if (!empty($o['path'])) $settings['obfs-path']=$o['path'];
+    }
+    if (!empty($node['encryption_settings'])) {
+        $settings['encryption']=$node['encryption'];
+        $settings['encryption_settings']=$node['encryption_settings']+['mode'=>'native','rtt'=>'1rtt'];
+    }
     foreach ($node['entries'] as $entry) {
+        if (!empty($entry['disabled'])) continue;
         if ($mode==='primary_only'&&!$entry['primary']) continue;
         $name=$node['name'].($mode==='primary_only'?'':'｜'.($entry['primary']?'主入口':$entry['name']));
         if (isset($names[$name])) throw new RuntimeException();
         $names[$name]=true;
-        $servers[]=['type'=>'v2node','protocol'=>$node['protocol'],'name'=>$name,
-          'id'=>$node['id'],'host'=>$entry['host'],'port'=>$entry['port'],
-          'tls_settings'=>['server_name'=>$node['sni'],'fcn_trust_mode'=>$node['pin']===''?'ca':'spki','fcn_spki_sha256'=>$node['pin']],
+        $servers[]=$settings+['type'=>$kind,'protocol'=>$node['protocol'],'name'=>$name,
+          'id'=>$node['id'],'host'=>$entry['host'],'port'=>$entry['ports']??$entry['port'],
           '_entry_mode'=>$mode,'_entry_logical_name'=>$node['name'],'_entry_logical_key'=>$key,
           '_entry_check_url'=>($match['check_url']??'')?:$node['check_url'],
           '_entry_check_interval'=>($match['check_interval']??0)?:$node['check_interval']];

@@ -358,9 +358,9 @@ func (r *fcReadback) coverage(x *FCBoardSnapshot) {
 			rules.add(g, n.ID)
 		}
 	}
-	r.same("legacy_nodes", old, `SELECT jsonb_build_array(legacy_id,enabled,rate,definition) FROM fcboard_nodes WHERE source=$1`)
+	r.same("legacy_nodes", old, `SELECT jsonb_build_array(legacy_id,enabled,rate,definition) FROM fcboard_nodes WHERE source=$1 AND import_source=source`)
 	r.same("legacy_node_groups", rules, `SELECT jsonb_build_array(g.legacy_id,n.legacy_id)
-        FROM fcboard_node_groups n JOIN fcboard_groups g USING(source,group_id) WHERE n.source=$1`)
+        FROM fcboard_node_groups n JOIN fcboard_groups g USING(source,group_id) JOIN fcboard_nodes x ON x.source=n.source AND x.legacy_id=n.legacy_id WHERE n.source=$1 AND x.import_source=n.source`)
 	r.same("group_decisions", x.Handoff.Groups, `SELECT reviewed FROM fcboard_line_decisions WHERE source=$1 AND legacy_id=(reviewed->>'group_id')::bigint`)
 	for _, g := range x.Handoff.Groups {
 		for _, l := range g.Lines {

@@ -15,6 +15,12 @@ import (
 //go:embed community.py normalize.py totals.py line_review.py upload.py
 var scripts embed.FS
 
+// Use the adapter shipped with this build, even with an older mounted runtime.
+// The trusted external directory supplies only the reviewed FCBoard libraries.
+//
+//go:embed render.php
+var Renderer string
+
 func Convert(ctx context.Context, files [][]byte) ([]byte, error) {
 	var stdin bytes.Buffer
 	for _, file := range files {

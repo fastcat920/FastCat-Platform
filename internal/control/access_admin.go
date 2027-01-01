@@ -37,7 +37,23 @@ func (s *Server) accessGroups(q *request) (any, error) {
 		return nil, e
 	}
 	lines, e := pgx.CollectRows(rows, pgx.RowToStructByPos[api.PlanName])
-	return map[string]any{"groups": groups, "lines": lines}, e
+	if e != nil {
+		return nil, e
+	}
+	type oldLine struct {
+		Group  string `json:"group"`
+		Source string `json:"source"`
+		ID     int64  `json:"id"`
+		Name   string `json:"name"`
+	}
+	rows, e = s.DB.Query(q, `SELECT g.group_id,n.source,n.legacy_id,n.definition->>'name'
+ FROM fcboard_nodes n JOIN fcboard_node_groups g USING(source,legacy_id)
+ WHERE n.retired_at=0 ORDER BY n.source,(n.definition->>'rank')::int,n.legacy_id`)
+	if e != nil {
+		return nil, e
+	}
+	old, e := pgx.CollectRows(rows, pgx.RowToStructByPos[oldLine])
+	return map[string]any{"groups": groups, "lines": lines, "legacy": old}, e
 }
 
 func (s *Server) saveAccess(q *request) (any, error) {
@@ -71,7 +87,7 @@ func (s *Server) saveAccess(q *request) (any, error) {
 			}
 			if v.Remove {
 				var assigned bool
-				if e := tx.QueryRow(q, "SELECT EXISTS(SELECT FROM account_access WHERE group_id=$1) OR EXISTS(SELECT FROM accounts WHERE $1=ANY(held_groups))", v.ID).Scan(&assigned); e != nil {
+				if e := tx.QueryRow(q, "SELECT EXISTS(SELECT FROM account_access WHERE group_id=$1) OR EXISTS(SELECT FROM accounts WHERE $1=ANY(held_groups)) OR EXISTS(SELECT FROM fcboard_node_groups WHERE group_id=$1)", v.ID).Scan(&assigned); e != nil {
 					return e
 				}
 				if assigned || len(oldPlans)+len(oldLines) > 0 {

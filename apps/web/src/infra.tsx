@@ -480,12 +480,17 @@ function LegacyClients() {
   return (
     <Card
       title="旧版 FastCatAPP"
-      extra={<button onClick={() => visit('cloudConfig')}>自定义文件分发</button>}
+      extra={
+        <div className="actions">
+          <button onClick={() => visit('legacyNodes')}>管理旧版节点</button>
+          <button onClick={() => visit('cloudConfig')}>自定义文件分发</button>
+        </div>
+      }
     >
       <Line label="客户端接口">{data.active ? '已启用' : '未启用'} · /api/v1</Line>
       <Line label="服务端配置">
         网关授权{data.gateway ? '已配置' : '未就绪'} · 订阅生成器{data.renderer ? '已加载' : '未加载'} ·
-        FCN 映射 {data.nodes} 条
+        旧版节点接入凭据 {data.nodes} 条
       </Line>
       <p>
         服务端截止时间 {date(data.limit)}

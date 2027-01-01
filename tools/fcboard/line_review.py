@@ -69,15 +69,18 @@ def draft(doc):
         groups[gid] = dict(group_id=gid, old_nodes=[], lines=[], change_review='')
     require(groups, 'empty permission groups')
     seen = set()
+    roots={n['id']:n for n in doc['nodes'] if not n.get('parent')}
     for n in doc['nodes']:
         require(number(n['id']) and n['id'] not in seen, 'invalid or duplicate FCN node')
         seen.add(n['id'])
-        if not n['enabled']:
+        root=roots.get(n.get('parent') or n['id'])
+        require(root is not None,'missing parent')
+        if not n['enabled'] or n.get('hidden') or not root['enabled']:
             continue
         require(len(set(n['groups'])) == len(n['groups']), 'duplicate node group')
         for gid in n['groups']:
             require(number(gid) and gid in groups, 'unknown node group')
-            groups[gid]['old_nodes'].append(dict(node_id=n['id'], rate_bp=n['rate_bp']))
+            groups[gid]['old_nodes'].append(dict(node_id=n['id'], rate_bp=root['rate_bp']))
     for group in groups.values():
         group['old_nodes'].sort(key=lambda row: row['node_id'])
     return dict(source=doc['source'], captured=doc['captured'],

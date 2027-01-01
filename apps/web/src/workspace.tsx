@@ -40,6 +40,7 @@ export const titles = {
   campaigns: '优惠活动',
   servers: '服务器管理',
   lines: '节点管理',
+  legacyNodes: '旧版节点',
   egress: '路由管理',
   migration: '数据迁移',
   cloud: '云账号',
@@ -96,7 +97,7 @@ const areas: [Screen, PageKey[]][] = [
   ],
   [
     ['网络管理', Network],
-    ['servers', 'lines', 'egress', 'migration'],
+    ['servers', 'lines', 'legacyNodes', 'egress', 'migration'],
   ],
   [
     ['云资源', Cloud],

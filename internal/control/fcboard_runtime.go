@@ -25,14 +25,20 @@ func (b *FCBoardBridge) LoadLegacyRuntime(dir string) error {
 	if e != nil || !filepath.IsAbs(php) {
 		return invalid
 	}
-	for _, name := range []string{"render.php", "FC-Board/app/Protocols/FastCatV1.php", "FC-Board/app/Services/FastCatSubscriptionCipher.php", "FC-Board/app/Services/NodeEntryPoolService.php", "FC-Board/app/Services/NodeSecurity/UaClassifierService.php", "FC-Board/vendor/symfony/yaml/Yaml.php", "FC-Board/vendor/symfony/deprecation-contracts/function.php"} {
+	for _, name := range []string{
+		"FC-Board/app/Protocols/FastCatV1.php", "FC-Board/app/Protocols/ClashMeta.php",
+		"FC-Board/app/Services/FastCatSubscriptionCipher.php", "FC-Board/app/Services/FastCatAutoGrants.php",
+		"FC-Board/app/Services/NodeEntryPoolService.php", "FC-Board/app/Services/NodeSecurity/UaClassifierService.php",
+		"FC-Board/app/Utils/Helper.php", "FC-Board/resources/rules/default.clash.yaml",
+		"FC-Board/vendor/symfony/yaml/Yaml.php", "FC-Board/vendor/symfony/deprecation-contracts/function.php",
+	} {
 		info, e := os.Stat(filepath.Join(dir, name))
 		if e != nil || !info.Mode().IsRegular() {
 			return invalid
 		}
 	}
 	raw, e := os.ReadFile(filepath.Join(dir, "runtime.json"))
-	if e != nil || strictjson.Decode(raw, &cfg, 16<<20) != nil || !fcName.MatchString(cfg.KeyID) || len(cfg.Key) != 32 || len(cfg.Nodes) == 0 {
+	if e != nil || strictjson.Decode(raw, &cfg, 16<<20) != nil || !fcName.MatchString(cfg.KeyID) || len(cfg.Key) != 32 || cfg.Nodes == nil {
 		return invalid
 	}
 	for id, l := range cfg.Nodes {
@@ -42,7 +48,7 @@ func (b *FCBoardBridge) LoadLegacyRuntime(dir string) error {
 			return invalid
 		}
 	}
-	b.Renderer = &FCBoardRenderer{PHP: php, Script: filepath.Join(dir, "render.php"), KeyID: cfg.KeyID, Key: cfg.Key, Slots: make(chan struct{}, 4)}
+	b.Renderer = &FCBoardRenderer{PHP: php, Library: filepath.Join(dir, "FC-Board"), KeyID: cfg.KeyID, Key: cfg.Key, Slots: make(chan struct{}, 4)}
 	b.NodeLinks = cfg.Nodes
 	b.AcceptOldLinks = cfg.Accept
 	return nil

@@ -15,8 +15,9 @@
 | `v2_user`、`verified_sessions` | 旧用户 ID、UUID、邮箱、注销/停用、验证器、设备与套餐字段、会话有效性 | 已验证的业务会话含 `user_id`、`auth_sha256`、`verified`、`revoked`、`expires`。上游负责核实签发、缓存、所属用户和撤销。无法核实的会话应失效，用户重新登录。旧员工和管理员只生成会员身份 |
 | `policy`、`v2_server_group`、`v2_plan` | 时区、币种、流量重置、价格、套餐组和用户个人差异 | 套餐 `transfer_enable` 单位为 GiB。用户额度、`u`、`d` 均为字节。空值或 0 台只兼容旧用户。新套餐限 1–200 台。套餐初始关闭销售、续费和提前开启周期 |
 | `opening_balances`、`v2_order`、`v2_balance_ledger`、`v2_commission_ledger` | 每个用户一份独立期初余额和佣金，历史订单及增减明细 | 钱包明细的 `amount` 有正负号。佣金流水与余额流水采用同样的主键和金额字段。保留退款、折抵、手续费、交易号。历史订单不能重复发放或计佣 |
-| `v2_server_v2node`、`v2_node_entry_setting`、`v2_node_entry_pool`、`v2_node_entry_client_policy` | FCN 旧节点、父子关系、协议、入口与实际版本策略 | 旧地址由可信源在离线导出侧核准，禁止填入证书私钥。倍率保留最多四位小数。手动指定 FCP 线路时用整数基点 |
-| `v2_stat_user`、`traffic_barriers` | 每日历史、冻结点、节点待发/未知批次、队列、已计费批次 | 每个已计批次含 `batch` 与 `rows`，后者按旧用户 ID 字符串记录一对上传、下载字节。规范化输出只保留批次号和内容摘要。日报不能再加到期初已用量 |
+| `v2_server_v2node`、`v2_node_entry_setting`、`v2_node_entry_pool`、`v2_node_entry_client_policy` | V2node 节点、父子关系、协议、入口与实际版本策略 | 旧地址由可信源在离线导出侧核准，禁止填入证书私钥。倍率保留最多四位小数。手动指定 FCP 线路时用整数基点 |
+| 选填的 `v2_server_shadowsocks`、`v2_server_vmess`、`v2_server_vless`、`v2_server_trojan`、`v2_server_tuic`、`v2_server_hysteria`、`v2_server_anytls` | 旧独立协议表 | 编号与父节点引用按来源、原表类型区分。保留服务器原编号。加密入口另传冻结资料的 `entry_hosts`，详见[旧版节点](legacy-nodes.md) |
+| `v2_stat_user`、`traffic_barriers` | 每日历史、冻结点、节点待发/未知批次、队列、已计费批次 | 每个提供服务的独立节点或父节点按 `node_type` 和 `node` 提供交接记录，缺少类型时默认为 v2node。每个已计批次含 `batch` 与 `rows`，后者按旧用户 ID 字符串记录一对上传、下载字节。规范化输出只保留批次号和内容摘要。日报不能再加到期初已用量 |
 | `dg_users`、`dg_devices`、`dg_sessions` | 设备网关业务 UUID 与邮箱双重核对，设备身份、限额覆盖、最近活动、会话和订阅摘要 | 不带 IP、明文登录令牌、业务令牌密文或二维码。停用、撤销、过期与不可归属的设备不得直接放行。网关和业务登录各自核验 |
 | `referral_terms`、`v2_invite_code`、`v2_commission_log`、`v2_referral_reward` | 邀请边、实际会员折扣与返佣率、多级收款人与入账方式 | `referral_terms` 按旧服务实际生效结果导出。多级返佣需逐笔保留收款人、订单、金额及时间。未结清的旧返佣阻止切换 |
 | `v2_coupon_template`、`v2_user_coupon`、`v2_giftcard`、`v2_giftcard_redemption` | 适用周期、套餐、锁定状态、有效期、兑换人、已入账权益 | 兼容项按约定承接，其余保留历史。未解决的有效或待生效权益必须先处理。普通报告不展示完整卡码 |

@@ -38,7 +38,7 @@ export default function Migration() {
         }
       >
         <p className="caption">
-          权限组随旧平台数据自动迁入，保留套餐、用户授权和 FCN 节点关联。新建 FCP
+          权限组随旧平台数据自动迁入，保留套餐、用户授权和旧版节点关联。新建 FCP
           节点时直接选择迁入的权限组。
         </p>
         {message}
@@ -48,6 +48,7 @@ export default function Migration() {
             <div className="migrationSummary">
               已迁入 {data.length} 组 · 待处理 {data.filter((g) => status(g) !== '节点可用').length} 组
               <button onClick={() => visit('permissions')}>权限组管理</button>
+              <button onClick={() => visit('legacyNodes')}>核对旧版节点</button>
               <button className="primary" onClick={() => visit('lines')}>
                 节点管理
               </button>
@@ -59,7 +60,7 @@ export default function Migration() {
                     {[
                       '权限组',
                       '关联套餐',
-                      '原 FCN 节点（已启用）',
+                      '旧版节点（已展示）',
                       'FCP 节点（可用 / 授权）',
                       '核对状态',
                     ].map((v) => (

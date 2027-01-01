@@ -74,6 +74,33 @@ func (s *Server) legacySettings(q *request) (any, error) {
 		limit = b.Until
 		nodes = len(b.NodeLinks)
 		renderer = b.Renderer != nil
+		// One management credential replaces, rather than adds to, the mounted credential.
+		rows, e := s.DB.Query(q, `SELECT n.source,n.legacy_id,n.retired_at>0 OR (n.definition->>'parent')::bigint<>0,n.token_hash<>''
+ FROM fcboard_nodes n JOIN fcboard_import i USING(source)`)
+		if e != nil {
+			return nil, e
+		}
+		defer rows.Close()
+		linked := 0
+		for rows.Next() {
+			var src string
+			var id int64
+			var excluded, managed bool
+			if e = rows.Scan(&src, &id, &excluded, &managed); e != nil {
+				return nil, e
+			}
+			_, mounted := s.nodeRuntime(src, id)
+			if mounted && excluded {
+				linked--
+			}
+			if !excluded && !mounted && managed {
+				linked++
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		nodes += linked
 	}
 	if q.r.Method == "POST" {
 		var c legacyAddresses
@@ -112,7 +139,7 @@ func (s *Server) legacyActive(c legacyAddresses) bool {
 	if c.Revision == 0 {
 		return !b.RequireSettings
 	}
-	return c.Enabled && c.Until > time.Now().Unix() && b.hasGateway() && b.Renderer != nil && len(b.NodeLinks) > 0 && validLegacyAddresses(c)
+	return c.Enabled && c.Until > time.Now().Unix() && b.hasGateway() && b.Renderer != nil && validLegacyAddresses(c)
 }
 func legacyAt(r *http.Request) legacyAddresses {
 	c, _ := r.Context().Value(addressKey{}).(legacyAddresses)

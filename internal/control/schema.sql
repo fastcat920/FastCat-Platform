@@ -116,3 +116,45 @@ CREATE TABLE IF NOT EXISTS legacy_client_settings (
  revision bigint NOT NULL,
  addresses jsonb NOT NULL
 );
+
+-- Management is available before the legacy services are activated. A manual
+-- draft names its intended source. Preserve the import FK for snapshot rows.
+CREATE TABLE IF NOT EXISTS fcboard_import (
+ source text PRIMARY KEY, fingerprint text NOT NULL, captured bigint NOT NULL,
+ result jsonb NOT NULL, imported_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS fcboard_nodes(
+ source text NOT NULL,
+ legacy_id bigint NOT NULL, definition jsonb NOT NULL,
+ rate bigint NOT NULL CHECK(rate BETWEEN 0 AND 1000000), enabled boolean NOT NULL,
+ PRIMARY KEY(source,legacy_id)
+);
+CREATE TABLE IF NOT EXISTS fcboard_node_groups(
+ source text NOT NULL, legacy_id bigint NOT NULL, group_id text NOT NULL REFERENCES access_groups,
+ PRIMARY KEY(source,legacy_id,group_id), FOREIGN KEY(source,legacy_id) REFERENCES fcboard_nodes
+);
+CREATE TABLE IF NOT EXISTS fcboard_barriers(
+ source text NOT NULL,legacy_id bigint NOT NULL,cut bigint NOT NULL,
+ PRIMARY KEY(source,legacy_id), FOREIGN KEY(source,legacy_id) REFERENCES fcboard_nodes
+);
+
+ALTER TABLE fcboard_nodes ADD COLUMN IF NOT EXISTS import_source text REFERENCES fcboard_import;
+DO $$
+BEGIN
+ IF EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='fcboard_nodes'::regclass AND conname='fcboard_nodes_source_fkey') THEN
+   UPDATE fcboard_nodes SET import_source=source;
+   ALTER TABLE fcboard_nodes DROP CONSTRAINT fcboard_nodes_source_fkey;
+ END IF;
+END $$;
+ALTER TABLE fcboard_nodes ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1;
+ALTER TABLE fcboard_nodes ADD COLUMN IF NOT EXISTS retired_at bigint NOT NULL DEFAULT 0;
+ALTER TABLE fcboard_nodes ADD COLUMN IF NOT EXISTS token_hash text NOT NULL DEFAULT '';
+ALTER TABLE fcboard_nodes ADD COLUMN IF NOT EXISTS sealed bytea;
+CREATE INDEX IF NOT EXISTS fcboard_node_parent ON fcboard_nodes(source,((definition->>'parent')::bigint)) WHERE retired_at=0;
+CREATE INDEX IF NOT EXISTS fcboard_group_lookup ON fcboard_node_groups(group_id);
+CREATE TABLE IF NOT EXISTS fcboard_node_contact(
+ source text NOT NULL, legacy_id bigint NOT NULL, last_config bigint NOT NULL DEFAULT 0,
+ last_users bigint NOT NULL DEFAULT 0, last_push bigint NOT NULL DEFAULT 0,
+ online bigint NOT NULL DEFAULT 0, sampled bigint NOT NULL DEFAULT 0,
+ PRIMARY KEY(source,legacy_id), FOREIGN KEY(source,legacy_id) REFERENCES fcboard_nodes
+);
