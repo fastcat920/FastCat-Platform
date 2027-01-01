@@ -120,6 +120,10 @@ func legacyAt(r *http.Request) legacyAddresses {
 }
 func (s *Server) legacyClients(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.FCBoard.enabled() {
+			http.NotFound(w, r)
+			return
+		}
 		c, e := s.readLegacy(r.Context())
 		if e != nil || !s.legacyActive(c) {
 			fcFailure(w, 503, "旧版客户端服务未启用或已到期")
