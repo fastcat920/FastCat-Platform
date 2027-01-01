@@ -406,7 +406,7 @@ func (s *Server) wrap(fn reply, scope string) http.HandlerFunc {
 				sendError(w, bad)
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, 132<<20)
+			r.Body = http.MaxBytesReader(w, r.Body, 260<<20)
 		} else {
 			body, e = io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		}

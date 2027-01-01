@@ -20,6 +20,16 @@ class Upload(unittest.TestCase):
         self.assertRaises(ValueError,postgres,device[:-3])
         self.assertIn('policy',convert(gzip.compress(panel.encode()),device.encode(),b'')['missing'])
 
+    def test_stream_limits(self):
+        from unittest.mock import patch
+        import upload
+        panel = b"CREATE TABLE `v2_user` (\n`id` int\n);\n"
+        pg = b"COPY public.dg_users (id) FROM stdin;\n1\n\\.\n"
+        with patch.object(upload, 'SQL_LIMIT', len(pg)):
+            self.assertIn('missing', convert(panel, gzip.compress(pg), b''))
+            self.assertRaises(OverflowError, convert, panel, gzip.compress(pg+b' '), b'')
+        self.assertRaises(EOFError, convert, panel, gzip.compress(pg)[:-4], b'')
+
     def test_both(self):
         raw=rehearsal()
         raw['controls']=raw.pop('handoff')['control']

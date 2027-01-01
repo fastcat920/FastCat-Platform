@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"os/exec"
 )
 
@@ -21,14 +22,23 @@ var scripts embed.FS
 //go:embed render.php
 var Renderer string
 
-func Convert(ctx context.Context, files [][]byte) ([]byte, error) {
-	var stdin bytes.Buffer
+const UploadLimit = 256 << 20
+
+type Input struct {
+	Size   uint32
+	Reader io.Reader
+}
+
+func Convert(ctx context.Context, files []Input) ([]byte, error) {
+	var parts []io.Reader
 	for _, file := range files {
-		binary.Write(&stdin, binary.BigEndian, uint32(len(file)))
-		stdin.Write(file)
+		parts = append(parts, bytes.NewReader(binary.BigEndian.AppendUint32(nil, file.Size)))
+		if file.Size > 0 {
+			parts = append(parts, file.Reader)
+		}
 	}
 	var code bytes.Buffer
-	code.WriteString("import sys,types,resource\nresource.setrlimit(resource.RLIMIT_CPU,(40,41))\nif sys.platform=='linux':resource.setrlimit(resource.RLIMIT_AS,(768<<20,768<<20))\n")
+	code.WriteString("import sys,types,resource\nresource.setrlimit(resource.RLIMIT_CPU,(100,101))\nif sys.platform=='linux':resource.setrlimit(resource.RLIMIT_AS,(768<<20,768<<20))\n")
 	for _, name := range []string{"community", "normalize", "totals", "line_review", "upload"} {
 		data, err := scripts.ReadFile(name + ".py")
 		if err != nil {
@@ -40,7 +50,7 @@ func Convert(ctx context.Context, files [][]byte) ([]byte, error) {
 	code.WriteString("m.main()")
 	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-c", code.String())
 	cmd.Env = []string{"LC_ALL=C", "PYTHONUTF8=1"}
-	cmd.Stdin = &stdin
+	cmd.Stdin = io.MultiReader(parts...)
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	if err := cmd.Run(); err != nil || output.Len() > 65<<20 {

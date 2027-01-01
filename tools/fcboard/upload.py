@@ -2,6 +2,7 @@
 import datetime
 import gzip
 import io
+import itertools
 import json
 import re
 import sys
@@ -22,17 +23,67 @@ def ensure(condition):
         raise ValueError('unsupported dump')
 
 
-def text(data):
-    if data.startswith(b'\x1f\x8b'):
-        data = gzip.GzipFile(fileobj=io.BytesIO(data)).read(MAX_BYTES+1)
-    ensure(len(data)<=MAX_BYTES)
-    return data.decode('utf-8-sig')
+SQL_LIMIT = 2 << 30
+UPLOAD_LIMIT = 256 << 20
+LINE_LIMIT = 16 << 20
+
+
+class Frame(io.RawIOBase):
+    """Expose exactly one length-prefixed input, without reading the next."""
+    def __init__(self, stream, size):
+        self.stream, self.remaining = stream, size
+
+    def readable(self):
+        return True
+
+    def readinto(self, buf):
+        if not self.remaining:
+            return 0
+        n = self.stream.readinto(memoryview(buf)[:self.remaining])
+        ensure(n)
+        self.remaining -= n
+        return n
+
+
+def lines(stream):
+    remaining = SQL_LIMIT
+    first = True
+    while True:
+        limit = MAX_BYTES if first else LINE_LIMIT
+        raw = stream.readline(min(remaining, limit) + 1)
+        if not raw:
+            return
+        if len(raw) > remaining or len(raw) > limit:
+            raise OverflowError
+        remaining -= len(raw)
+        decoded = raw.decode('utf-8-sig' if first else 'utf-8')
+        if len(raw) > LINE_LIMIT and not decoded.lstrip().startswith('{'):
+            raise OverflowError
+        yield decoded
+        first = False
+
+
+def parse_file(data, parser):
+    src = io.BufferedReader(io.BytesIO(data) if isinstance(data, bytes) else data)
+    stream = gzip.GzipFile(fileobj=src) if src.peek(2).startswith(b'\x1f\x8b') else src
+    records = lines(stream)
+    for line in records:
+        if not line.strip():
+            continue
+        if parser and not line.lstrip().startswith('{'):
+            return parser(itertools.chain([line], records))
+        head = line.encode()
+        rest = stream.read(MAX_BYTES - len(head) + 1)
+        if len(head) + len(rest) > MAX_BYTES:
+            raise OverflowError
+        return json.loads(head + rest, object_pairs_hook=unique)
+    raise ValueError('empty backup')
 
 
 def mysql(data):
     result, columns = {}, {}
     current = None
-    for line in io.StringIO(data):
+    for line in (io.StringIO(data) if isinstance(data, str) else data):
         line = line.strip()
         if not line or line.startswith(('--', '#')):
             continue
@@ -94,7 +145,7 @@ def mysql(data):
 
 def postgres(data):
     result={}
-    lines=iter(io.StringIO(data))
+    lines=iter(io.StringIO(data) if isinstance(data, str) else data)
     for line in lines:
         if not line.startswith('COPY '):
             continue
@@ -137,10 +188,11 @@ def postgres(data):
 
 
 def convert(panel,devices,extra):
-    a,b=text(panel),text(devices)
-    old=json.loads(a,object_pairs_hook=unique) if a.lstrip().startswith('{') else mysql(a)
-    dg=json.loads(b,object_pairs_hook=unique) if b.lstrip().startswith('{') else postgres(b)
-    info=json.loads(text(extra),object_pairs_hook=unique) if extra else {}
+    return assemble(parse_file(panel, mysql), parse_file(devices, postgres),
+                    parse_file(extra, None) if extra else {})
+
+
+def assemble(old, dg, info):
     ensure(set(old)<=TABLES|OPTIONAL_NETWORK and set(dg)<=GATEWAY and set(info)<=EXTRA|{'entry_hosts'})
     missing=sorted((TABLES-set(old))|(GATEWAY-set(dg))|(EXTRA-set(info)))
     if missing:
@@ -151,11 +203,15 @@ def convert(panel,devices,extra):
 
 def main():
     inputs=[]
-    for _ in range(3):
-        size=int.from_bytes(sys.stdin.buffer.read(4),'big')
-        ensure(size<=MAX_BYTES)
-        inputs.append(sys.stdin.buffer.read(size))
-    json.dump(convert(*inputs),sys.stdout,allow_nan=False,separators=(',',':'))
+    for parser in (mysql, postgres, None):
+        header = sys.stdin.buffer.read(4)
+        ensure(len(header) == 4)
+        size = int.from_bytes(header, 'big')
+        ensure(size <= UPLOAD_LIMIT)
+        frame = Frame(sys.stdin.buffer, size)
+        inputs.append({} if not parser and not size else parse_file(frame, parser))
+        ensure(frame.remaining == 0)
+    json.dump(assemble(*inputs),sys.stdout,allow_nan=False,separators=(',',':'))
 
 
 if __name__=='__main__':

@@ -62,7 +62,7 @@ export function MigrationUpload({ done }: { done: () => void }) {
   const pending = data?.pending
   const staged = !!pending?.checks
   const size = files.reduce((n, f) => n + (f?.size ?? 0), 0)
-  const large = files.some((f) => f && f.size > 64 * 1024 * 1024) || size > 128 * 1024 * 1024
+  const large = size > 256 * 1024 * 1024
   async function run(action: string) {
     if (busy) return
     tell('')
@@ -104,8 +104,8 @@ export function MigrationUpload({ done }: { done: () => void }) {
         {data && !pending && (
           <>
             <p className="caption">
-              从同一停写时间点导出两份备份。支持 .sql、.sql.gz 或分库 JSON，单份解压后不超过 64
-              MiB。旧设备服务暂时保留。
+              从同一停写时间点导出两份备份。支持 .sql、.sql.gz 或分库 JSON，上传合计不超过 256
+              MiB，解压后每份 SQL 上限 2 GiB，JSON 上限 64 MiB。旧设备服务暂时保留。
             </p>
             <div className="migrationFiles">
               {fields.map(([title, description], i) => (
@@ -138,7 +138,14 @@ export function MigrationUpload({ done }: { done: () => void }) {
               <p>迁移尚未启用，可初检备份。执行迁移前需在服务端配置迁移密钥、旧网关密钥和兼容期限。</p>
             )}
             {!data.converter && <p role="alert">服务器缺少 Python 3，无法解析备份。</p>}
-            {large && <p role="alert">单份文件上限 64 MiB，合计上限 128 MiB。</p>}
+            {(!files[0] || !files[1]) && (
+              <p role="status">
+                请选择
+                {!files[0] && !files[1] ? '面板和设备数据库' : !files[0] ? '面板数据库' : '设备数据库'}
+                备份。
+              </p>
+            )}
+            {large && <p role="alert">上传合计超过 256 MiB，请压缩 SQL 后重试。</p>}
             <button
               className="primary"
               disabled={busy || !files[0] || !files[1] || large || !data.converter}

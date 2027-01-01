@@ -3,6 +3,8 @@ package control
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"fastcat.local/platform/api"
 	"fastcat.local/platform/tools/fcboard"
 	"github.com/jackc/pgx/v5"
 )
@@ -126,7 +127,10 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 	if e != nil {
 		return nil, bad
 	}
-	files := make([][]byte, 3)
+	files := make([]fcboard.Input, 3)
+	remaining := fcboard.UploadLimit
+	empty := sha256.Sum256(nil)
+	hashes := [3]string{"", "", hex.EncodeToString(empty[:])}
 	for {
 		part, e := r.NextPart()
 		if e == io.EOF {
@@ -136,26 +140,44 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 			return nil, bad
 		}
 		i, ok := map[string]int{"panel": 0, "devices": 1, "extra": 2}[part.FormName()]
-		if !ok || files[i] != nil {
+		if !ok || files[i].Size != 0 {
 			return nil, bad
 		}
-		data, err := io.ReadAll(io.LimitReader(part, (64<<20)+1))
-		if err != nil || len(data) == 0 || len(data) > 64<<20 {
+		h := sha256.New()
+		var chunks []io.Reader
+		for {
+			buf := make([]byte, min(remaining+1, 256<<10))
+			n, err := io.ReadFull(part, buf)
+			if n > remaining {
+				return migrationBlock("上传文件合计超过 256 MiB"), nil
+			}
+			if n > 0 {
+				remaining -= n
+				files[i].Size += uint32(n)
+				h.Write(buf[:n])
+				chunks = append(chunks, bytes.NewReader(buf[:n]))
+			}
+			if err == io.EOF || err == io.ErrUnexpectedEOF {
+				break
+			}
+			if err != nil {
+				return nil, bad
+			}
+		}
+		if files[i].Size == 0 {
 			return nil, bad
 		}
-		files[i] = data
+		hashes[i] = hex.EncodeToString(h.Sum(nil))
+		files[i].Reader = io.MultiReader(chunks...)
 	}
-	if files[0] == nil || files[1] == nil || len(files[0])+len(files[1])+len(files[2]) > 128<<20 {
-		return nil, bad
-	}
-	if string(q.raw) != api.Hash(files[0])+api.Hash(files[1])+api.Hash(files[2]) {
+	if files[0].Size == 0 || files[1].Size == 0 || string(q.raw) != hashes[0]+hashes[1]+hashes[2] {
 		return nil, bad
 	}
 	ctx, cancel := context.WithTimeout(q, 2*time.Minute)
 	defer cancel()
 	raw, e := fcboard.Convert(ctx, files)
 	if e != nil {
-		return migrationBlock("解析失败，请核对 MySQL 备份、PostgreSQL COPY 备份和冻结资料的格式及控制数"), nil
+		return migrationBlock("解析失败，请核对 MySQL 备份、PostgreSQL COPY 备份和冻结资料的格式及控制数，并检查解压大小和服务器资源"), nil
 	}
 	var converted struct {
 		Snapshot json.RawMessage `json:"snapshot"`
