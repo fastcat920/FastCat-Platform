@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -60,7 +61,29 @@ func main() {
 	container := flag.Bool("container", false, "dedicated container behind a loopback-only port mapping")
 	probeOnly := flag.Bool("probe", false, "probe the local container API and database")
 	checkAgent := flag.String("check-agent", "", "validate both architectures of an offline Agent distribution and exit")
+	reset := flag.Bool("reset-manager", false, "local administrator password reset via stdin")
 	flag.Parse()
+	if *reset {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		input := bufio.NewScanner(os.Stdin)
+		if !input.Scan() {
+			log.Fatal("missing manager email")
+		}
+		addr := input.Text()
+		if !input.Scan() || os.Getenv("FCP_DB") == "" {
+			log.Fatal("missing input or database")
+		}
+		pool, err := pgxpool.New(ctx, os.Getenv("FCP_DB"))
+		if err != nil {
+			log.Fatal("database unavailable")
+		}
+		defer pool.Close()
+		if (&control.Server{DB: pool}).ResetLocalManager(ctx, addr, input.Text()) != nil {
+			log.Fatal("密码重置失败，请检查管理员邮箱、账号状态及密码长度")
+		}
+		return
+	}
 	if *checkAgent != "" {
 		manifests := agentReleases(*checkAgent)
 		if len(manifests) != 2 {

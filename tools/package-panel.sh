@@ -9,7 +9,7 @@ stage=$(mktemp -d "$dest/stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage"/{bin,deploy/control,tools}
 printf '%s\n' "$version" >"$stage/PANEL_VERSION"
-cp tools/stack{.sh,-settings.py,-backup.py} "$stage/tools/"
+cp tools/panel-menu.sh tools/stack{.sh,-settings.py,-backup.py} "$stage/tools/"
 cp deploy/control/{Dockerfile,compose.yaml,compose.gtm.yaml,init.sql,worker.sql,inventory.sql,verify-backup.sh} "$stage/deploy/control/"
 go run ./cmd/contracts -check
 (cd apps/web; test -d node_modules || npm ci --ignore-scripts --no-fund --no-audit; npm run build)

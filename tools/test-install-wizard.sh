@@ -4,6 +4,7 @@ umask 077
 lab=$(mktemp -d)
 trap 'rm -rf "$lab"' EXIT
 cp "${1:-deploy/install-panel.sh}" "$lab/"
+cp "$(dirname "$0")/panel-menu.sh" "$lab/menu"
 cd "$lab"
 export FCP_PANEL_HOME="$lab/sites" PATH="$lab:$PATH"
 unset FCP_PANEL_PUBLIC_KEY FCP_OSS_BOOTSTRAP FCP_PANEL_SOURCE FCP_PANEL_VERSION
@@ -16,6 +17,7 @@ openssl pkey -in secret -pubout -out release.pem
 export FCP_PANEL_KEY_SHA256=$(openssl pkey -pubin -in release.pem -outform DER|sha256sum|cut -d' ' -f1)
 echo '{"oss":{"public_key":"fixture"}}' >bootstrap.json
 mkdir bin tools
+cp menu tools/panel-menu.sh
 echo amd64 >bin/arch
 echo 1.0.0 >PANEL_VERSION
 printf '#!/bin/sh\ntest -s "$2"\n' >bin/fcp-config
@@ -92,4 +94,9 @@ p.write_bytes(original)
 assert run()==0
 assert 'https://new.example.org' in pathlib.Path('sites/demo/identity/document.json').read_text()
 PY
+ln -s "$FCP_PANEL_HOME/demo/fastcat" "$lab/fastcat"
+printf '12\n0\n' | "$lab/fastcat" >menu.log
+grep -q '快猫面板 · demo · 1.0.0' menu.log
+grep -q 'https://new.example.org/#/console' menu.log
+"$lab/fastcat" --help | grep -q reset-manager
 echo QUICK-PASS

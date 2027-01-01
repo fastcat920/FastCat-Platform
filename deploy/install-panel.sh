@@ -228,18 +228,8 @@ mv "$tmp/app" "$release"
 if [[ $op == install ]];then
  cp "$key" "$root/release.pem"
  ln -s "$release" "$root/current"
- cat >"$root/fastcat" <<'SH'
-#!/usr/bin/env bash
-set -eu
-root=$(cd "$(dirname "$0")" && pwd)
-case ${1:-} in
- status|manager|retire-bootstrap|backup|verify-backup|up|down|rollback|agents|build|update-key)
-  exec bash "$root/current/tools/stack.sh" "$1" "${root##*/}" "${@:2}";;
- *) echo 'status | manager | retire-bootstrap | backup | verify-backup ID | up | down | rollback | agents DIR | build | update-key';exit 2;;
-esac
-SH
- chmod 700 "$root/fastcat"
 fi
+if [[ $op == install ]];then install -m 700 "$release/tools/panel-menu.sh" "$root/fastcat";fi
 if ! bash "$release/tools/stack.sh" "$op" "$name";then
  echo "Failed. Retained settings. Inspect $release and $root/fastcat status before retry." >&2
  exit 1
@@ -247,6 +237,15 @@ fi
 if [[ $op == upgrade ]];then
  ln -s "$release" "$tmp/active"
  mv -Tf "$tmp/active" "$root/current"
+fi
+install -m 700 "$release/tools/panel-menu.sh" "$root/.fastcat.next"
+mv -f "$root/.fastcat.next" "$root/fastcat"
+if [[ $EUID == 0 && "$root" == "/opt/fastcat/$name" ]];then
+  mkdir -p /usr/local/bin
+  for link in "/usr/local/bin/fastcat-$name" /usr/local/bin/fastcat;do
+    if [[ ! -e $link && ! -L $link ]];then ln -s "$root/fastcat" "$link";fi
+    if [[ $(readlink "$link" || :) == "$root/fastcat" ]];then echo "管理命令 ${link##*/}";fi
+  done
 fi
 # Wait for the committed manager login without holding the installer lock.
 if [[ -f "$root/current/tools/stack-settings.py" && -s "$root/.local/stacks/$name/api.env" ]];then
@@ -319,6 +318,6 @@ PORTS
    if [[ $auto_https == no ]];then echo "请解析域名并将 $root/Caddyfile.example 合入 Caddy 配置，启用后访问 https://$domain/#/console";fi
  fi
  echo "创建管理员。如需重试请运行 $root/fastcat manager"
- "$root/fastcat" manager
+ bash "$release/tools/stack.sh" manager "$name"
  echo "首次登录后自动停用初始化凭据并备份，可在系统设置 → 数据库备份查看结果。"
 elif [[ $op == install ]];then echo "Create a named administrator: $root/fastcat manager";fi

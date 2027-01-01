@@ -205,6 +205,99 @@ case "$op" in
    if [[ -f "$dir/candidate" ]];then mv "$dir/candidate" "$dir/last-build";fi
    echo "Ready on http://127.0.0.1:$FCP_STACK_PORT"
    ;;
+ logs) compose_stack logs --tail 120 api worker db ;;
+ restart) compose_stack restart api worker;compose_stack up --wait --no-build --no-recreate --wait-timeout 100 api worker ;;
+ reset-manager)
+   [[ -t 0 ]] || exit 2
+   read -rp '管理员邮箱 ' account
+   read -rp '将同时修改会员密码并注销旧会话，继续？[y/N] ' ok
+   [[ "$ok" == [yY] ]] || exit 0
+   read -rsp '新密码（12–72 字节） ' secret;echo
+   read -rsp '再次输入 ' again;echo
+   [[ "$secret" == "$again" ]] || { echo '两次密码不一致';exit 1; }
+   printf '%s\n%s\n' "$account" "$secret" | compose_stack exec -T api /server -reset-manager
+   echo '密码已更新，请重新登录'
+   ;;
+ port)
+   root=${FCP_PANEL_SITE:?}
+   old=$FCP_STACK_PORT
+   read -rp "新本机端口（当前 $old） " port
+   [[ $port =~ ^[1-9][0-9]{3,4}$ ]] && ((port>=1024 && port<=65535)) || { echo '端口需为 1024–65535';exit 2; }
+   [[ $port != "$old" ]] || exit 0
+   python3 -c 'import socket,sys; socket.socket().bind(("127.0.0.1",int(sys.argv[1])))' "$port"
+   caddy="fcp-$name-https"
+   managed=no
+   if docker inspect "$caddy" >/dev/null 2>&1;then
+     [[ $(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/etc/caddy/Caddyfile"}}{{.Source}}{{end}}{{end}}' "$caddy") == "$root/Caddyfile.example" ]] &&
+       grep -Fxq "    reverse_proxy 127.0.0.1:$old" "$root/Caddyfile.example" || { echo 'Caddy 已自定义，请手动调整';exit 1; }
+     managed=yes
+   else echo '请同步修改外部反向代理的上游端口';fi
+   read -rp "切换到 $port 并重建 API？[y/N] " ok
+   [[ $ok == [yY] ]] || exit 0
+   switch_port(){
+     export FCP_STACK_PORT="$1"
+     compose_stack up --no-build --no-deps --wait --wait-timeout 100 api || return 1
+     if [[ $managed == yes ]];then
+       sed "s|^    reverse_proxy 127.0.0.1:$old$|    reverse_proxy 127.0.0.1:$1|" "$dir/proxy.before" > "$root/Caddyfile.example" || return 1
+       docker exec "$caddy" caddy reload --config /etc/caddy/Caddyfile || return 1
+     fi
+     printf '%s\n' "$1" >"$dir/port.tmp" && mv "$dir/port.tmp" "$dir/port"
+   }
+   if [[ $managed == yes ]];then cp "$root/Caddyfile.example" "$dir/proxy.before";fi
+   if ! switch_port "$port";then echo '切换失败，尝试恢复原端口';switch_port "$old";exit 1;fi
+   echo "本机地址 http://127.0.0.1:$port/#/console"
+   ;;
+ restore)
+   [[ -t 0 ]] || exit 2
+   [[ -d "$dir/backups" ]] || { echo '暂无本机备份';exit 1; }
+   find "$dir/backups" -name manifest.json -printf '%TY-%Tm-%Td %TH:%TM  %h\n' | sed 's|  .*/|  |' | sort -r
+   read -rp '输入要恢复的本机备份 ID ' id
+   [[ $id =~ ^backup-[a-zA-Z0-9]{12}$ ]] || exit 2
+   report=$(bash tools/stack.sh verify-backup "$name" "$id")
+   python3 -c 'import json,sys;raise SystemExit(0 if json.load(sys.stdin).get("verified_tables",0)>0 else "缺少完整验证记录")' <<<"$report"
+   echo "已验证备份 $id。账号密码将回到备份时的状态，现有登录将失效。"
+   read -rp "即将停服并替换当前数据，备份之后的变更将不可见。输入 RESTORE $name 确认 " answer
+   [[ $answer == "RESTORE $name" ]] || exit 0
+   pg(){ compose_stack exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d postgres -c "$1"; }
+   suffix=$(openssl rand -hex 6)
+   fresh="restore_$suffix";prior="previous_$suffix"
+   pg "CREATE DATABASE $fresh TEMPLATE template0"
+   pg "REVOKE ALL ON DATABASE $fresh FROM PUBLIC;GRANT CONNECT ON DATABASE $fresh TO fcp_app,fcp_worker"
+   compose_stack exec -T db psql -X -U postgres -v ON_ERROR_STOP=1 -d "$fresh" -c 'REVOKE CREATE ON SCHEMA public FROM PUBLIC;GRANT CREATE,USAGE ON SCHEMA public TO fcp_app;GRANT USAGE ON SCHEMA public TO fcp_worker;'
+   python3 tools/stack-backup.py read "$id" | compose_stack exec -T db pg_restore -U postgres --exit-on-error --single-transaction --no-owner --no-privileges --role=fcp_app -d "$fresh"
+   [[ $(compose_stack exec -T db psql -XqAt -U postgres -d "$fresh" -c "SELECT EXISTS(SELECT FROM staff s JOIN accounts a ON a.id=s.account_id WHERE s.enabled AND s.role='manager' AND NOT a.suspended AND a.closed_at=0)") == t ]] || { echo '备份无可用管理员，停止切换';exit 1; }
+   compose_stack exec -T db psql -Xq -U postgres -v ON_ERROR_STOP=1 -d "$fresh" <<'SQL'
+BEGIN;
+SET ROLE fcp_app;
+DELETE FROM staff_sessions;
+DELETE FROM web_sessions;
+DELETE FROM qr_sessions;
+DELETE FROM identity_challenges;
+DELETE FROM notification_link_tokens;
+UPDATE sessions SET revoked=true WHERE NOT revoked;
+DO $$ BEGIN
+ IF to_regclass('public.fcboard_sessions') IS NOT NULL THEN DELETE FROM fcboard_sessions; END IF;
+END $$;
+COMMIT;
+SQL
+   echo "保留原数据库为 $prior"
+   activate(){
+     compose_stack up --no-build --no-deps --wait --wait-timeout 100 api || return 1
+     compose_stack exec -T db psql -Xq -v ON_ERROR_STOP=1 -U postgres -d fastcat <deploy/control/worker.sql || return 1
+     compose_stack up --no-build --no-deps --wait --wait-timeout 100 worker
+   }
+   trap 'echo "恢复中断，请检查数据库及服务状态" >&2; exit 1' INT TERM
+   if ! compose_stack stop worker api;then activate;exit 1;fi
+   if ! bash tools/stack.sh backup "$name";then activate;exit 1;fi
+   if ! pg "BEGIN;ALTER DATABASE fastcat RENAME TO $prior;ALTER DATABASE $fresh RENAME TO fastcat;COMMIT";then activate;exit 1;fi
+   if ! activate;then
+     echo '恢复后启动失败，正在切回原数据库'
+     compose_stack stop worker api
+     pg "BEGIN;ALTER DATABASE fastcat RENAME TO $fresh;ALTER DATABASE $prior RENAME TO fastcat;COMMIT"
+     activate;exit 1
+   fi
+   echo "已恢复 $id，原数据库保留为 $prior"
+   ;;
  status) compose_stack ps ;;
  backup)
    mkdir -p "$dir/backups"
