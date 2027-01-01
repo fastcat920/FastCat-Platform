@@ -13,5 +13,12 @@ export function mountCloud(
   request: (action: string, data: unknown) => Promise<unknown>,
   go: (target: 'managed' | 'servers' | 'cloudflare' | 'alerts', id: string) => void,
   selected?: string,
-  place?: { region?: string; project?: string; instance?: string; page?: number },
+  place?: {
+    legacy?: boolean
+    filter?: string
+    region?: string
+    project?: string
+    instance?: string
+    page?: number
+  },
 ): { beforeLeave: () => boolean | Promise<boolean>; dispose: () => void }

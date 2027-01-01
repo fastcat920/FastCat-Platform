@@ -391,11 +391,11 @@ export class API {
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 60000)
   }
-  async previewMigration<T>(panel: File, devices: File, extra?: File): Promise<T> {
+  async previewMigration<T>(panel: File, devices?: File, extra?: File): Promise<T> {
     const path = '/v1/admin/migration/preview'
     const form = new FormData()
     form.set('panel', panel)
-    form.set('devices', devices)
+    if (devices) form.set('devices', devices)
     if (extra) form.set('extra', extra)
     const hashes = []
     for (const file of [panel, devices, extra]) {

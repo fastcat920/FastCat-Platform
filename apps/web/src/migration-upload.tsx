@@ -12,6 +12,7 @@ type Report = {
 }
 type Pending = { id: string; expires: number; checks: number; report: Report }
 type Status = {
+  data_only?: boolean
   enabled: boolean
   legacy: boolean
   events?: { action: string; at: string; outcome: string }[]
@@ -47,7 +48,7 @@ function Summary({ r }: { r: Report }) {
       <span>权限组 {r.groups ?? 0}</span>
       <span>设备 {r.legacy_devices ?? 0}</span>
       <span>订单 {r.orders ?? 0}</span>
-      <span>旧节点 {r.legacy_nodes ?? 0}</span>
+      {!!r.legacy_nodes && <span>旧节点 {r.legacy_nodes}</span>}
     </div>
   )
 }
@@ -69,6 +70,7 @@ function Review({
   submit: (file: File) => void
 }) {
   const [error, setError] = useState('')
+  const only = counts.data_only === '1'
   const money = (n: string) => n.padStart(3, '0').replace(/(..)$/, '.$1')
   return (
     <form
@@ -109,20 +111,25 @@ function Review({
         )
       }}
     >
-      <h3>双库初检 · 尚未写入</h3>
+      <h3>{only ? '数据初检' : '双库初检'} · 尚未写入</h3>
       <div className="migrationSummary">
         <span>用户 {counts.v2_user}</span>
         <span>设备 {counts.dg_devices}</span>
         <span>套餐 {counts.v2_plan}</span>
         <span>权限组 {counts.v2_server_group}</span>
-        <span>节点 {counts.nodes}</span>
+        {!only && <span>节点 {counts.nodes}</span>}
         <span>订单 {counts.v2_order}</span>
         <span>余额 ¥{money(counts.balance)}</span>
         <span>佣金 ¥{money(counts.commission_balance)}</span>
         <span>上传 {counts.u} B</span>
         <span>下载 {counts.d} B</span>
       </div>
-      <p>以上统计来自上传文件。请与旧系统对账。双库模式不导入未验证的业务会话，部分用户需重新登录。</p>
+      <p>
+        以上统计来自上传文件。请与旧系统对账。
+        {only
+          ? '不迁入旧登录状态，用户需在新客户端重新登录。'
+          : '双库模式不导入未验证的业务会话，部分用户需重新登录。'}
+      </p>
       {Number(counts.missing_hosts) > 0 && (
         <div>
           <p>
@@ -170,13 +177,16 @@ function Review({
             <input name="rate" type="number" required min="0" max="100" step="1" />
           </label>
         </div>
-        {Object.entries(checks).map(([key, text]) => (
-          <p key={key}>
-            <label>
-              <input type="checkbox" required name={key} /> {text}
-            </label>
-          </p>
-        ))}
+        {Object.entries(checks)
+          .filter(([k]) => !only || k !== 'no_replay')
+          .map(([key, text]) => (
+            <p key={key}>
+              <label>
+                <input type="checkbox" required name={key} />{' '}
+                {only && key === 'frozen' ? '已确认备份时间和源库停写状态' : text}
+              </label>
+            </p>
+          ))}
         <button type="submit" className="primary">
           核对并生成迁移预览
         </button>
@@ -214,7 +224,7 @@ export function MigrationUpload({ done }: { done: () => void }) {
     try {
       const reply =
         action === 'preview'
-          ? await api.previewMigration<Result>(files[0]!, files[1]!, supplement ?? files[2])
+          ? await api.previewMigration<Result>(files[0]!, files[1], supplement ?? files[2])
           : await api.request<Result>('/v1/admin/migration/' + action, { id: pending?.id })
       show(reply)
       if (reply.review) {
@@ -254,13 +264,17 @@ export function MigrationUpload({ done }: { done: () => void }) {
         {data && !pending && (
           <>
             <p className="caption">
-              从同一停写时间点导出两份备份。支持 .sql、.sql.gz 或分库 JSON，上传合计不超过 256
-              MiB，解压后每份 SQL 上限 2 GiB，JSON 上限 64 MiB。旧设备服务暂时保留。
+              {data.data_only
+                ? '只需上传面板库。设备库可选，用于迁入历史设备及独立设备限制。旧节点、入口和登录会话不导入，无需提供旧网关密钥或入口清单。'
+                : '从同一停写时间点导出两份备份。'}
+              支持 .sql、.sql.gz 或分库 JSON，上传合计不超过 256 MiB，解压后每份 SQL 上限 2 GiB，JSON
+              上限 64 MiB。
             </p>
             <div className="migrationFiles">
               {fields.map(([title, description], i) => (
                 <label key={title}>
                   {title}
+                  {data.data_only && i === 1 ? '（可选）' : ''}
                   <small>{description}</small>
                   <input
                     type="file"
@@ -271,20 +285,22 @@ export function MigrationUpload({ done }: { done: () => void }) {
                 </label>
               ))}
             </div>
-            <details>
-              <summary>高级设置 · 冻结资料 JSON{files[2] ? '（已选择）' : ''}</summary>
-              <p>有独立对账文件、已验证会话或历史批次时，上传完整冻结资料并按原流程校验。</p>
-              <label>
-                冻结资料{' '}
-                <input
-                  type="file"
-                  disabled={busy}
-                  accept=".json"
-                  onChange={(e) => selectFile(2, e.target.files?.[0])}
-                />
-              </label>
-            </details>
-            {data.enabled && (
+            {!data.data_only && (
+              <details>
+                <summary>高级设置 · 冻结资料 JSON{files[2] ? '（已选择）' : ''}</summary>
+                <p>有独立对账文件、已验证会话或历史批次时，上传完整冻结资料并按原流程校验。</p>
+                <label>
+                  冻结资料{' '}
+                  <input
+                    type="file"
+                    disabled={busy}
+                    accept=".json"
+                    onChange={(e) => selectFile(2, e.target.files?.[0])}
+                  />
+                </label>
+              </details>
+            )}
+            {!data.data_only && data.enabled && (
               <p>
                 {data.legacy
                   ? '旧客户端兼容接口已启用，请确保只有一套设备服务在写入。'
@@ -295,10 +311,16 @@ export function MigrationUpload({ done }: { done: () => void }) {
               <p>迁移尚未启用，可初检备份。执行迁移前需在服务端配置迁移密钥、旧网关密钥和兼容期限。</p>
             )}
             {!data.converter && <p role="alert">服务器缺少 Python 3，无法解析备份。</p>}
-            {(!files[0] || !files[1]) && (
+            {(!files[0] || (!data.data_only && !files[1])) && (
               <p role="status">
                 请选择
-                {!files[0] && !files[1] ? '面板和设备数据库' : !files[0] ? '面板数据库' : '设备数据库'}
+                {data.data_only
+                  ? '面板数据库'
+                  : !files[0] && !files[1]
+                    ? '面板和设备数据库'
+                    : !files[0]
+                      ? '面板数据库'
+                      : '设备数据库'}
                 备份。
               </p>
             )}
@@ -313,7 +335,9 @@ export function MigrationUpload({ done }: { done: () => void }) {
             ) : (
               <button
                 className="primary"
-                disabled={busy || !files[0] || !files[1] || large || !data.converter}
+                disabled={
+                  busy || !files[0] || (!data.data_only && !files[1]) || large || !data.converter
+                }
                 onClick={() => run('preview')}
               >
                 {busy ? '正在解析备份…' : '检查兼容性并预览'}
@@ -351,7 +375,7 @@ export function MigrationUpload({ done }: { done: () => void }) {
             </p>
             <label>
               <input type="checkbox" checked={confirm} onChange={(e) => accept(e.target.checked)} />{' '}
-              {staged ? '已核对结果，确认提交到当前数据库' : '已备份目标库，并暂停旧面板和设备网关写入'}
+              {staged ? '已核对结果，确认提交到当前数据库' : '已备份目标库，并暂停源库写入'}
             </label>
             <div className="migrationSummary">
               <button disabled={busy} onClick={() => run('rollback')}>

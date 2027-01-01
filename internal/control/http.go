@@ -288,10 +288,12 @@ func (s *Server) Register(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/admin/plans/sort", s.wrap(s.sortRecords, "admin"))
 	m.HandleFunc("POST /v1/admin/lines/sort", s.wrap(s.sortRecords, "admin"))
 	m.HandleFunc("POST /v1/admin/orders/assign", s.wrap(s.assignOrder, "admin"))
-	m.HandleFunc("GET /v1/admin/legacy-nodes", s.wrap(s.legacyCatalog, "admin"))
-	m.HandleFunc("POST /v1/admin/legacy-nodes", s.wrap(s.legacySave, "admin"))
-	m.HandleFunc("GET /v1/admin/legacy-config", s.wrap(s.legacySettings, "admin"))
-	m.HandleFunc("POST /v1/admin/legacy-config", s.wrap(s.legacySettings, "admin"))
+	if !s.FCBoard.dataOnly() {
+		m.HandleFunc("GET /v1/admin/legacy-nodes", s.wrap(s.legacyCatalog, "admin"))
+		m.HandleFunc("POST /v1/admin/legacy-nodes", s.wrap(s.legacySave, "admin"))
+		m.HandleFunc("GET /v1/admin/legacy-config", s.wrap(s.legacySettings, "admin"))
+		m.HandleFunc("POST /v1/admin/legacy-config", s.wrap(s.legacySettings, "admin"))
+	}
 	m.HandleFunc("GET /v1/admin/migration/status", s.wrap(s.migrationStatus, "admin"))
 	m.HandleFunc("POST /v1/admin/migration/preview", s.wrap(s.migrationPreview, "admin"))
 	for _, action := range []string{"stage", "commit", "rollback"} {

@@ -152,13 +152,14 @@ function Issue({ registry, close }: { registry: Registry; close: () => void }) {
 export function Releases({ config = false }: { config?: boolean }) {
   const { target, visit } = useSpace()
   const { api } = useApp()
+  const { can } = useSpace()
   const tabs = {
     basic: '基础设置',
     routing: '分流规则',
     api: 'API 地址',
     targets: 'OSS 发布目标',
     history: '发布历史',
-    legacy: '旧版客户端兼容',
+    ...(can('legacyNodes') ? { legacy: '旧版客户端兼容' } : {}),
   }
   const tab = Object.keys(tabs).find((k) => k === target.filter) || 'basic'
   if (config && api.staff?.role !== 'manager') return <p>仅管理员可发布客户端配置。</p>

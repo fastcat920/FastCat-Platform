@@ -25,6 +25,24 @@ try {
   await btn('登录').click()
   await p.locator('.adminContent[aria-label="工作概览"]').waitFor()
   await btn('网络管理').click()
+  const statusPath = web + '/v1/admin/migration/status'
+  await p.route(statusPath, (r) =>
+    r.fulfill({ json: { enabled: true, converter: true, data_only: true } }),
+  )
+  await btn('数据迁移').click()
+  await p.getByText(/只需上传面板库/).waitFor()
+  assert.equal(await p.getByText(/高级设置 · 冻结资料/).count(), 0)
+  await p
+    .locator('.migrationFiles input')
+    .first()
+    .setInputFiles({
+      name: 'panel.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from('{"v2_user":[]}'),
+    })
+  assert.ok(await btn('检查兼容性并预览').isEnabled())
+  await p.unroute(statusPath)
+  await btn('节点管理').click()
   await btn('数据迁移').click()
   await p.getByText(/暂无迁入的权限组/).waitFor()
   const inputs = p.locator('.migrationFiles input')

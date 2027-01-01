@@ -132,14 +132,25 @@ func main() {
 		defer pool.Close()
 		backend = pool
 		s := &control.Server{BootstrapManagerOnly: true, AgentReleases: releases, DB: pool, Admin: os.Getenv("FCP_ADMIN"), Key: ed25519.NewKeyFromSeed(seed)}
-		if key := os.Getenv("FCP_FCBOARD_KEY_HEX"); key != "" {
+		if os.Getenv("FCP_FCBOARD_SERVE_LEGACY") != "1" {
+			s.EnableDataImport()
+			// Preserve previously imported password verifiers after retiring the gateway.
+			if key := os.Getenv("FCP_FCBOARD_KEY_HEX"); key != "" {
+				k, err := hex.DecodeString(key)
+				if err != nil || len(k) != 32 {
+					log.Fatal("invalid existing FCBoard import key")
+				}
+				s.FCBoard.Key = k
+			}
+		} else {
+			key := os.Getenv("FCP_FCBOARD_KEY_HEX")
 			k, err := hex.DecodeString(key)
 			gateway, ge := hex.DecodeString(os.Getenv("FCP_FCBOARD_GATEWAY_KEY_HEX"))
 			until, ue := strconv.ParseInt(os.Getenv("FCP_FCBOARD_UNTIL"), 10, 64)
 			if err != nil || ge != nil || ue != nil || len(k) != 32 || len(gateway) < 32 || bytes.Equal(k, gateway) || until <= 0 {
 				log.Fatal("invalid FCBoard migration configuration")
 			}
-			s.MigrationOnly = os.Getenv("FCP_FCBOARD_SERVE_LEGACY") != "1"
+
 			s.FCBoard = &control.FCBoardBridge{Key: k, GatewayKey: gateway, Until: until, RequireSettings: true}
 			if dir := os.Getenv("FCP_FCBOARD_RUNTIME"); dir != "" && !s.MigrationOnly {
 				if err := s.FCBoard.LoadLegacyRuntime(dir); err != nil {

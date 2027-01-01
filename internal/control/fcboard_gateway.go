@@ -84,7 +84,7 @@ func (job *fcImport) importGateway() error {
 	if g == nil {
 		return nil
 	}
-	if !job.bridge.hasGateway() || g.Users == nil || g.Devices == nil || g.Sessions == nil || job.data.Rights == nil {
+	if (!job.bridge.hasGateway() && !job.bridge.dataOnly()) || g.Users == nil || g.Devices == nil || g.Sessions == nil || job.data.Rights == nil {
 		job.report.issue(0, "gateway_scope_incomplete")
 		return nil
 	}
@@ -116,7 +116,7 @@ func (job *fcImport) importGateway() error {
 				continue
 			}
 			job.report.DeviceOverrides++
-		} else if v.Plan != 0 && v.Devices != limit {
+		} else if !job.bridge.dataOnly() && v.Plan != 0 && v.Devices != limit {
 			job.report.issue(n, "gateway_cached_limit_mismatch")
 			continue
 		}

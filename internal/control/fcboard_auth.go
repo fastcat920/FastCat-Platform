@@ -58,7 +58,7 @@ func (b *FCBoardBridge) checkPassword(uid string, stored []byte, password string
 		cost, e := bcrypt.Cost(stored)
 		return cost, e == nil && bcrypt.CompareHashAndPassword(stored, []byte(password)) == nil
 	}
-	if !rekey || !b.enabled() || password == "" {
+	if !rekey || (!b.enabled() && !b.dataOnly()) || password == "" {
 		return 0, false
 	}
 	var v fcVerifier

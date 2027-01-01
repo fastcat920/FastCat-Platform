@@ -15,7 +15,7 @@ type Group = {
 function status(g: Group) {
   if (!g.rates.length) return '待配置'
   if (g.ready !== g.rates.length) return '有节点不可用'
-  if (g.rates.join() !== g.old_rates.join()) return '数量或倍率待核对'
+  if (g.old_rates.length && g.rates.join() !== g.old_rates.join()) return '数量或倍率待核对'
   return '节点可用'
 }
 function rates(list: number[]) {
@@ -24,7 +24,7 @@ function rates(list: number[]) {
   return Array.from(counts, ([rate, n]) => n + ' 个 × ' + rate / 10000 + ' 倍').join('、')
 }
 export default function Migration() {
-  const { visit } = useSpace()
+  const { visit, can } = useSpace()
   const { data, message, loading, refresh } = useLoad<Group[]>('/v1/admin/migration/groups', 30000, true)
   return (
     <div className="stack">
@@ -38,8 +38,7 @@ export default function Migration() {
         }
       >
         <p className="caption">
-          权限组随旧平台数据自动迁入，保留套餐、用户授权和旧版节点关联。新建 FCP
-          节点时直接选择迁入的权限组。
+          权限组随旧平台数据自动迁入，保留套餐和用户授权。新建 FCP 节点时直接选择迁入的权限组。
         </p>
         {message}
         {data && !data.length && <p>暂无迁入的权限组，无需预先建组或导入映射文件。</p>}
@@ -48,7 +47,7 @@ export default function Migration() {
             <div className="migrationSummary">
               已迁入 {data.length} 组 · 待处理 {data.filter((g) => status(g) !== '节点可用').length} 组
               <button onClick={() => visit('permissions')}>权限组管理</button>
-              <button onClick={() => visit('legacyNodes')}>核对旧版节点</button>
+              {can('legacyNodes') && <button onClick={() => visit('legacyNodes')}>核对旧版节点</button>}
               <button className="primary" onClick={() => visit('lines')}>
                 节点管理
               </button>
@@ -60,7 +59,7 @@ export default function Migration() {
                     {[
                       '权限组',
                       '关联套餐',
-                      '旧版节点（已展示）',
+                      ...(can('legacyNodes') ? ['旧版节点（已展示）'] : []),
                       'FCP 节点（可用 / 授权）',
                       '核对状态',
                     ].map((v) => (
@@ -76,7 +75,7 @@ export default function Migration() {
                         <small>原 ID {g.legacy_id}</small>
                       </td>
                       <td>{g.plans}</td>
-                      <td>{rates(g.old_rates) || '—'}</td>
+                      {can('legacyNodes') && <td>{rates(g.old_rates) || '—'}</td>}
                       <td>
                         {g.ready} / {g.rates.length}
                         <small>{rates(g.rates)}</small>

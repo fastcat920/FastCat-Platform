@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -200,7 +201,7 @@ func fcAccessDrift(ctx context.Context, tx pgx.Tx, src string) (int64, error) {
 func fcComplete(x *FCBoardSnapshot) bool {
 	return x != nil && x.Version == 1 && fcName.MatchString(x.Source) && x.Captured > 0 && len(x.Users) > 0 && x.Sessions != nil &&
 		x.Rights != nil && len(x.Rights.Groups) > 0 && len(x.Rights.Members) == len(x.Users) && x.Finance != nil &&
-		len(x.Finance.Wallets) == len(x.Users) && len(x.Nodes) > 0 && x.Traffic != nil && x.Gateway != nil && x.Community != nil &&
+		len(x.Finance.Wallets) == len(x.Users) && (len(x.Nodes) > 0 || (x.DataOnly && x.Handoff != nil && x.Handoff.Direct && strings.HasPrefix(x.Source, "fcboard-data-"))) && x.Traffic != nil && x.Gateway != nil && x.Community != nil &&
 		x.Handoff != nil && x.Source == x.Handoff.Source && x.Captured == x.Handoff.Captured && x.Handoff.Control != nil
 }
 

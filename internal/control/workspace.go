@@ -43,6 +43,9 @@ func (s *Server) workspaceRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /v1/admin/device-trends", s.wrap(s.deviceTrends, "admin"))
 	m.HandleFunc("GET /v1/admin/navigation", s.wrap(func(q *request) (any, error) {
 		pages := workspacePages(q.staff)
+		if s.FCBoard.dataOnly() {
+			pages = slices.DeleteFunc(pages, func(p string) bool { return p == "legacyNodes" })
+		}
 		if q.seatOnly {
 			pages = []string{"overview", "desk"}
 		}

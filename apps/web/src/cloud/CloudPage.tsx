@@ -28,7 +28,8 @@ export default function CloudPage({
   const { api, reload } = useApp()
   const changed = useRef(reload)
   changed.current = reload
-  const { target, visit, protect } = useSpace()
+  const { target, visit, protect, can } = useSpace()
+  const legacy = can('legacyNodes')
   const host = useRef<HTMLDivElement>(null)
   const navigate = useRef(visit)
   navigate.current = visit
@@ -73,7 +74,7 @@ export default function CloudPage({
             ? navigate.current('servers', { filter: 'cloud', account: id })
             : navigate.current(route === 'servers' ? 'cloudHosts' : 'cf', { id }),
       target.id,
-      systemTargets ? { ...target, filter: 'systemTargets' } : target,
+      { ...target, legacy, filter: systemTargets ? 'systemTargets' : target.filter },
     )
     protect(controller.beforeLeave)
     return () => {
@@ -84,7 +85,7 @@ export default function CloudPage({
       controller.dispose()
       shadow.replaceChildren()
     }
-  }, [page, api, protect, target, systemTargets])
+  }, [page, api, protect, target, systemTargets, legacy])
   return (
     <>
       <div key="cloud" className="cloudResources" ref={host} />

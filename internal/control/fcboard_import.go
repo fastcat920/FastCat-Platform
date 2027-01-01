@@ -21,10 +21,22 @@ import (
 //go:embed fcboard.sql
 var fcboardSchema string
 
-// FCBoardBridge requires explicit configuration. Enabling legacy HTTP routes
+// EnableDataImport uses a platform-specific key, never the old gateway secret.
+func (s *Server) EnableDataImport() {
+	mac := hmac.New(sha256.New, s.Key.Seed())
+	mac.Write([]byte("fastcat/fcboard/data-import/v1"))
+	s.FCBoard = &FCBoardBridge{DataOnly: true, Key: mac.Sum(nil)}
+	s.MigrationOnly = true
+}
+
+func (b *FCBoardBridge) dataOnly() bool  { return b != nil && b.DataOnly && len(b.Key) == 32 }
+func (b *FCBoardBridge) canImport() bool { return b.dataOnly() || b.hasGateway() }
+
+// FCBoardBridge requires explicit configuration for legacy traffic. Enabling legacy HTTP routes
 // is a separate decision from permitting the import.
 type FCBoardBridge struct {
 	Key             []byte
+	DataOnly        bool
 	GatewayKey      []byte
 	Until           int64
 	Payments        map[string]FCBoardEPay
@@ -41,6 +53,7 @@ func (b *FCBoardBridge) enabled() bool {
 }
 
 type FCBoardSnapshot struct {
+	DataOnly  bool              `json:"data_only,omitempty"`
 	Handoff   *FCBoardHandoff   `json:"handoff,omitempty"`
 	Community *FCBoardCommunity `json:"community,omitempty"`
 	Version   int               `json:"version"`
@@ -167,7 +180,7 @@ type fcImport struct {
 
 func (s *Server) ImportFCBoard(ctx context.Context, data *FCBoardSnapshot, commit bool) (FCBoardReport, error) {
 	var report FCBoardReport
-	if !s.FCBoard.enabled() || data == nil || data.Version != 1 || !fcName.MatchString(data.Source) ||
+	if (!s.FCBoard.enabled() && !s.FCBoard.dataOnly()) || data == nil || data.Version != 1 || !fcName.MatchString(data.Source) ||
 		data.Captured <= 0 || data.Captured > time.Now().Unix()+60 || len(data.Users) == 0 {
 		return report, errors.New("invalid snapshot metadata or inactive migration bridge")
 	}
@@ -188,6 +201,9 @@ func (s *Server) ImportFCBoard(ctx context.Context, data *FCBoardSnapshot, commi
 
 func (s *Server) stageFCBoard(ctx context.Context, tx pgx.Tx, data *FCBoardSnapshot) (FCBoardReport, error) {
 	var report FCBoardReport
+	if data.DataOnly != s.FCBoard.dataOnly() || data.DataOnly && (len(data.Nodes) != 0 || len(data.Sessions) != 0 || data.Gateway == nil || len(data.Gateway.Sessions) != 0 || data.Handoff == nil || !data.Handoff.Direct) {
+		return report, ErrFCBoardConflict
+	}
 	fingerprint, err := s.FCBoard.snapshotStamp(data)
 	if err != nil {
 		return report, err

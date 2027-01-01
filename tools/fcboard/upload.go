@@ -30,6 +30,12 @@ type Input struct {
 }
 
 func Convert(ctx context.Context, files []Input) ([]byte, error) {
+	return convert(ctx, files, "m.main()")
+}
+func ConvertData(ctx context.Context, files []Input) ([]byte, error) {
+	return convert(ctx, files, "m.main(data_only=True)")
+}
+func convert(ctx context.Context, files []Input, entry string) ([]byte, error) {
 	var parts []io.Reader
 	for _, file := range files {
 		parts = append(parts, bytes.NewReader(binary.BigEndian.AppendUint32(nil, file.Size)))
@@ -47,7 +53,7 @@ func Convert(ctx context.Context, files []Input) ([]byte, error) {
 		literal, _ := json.Marshal(string(data))
 		code.WriteString("m=sys.modules['" + name + "']=types.ModuleType('" + name + "')\nexec(" + string(literal) + ",m.__dict__)\n")
 	}
-	code.WriteString("m.main()")
+	code.WriteString(entry)
 	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-c", code.String())
 	cmd.Env = []string{"LC_ALL=C", "PYTHONUTF8=1"}
 	cmd.Stdin = io.MultiReader(parts...)

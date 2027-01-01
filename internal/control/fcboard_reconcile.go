@@ -27,7 +27,7 @@ type FCBoardReconciliation struct {
 
 func (s *Server) ReconcileFCBoard(ctx context.Context, x *FCBoardSnapshot) (FCBoardReconciliation, error) {
 	var report FCBoardReconciliation
-	if !s.FCBoard.enabled() || !fcComplete(x) {
+	if (!s.FCBoard.enabled() && !s.FCBoard.dataOnly()) || !fcComplete(x) {
 		return report, errors.New("complete rehearsal snapshot required")
 	}
 	stamp, e := s.FCBoard.snapshotStamp(x)
@@ -207,7 +207,9 @@ func (r *fcReadback) accounts(x *FCBoardSnapshot, b *FCBoardBridge) {
 		if v.Override != nil {
 			limits[v.User] = *v.Override
 		} else {
-			limits[v.User] = v.Devices
+			if !b.dataOnly() {
+				limits[v.User] = v.Devices
+			}
 		}
 	}
 	for _, v := range x.Rights.Members {

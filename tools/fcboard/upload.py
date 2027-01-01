@@ -247,11 +247,12 @@ def terms(old, settings, cut, review):
     return result
 
 
-def automatic(old, dg, settings, review, hashes):
+def automatic(old, dg, settings, review, hashes, data_only=False):
     from totals import measure
     counts = review_counts(old,dg)
     counts.update(panel_sha256=hashes[0],devices_sha256=hashes[1])
     pool = old['v2_node_entry_pool']
+    if data_only: counts['data_only']='1'
     required = {str(r['id']) for r in pool if not r.get('host')}
     counts['missing_hosts'] = str(len(required))
     if not review:
@@ -269,7 +270,8 @@ def automatic(old, dg, settings, review, hashes):
         return dict(blocked='请填写实际停写时间，不能晚于服务器当前时间。')
     if review['counts'] != counts:
         return dict(blocked='备份与初检结果不一致，请重新选择文件。')
-    ensure(all(review[k] is True for k in ('frozen','settled','no_replay','checked')))
+    ensure(all(review[k] is True for k in ('frozen','settled','checked')))
+    ensure(data_only or review['no_replay'] is True)
     ensure(integer(review,'reset') in (0,1,2,4) and integer(review,'rate') <= 100
            and type(review['all_orders']) is bool)
     # Only a hard cutover with no old batches capable of replay is eligible.
@@ -280,17 +282,36 @@ def automatic(old, dg, settings, review, hashes):
                policy=dict(timezone='Asia/Shanghai',currency='CNY',reset_traffic_method=review['reset']),
                opening_balances=openings(old),verified_sessions=[],traffic_barriers=barriers,
                referral_terms=terms(old,settings,cut,review))
+    if data_only:
+        raw['source']='fcboard-data-'+str(cut)
+        for user in raw['v2_user']:
+            user['token']=None
+        controls=measure(raw)
+        for key in NETWORK:
+            raw.pop(key,None)
+        from normalize import normalize
+        snapshot=normalize(raw)
+        snapshot['data_only']=True
+        snapshot['handoff']=dict(source=raw['source'],captured=cut,direct_groups=True,groups=[],control=controls)
+        return dict(snapshot=snapshot)
     return dict(snapshot=direct(raw,measure(raw)))
 
 
-def assemble(old, dg, info, hashes):
+def assemble(old, dg, info, hashes, data_only=False):
+    if data_only:
+        ensure(not info or set(info)=={'review'})
+        for key in OPTIONAL_NETWORK:
+            old.pop(key,None)
+        for key in NETWORK:
+            old[key]=[]
+        dg['dg_sessions']=[]
     settings = {k:old.pop(k) for k in SETTINGS if k in old}
     if not info or set(info) == {'review'}:
         ensure(set(old)<=TABLES|OPTIONAL_NETWORK and set(dg)<=GATEWAY)
         missing = sorted((TABLES-set(old))|(GATEWAY-set(dg)))
         if missing:
             return dict(missing=missing, counts={k:len(v) for k,v in {**old,**dg}.items()})
-        return automatic(old,dg,settings,info.get('review'),hashes)
+        return automatic(old,dg,settings,info.get('review'),hashes,data_only)
 
     ensure(set(old)<=TABLES|OPTIONAL_NETWORK and set(dg)<=GATEWAY and set(info)<=EXTRA|{'entry_hosts'})
     missing=sorted((TABLES-set(old))|(GATEWAY-set(dg))|(EXTRA-set(info)))
@@ -300,7 +321,7 @@ def assemble(old, dg, info, hashes):
     return dict(snapshot=direct({**old,**dg,**info},controls))
 
 
-def main():
+def main(data_only=False):
     inputs=[]
     hashes=[]
     for parser in (mysql, postgres, None):
@@ -309,10 +330,13 @@ def main():
         size = int.from_bytes(header, 'big')
         ensure(size <= UPLOAD_LIMIT)
         frame = Frame(sys.stdin.buffer, size)
-        inputs.append({} if not parser and not size else parse_file(frame, parser))
+        if data_only and parser is postgres and not size:
+            inputs.append({key:[] for key in GATEWAY})
+        else:
+            inputs.append({} if not parser and not size else parse_file(frame, parser))
         ensure(frame.remaining == 0)
         hashes.append(frame.digest.hexdigest())
-    json.dump(assemble(*inputs,hashes),sys.stdout,allow_nan=False,separators=(',',':'))
+    json.dump(assemble(*inputs,hashes,data_only),sys.stdout,allow_nan=False,separators=(',',':'))
 
 
 if __name__=='__main__':

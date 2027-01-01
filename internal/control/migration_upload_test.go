@@ -12,8 +12,25 @@ import (
 )
 
 func TestFCBoardHandoffUploadedDatabases(t *testing.T) {
-	f := migrationFixture(t)
-	f.svc.FCBoard.GatewayKey = secureRandom(40)
+	for _, mode := range []string{"legacy", "data", "panel"} {
+		t.Run(mode, func(t *testing.T) { testUploaded(t, mode) })
+	}
+}
+func testUploaded(t *testing.T, mode string) {
+	f := migrationFixtureMode(t, mode != "legacy")
+	if mode == "legacy" {
+		f.svc.FCBoard.GatewayKey = secureRandom(40)
+	}
+	if mode != "legacy" {
+		var status struct {
+			Enabled bool
+			Only    bool `json:"data_only"`
+		}
+		must(t, f.admin.Do(t.Context(), "GET", "/v1/admin/migration/status", nil, &status))
+		if !status.Enabled || !status.Only {
+			t.Fatal("data import not enabled")
+		}
+	}
 	ctx := t.Context()
 	data, e := exec.Command("python3", "-B", "-c", `import sys,json
 sys.path.insert(0,'../../tests/migration')
@@ -31,7 +48,7 @@ print(json.dumps(dumps(x)))`).Output()
 		w := multipart.NewWriter(&b)
 		hashes := ""
 		for i, key := range []string{"panel", "devices", "extra"} {
-			if initial && i == 2 {
+			if initial && i == 2 || mode == "panel" && i == 1 {
 				hashes += api.Hash(nil)
 				continue
 			}
@@ -60,7 +77,7 @@ print(json.dumps(dumps(x)))`).Output()
 		must(t, json.NewDecoder(res.Body).Decode(&v))
 		if initial {
 			review = v.Review
-			if review["balance"] != "1500" || review["dg_devices"] != "1" || v.ID != "" {
+			if review["balance"] != "1500" || review["dg_devices"] != map[bool]string{true: "0", false: "1"}[mode == "panel"] || v.ID != "" {
 				t.Fatal("initial inventory", review, v.Blocked)
 			}
 			return ""
@@ -70,11 +87,12 @@ print(json.dumps(dumps(x)))`).Output()
 		}
 		return v.ID
 	}
+	original := files[2]
 	for i, action := range []string{"rollback", "commit"} {
-		if i == 1 {
+		if i == 1 || mode != "legacy" {
 			upload(true)
 			var extra struct{ Captured int64 }
-			must(t, json.Unmarshal([]byte(files[2]), &extra))
+			must(t, json.Unmarshal([]byte(original), &extra))
 			confirmation, err := json.Marshal(map[string]any{"review": map[string]any{
 				"captured": extra.Captured, "reset": 1, "rate": 10, "all_orders": true, "counts": review,
 				"frozen": true, "settled": true, "no_replay": true, "checked": true,
@@ -96,6 +114,11 @@ print(json.dumps(dumps(x)))`).Output()
 		countFC(t, f, "SELECT count(*) FROM fcboard_import", 0)
 		must(t, f.admin.Do(ctx, "POST", "/v1/admin/migration/"+action, payload, nil))
 		countFC(t, f, "SELECT count(*) FROM fcboard_import", int64(i))
+		if mode != "legacy" {
+			countFC(t, f, "SELECT count(*) FROM fcboard_nodes", 0)
+			countFC(t, f, "SELECT count(*) FROM fcboard_sessions", 0)
+			countFC(t, f, "SELECT count(*) FROM fcboard_users WHERE subscription_digest IS NOT NULL", 0)
+		}
 		var status struct {
 			History []any `json:"history"`
 			Events  []any `json:"events"`

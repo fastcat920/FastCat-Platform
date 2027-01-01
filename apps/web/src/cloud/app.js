@@ -689,7 +689,7 @@ export function mountCloud(scope, route, request, go, selected, place = {}) {
   function schemaFields(r) {
     return (
       `<p class="help">拖动 ↕ 或使用上移、下移调整同组顺序。字段顺序同步到完整 JSON 和发布文件；数组排序会改变客户端读取顺序。彻底删除及排序需保存修订后生效。</p>` +
-      `<div class="toolbar config-fold-tools">${Array.isArray(r.content?.gateway_urls) && Array.isArray(r.content?.domains) ? button('填入旧版兼容地址', 'config.legacy') : ''}${button('全部展开', 'tree.expand', { open: 'true' })}${button('全部折叠', 'tree.expand', { open: 'false' })}</div>` +
+      `<div class="toolbar config-fold-tools">${place.legacy && Array.isArray(r.content?.gateway_urls) && Array.isArray(r.content?.domains) ? button('填入旧版兼容地址', 'config.legacy') : ''}${button('全部展开', 'tree.expand', { open: 'true' })}${button('全部折叠', 'tree.expand', { open: 'false' })}</div>` +
       configFields(r.content, r.schema, [], r.field_order || {}) +
       button('添加参数', 'tree.add', { path: '[]' }, 'text', 'plus')
     )

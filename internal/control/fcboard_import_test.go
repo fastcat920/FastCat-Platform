@@ -21,8 +21,16 @@ import (
 
 func migrationFixture(t *testing.T) *fixture {
 	t.Helper()
+	return migrationFixtureMode(t, false)
+}
+func migrationFixtureMode(t *testing.T, only bool) *fixture {
+	t.Helper()
 	f := newFixture(t, time.Minute)
-	f.svc.FCBoard = &control.FCBoardBridge{Key: secureRandom(32), Until: time.Now().Add(7 * 24 * time.Hour).Unix()}
+	if only {
+		f.svc.EnableDataImport()
+	} else {
+		f.svc.FCBoard = &control.FCBoardBridge{Key: secureRandom(32), Until: time.Now().Add(7 * 24 * time.Hour).Unix()}
+	}
 	must(t, f.svc.Migrate(t.Context()))
 	must(t, f.svc.Migrate(t.Context()))
 	mux := http.NewServeMux()

@@ -62,7 +62,7 @@ func (m *migrationSlot) schedule(p *pendingMigration, d time.Duration) {
 }
 func (s *Server) migrationStatus(q *request) (any, error) {
 	_, err := exec.LookPath("python3")
-	result := map[string]any{"enabled": s.FCBoard.hasGateway(), "converter": err == nil}
+	result := map[string]any{"data_only": s.FCBoard.dataOnly(), "enabled": s.FCBoard.canImport(), "converter": err == nil}
 	settings, err := s.readLegacy(q)
 	if err != nil {
 		return nil, err
@@ -130,7 +130,7 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 	files := make([]fcboard.Input, 3)
 	remaining := fcboard.UploadLimit
 	empty := sha256.Sum256(nil)
-	hashes := [3]string{"", "", hex.EncodeToString(empty[:])}
+	hashes := [3]string{"", hex.EncodeToString(empty[:]), hex.EncodeToString(empty[:])}
 	for {
 		part, e := r.NextPart()
 		if e == io.EOF {
@@ -170,12 +170,16 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 		hashes[i] = hex.EncodeToString(h.Sum(nil))
 		files[i].Reader = io.MultiReader(chunks...)
 	}
-	if files[0].Size == 0 || files[1].Size == 0 || string(q.raw) != hashes[0]+hashes[1]+hashes[2] {
+	if files[0].Size == 0 || (!s.FCBoard.dataOnly() && files[1].Size == 0) || string(q.raw) != hashes[0]+hashes[1]+hashes[2] {
 		return nil, bad
 	}
 	ctx, cancel := context.WithTimeout(q, 2*time.Minute)
 	defer cancel()
-	raw, e := fcboard.Convert(ctx, files)
+	convert := fcboard.Convert
+	if s.FCBoard.dataOnly() {
+		convert = fcboard.ConvertData
+	}
+	raw, e := convert(ctx, files)
 	if e != nil {
 		return migrationBlock("解析失败，请核对 MySQL 备份、PostgreSQL COPY 备份和冻结资料的格式及控制数，并检查解压大小和服务器资源"), nil
 	}
@@ -202,7 +206,7 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 	if e != nil || !fcComplete(&x) || !x.Handoff.Direct {
 		return migrationBlock("快照不完整，无法迁移"), nil
 	}
-	if !s.FCBoard.hasGateway() {
+	if !s.FCBoard.canImport() {
 		return migrationBlock("请先在服务端配置独立迁移密钥、旧网关密钥和兼容期限"), nil
 	}
 	report, e := s.ImportFCBoard(ctx, &x, false)
@@ -237,7 +241,7 @@ func (s *Server) migrationAction(q *request) (any, error) {
 		m.clear()
 		return map[string]bool{"rolled_back": true}, nil
 	}
-	if !s.FCBoard.hasGateway() || time.Now().Unix() >= p.Expires {
+	if !s.FCBoard.canImport() || time.Now().Unix() >= p.Expires {
 		m.clear()
 		return nil, bad
 	}
