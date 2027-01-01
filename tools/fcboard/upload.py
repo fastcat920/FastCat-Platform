@@ -1,15 +1,19 @@
 """Read-only conversion of mysqldump data and pg_dump plain COPY records."""
 import datetime
 import gzip
+import hashlib
 import io
 import itertools
 import json
 import re
 import sys
+import time
+from normalize import integer, flag, NODE_KINDS
 
 from normalize import MAX_BYTES, unique, COMMUNITY, FINANCIAL, TRAFFIC, NETWORK, GATEWAY, OPTIONAL_NETWORK
 from line_review import direct
 
+SETTINGS = {"v2_referral_level","v2_referral_setting"}
 TABLES = {k for k in COMMUNITY | FINANCIAL | TRAFFIC | NETWORK if k.startswith('v2_')}
 TABLES.update(('v2_user', 'v2_plan', 'v2_server_group'))
 EXTRA = {'source', 'captured', 'controls', 'verified_sessions', 'opening_balances',
@@ -32,6 +36,7 @@ class Frame(io.RawIOBase):
     """Expose exactly one length-prefixed input, without reading the next."""
     def __init__(self, stream, size):
         self.stream, self.remaining = stream, size
+        self.digest = hashlib.sha256()
 
     def readable(self):
         return True
@@ -41,6 +46,7 @@ class Frame(io.RawIOBase):
             return 0
         n = self.stream.readinto(memoryview(buf)[:self.remaining])
         ensure(n)
+        self.digest.update(memoryview(buf)[:n])
         self.remaining -= n
         return n
 
@@ -98,7 +104,7 @@ def mysql(data):
             current = create[1]
             ensure(current not in columns)
             columns[current] = []
-            if current in TABLES|OPTIONAL_NETWORK:
+            if current in TABLES|OPTIONAL_NETWORK|SETTINGS:
                 result[current] = []
             continue
         match = re.match(r'INSERT INTO `(\w+)`\s*(?:\(([^()]*)\)\s*)?VALUES\s*',line,re.I)
@@ -106,7 +112,7 @@ def mysql(data):
             ensure(not re.match(r'(INSERT|REPLACE|UPDATE|DELETE|LOAD|ALTER TABLE .* ADD COLUMN)\b',line,re.I))
             continue
         table = match[1]
-        if table not in TABLES|OPTIONAL_NETWORK:
+        if table not in TABLES|OPTIONAL_NETWORK|SETTINGS:
             continue
         fields = columns.get(table) if not match[2] else [s.strip(' `') for s in match[2].split(',')]
         ensure(fields and len(fields)==len(set(fields)))
@@ -189,10 +195,94 @@ def postgres(data):
 
 def convert(panel,devices,extra):
     return assemble(parse_file(panel, mysql), parse_file(devices, postgres),
-                    parse_file(extra, None) if extra else {})
+                    parse_file(extra, None) if extra else {},
+                    [hashlib.sha256(data).hexdigest() for data in (panel,devices)])
 
 
-def assemble(old, dg, info):
+def review_counts(old, dg):
+    users = old['v2_user']
+    values = {key:len(rows) for key,rows in {**old,**dg}.items()}
+    for field in ('balance','commission_balance','u','d'):
+        values[field] = sum(integer(u,field) for u in users)
+    values['nodes'] = sum(len(old.get('v2_server_'+kind,[])) for kind in NODE_KINDS)
+    return {key:str(value) for key,value in values.items()}
+
+
+def openings(old):
+    # Start with the first completed posting's before-value. The Go importer
+    # independently replays all entries and compares the final wallet.
+    result = {u['id']:dict(user_id=u['id'], balance=u['balance'],
+                          commission=u['commission_balance']) for u in old['v2_user']}
+    for pocket in ('balance','commission'):
+        seen = set()
+        for row in sorted(old['v2_'+pocket+'_ledger'],key=lambda r:(r['created_at'],r['id'])):
+            uid = row['user_id']
+            if row['status'] == 'completed' and uid not in seen:
+                result[uid][pocket] = integer(row,'balance_before')
+                seen.add(uid)
+    return list(result.values())
+
+
+def terms(old, settings, cut, review):
+    levels = {r['id']:r for r in settings.get('v2_referral_level',[]) if flag(r,'enabled')}
+    initial = max((r for r in levels.values() if r.get('required_invites') == 0
+                   and r.get('required_revenue') == 0),key=lambda r:(r['sort'],r['id']), default=None)
+    configs = settings.get('v2_referral_setting',[])
+    ensure(len(configs) <= 1)
+    enabled = flag(configs[0],'enabled') if configs else 'v2_referral_setting' in settings
+    base = configs[0]['base_commission_rate'] if configs and enabled else review['rate']
+    result = []
+    for u in old['v2_user']:
+        level = levels.get(u.get('referral_level_id'))
+        if u.get('referral_level_expires_at') and u['referral_level_expires_at'] <= cut:
+            level = None
+        if not u.get('referral_level_id') and 'referral_level_id' in u:
+            level = initial
+        discount = max(u.get('discount') or 0, level['member_discount'] if level else 0)
+        rate = (level['commission_rate'] if level else base) if enabled else (u.get('commission_rate') or base)
+        mode = u.get('commission_type',0)
+        ensure(mode in (0,1,2) and 0 <= discount <= 100 and 0 <= rate <= 100)
+        result.append(dict(user_id=u['id'],member_bp=discount*100,referral_bp=rate*100,
+                           all_orders=mode == 1 if mode else review['all_orders']))
+    return result
+
+
+def automatic(old, dg, settings, review, hashes):
+    from totals import measure
+    counts = review_counts(old,dg)
+    counts.update(panel_sha256=hashes[0],devices_sha256=hashes[1])
+    if not review:
+        return dict(review=counts)
+    cut = integer(review,'captured')
+    if not 0 < cut <= int(time.time()):
+        return dict(blocked='请填写实际停写时间，不能晚于服务器当前时间。')
+    if review['counts'] != counts:
+        return dict(blocked='备份与初检结果不一致，请重新选择文件。')
+    ensure(all(review[k] is True for k in ('frozen','settled','no_replay','checked')))
+    ensure(integer(review,'reset') in (0,1,2,4) and integer(review,'rate') <= 100
+           and type(review['all_orders']) is bool)
+    # Only a hard cutover with no old batches capable of replay is eligible.
+    barriers = [dict(node_type=kind,node=n['id'],cut=cut,pending=0,unconfirmed=0,
+                     queues_empty=True,applied=[]) for kind in NODE_KINDS
+                for n in old.get('v2_server_'+kind,[])]
+    raw = dict(**old,**dg,source='fcboard-dual-'+str(cut),captured=cut,
+               policy=dict(timezone='Asia/Shanghai',currency='CNY',reset_traffic_method=review['reset']),
+               opening_balances=openings(old),verified_sessions=[],traffic_barriers=barriers,
+               referral_terms=terms(old,settings,cut,review))
+    return dict(snapshot=direct(raw,measure(raw)))
+
+
+def assemble(old, dg, info, hashes):
+    settings = {k:old.pop(k) for k in SETTINGS if k in old}
+    if not info or set(info) == {'review'}:
+        ensure(set(old)<=TABLES|OPTIONAL_NETWORK and set(dg)<=GATEWAY)
+        missing = sorted((TABLES-set(old))|(GATEWAY-set(dg)))
+        if missing:
+            return dict(missing=missing, counts={k:len(v) for k,v in {**old,**dg}.items()})
+        if any(not row.get('host') for row in old['v2_node_entry_pool']):
+            return dict(blocked='存在加密入口，请通过高级设置提供含已解密入口的冻结资料。')
+        return automatic(old,dg,settings,info.get('review'),hashes)
+
     ensure(set(old)<=TABLES|OPTIONAL_NETWORK and set(dg)<=GATEWAY and set(info)<=EXTRA|{'entry_hosts'})
     missing=sorted((TABLES-set(old))|(GATEWAY-set(dg))|(EXTRA-set(info)))
     if missing:
@@ -203,6 +293,7 @@ def assemble(old, dg, info):
 
 def main():
     inputs=[]
+    hashes=[]
     for parser in (mysql, postgres, None):
         header = sys.stdin.buffer.read(4)
         ensure(len(header) == 4)
@@ -211,7 +302,8 @@ def main():
         frame = Frame(sys.stdin.buffer, size)
         inputs.append({} if not parser and not size else parse_file(frame, parser))
         ensure(frame.remaining == 0)
-    json.dump(assemble(*inputs),sys.stdout,allow_nan=False,separators=(',',':'))
+        hashes.append(frame.digest.hexdigest())
+    json.dump(assemble(*inputs,hashes),sys.stdout,allow_nan=False,separators=(',',':'))
 
 
 if __name__=='__main__':

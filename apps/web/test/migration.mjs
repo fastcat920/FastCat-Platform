@@ -29,7 +29,7 @@ try {
   await p.getByText(/暂无迁入的权限组/).waitFor()
   const inputs = p.locator('.migrationFiles input')
   await inputs.first().waitFor()
-  assert.equal(await inputs.count(), 3)
+  assert.equal(await inputs.count(), 2)
   const preview = btn('检查兼容性并预览')
   assert.ok(await preview.isDisabled())
   for (const [i, doc] of [{ v2_user: [{}] }, { dg_devices: [{}] }].entries())
@@ -40,6 +40,31 @@ try {
     })
   await preview.click()
   await p.getByText(/请补齐以下资料/).waitFor()
+  await p.route(web + '/v1/admin/migration/preview', (r) =>
+    r.fulfill({
+      json: {
+        review: {
+          v2_user: '1',
+          dg_devices: '1',
+          v2_plan: '1',
+          v2_server_group: '1',
+          nodes: '2',
+          v2_order: '3',
+          balance: '1500',
+          commission_balance: '20',
+          u: '23',
+          d: '56',
+        },
+      },
+    }),
+  )
+  await preview.click()
+  await p.getByText('双库初检 · 尚未写入').waitFor()
+  await p.getByText('余额 ¥15.00').waitFor()
+  await inputs.nth(0).setInputFiles([])
+  assert.equal(await p.getByText('双库初检 · 尚未写入').count(), 0)
+  assert.ok(await preview.isDisabled())
+  await p.unroute(web + '/v1/admin/migration/preview')
   const row = { id: 'a', name: '青铜', legacy_id: 2, plans: 1, old_rates: [12500], rates: [], ready: 0 }
   await p.route(web + '/v1/admin/migration/groups', (r) => r.fulfill({ json: [row] }))
   const check = async (title) => {

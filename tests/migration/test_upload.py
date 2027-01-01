@@ -18,7 +18,7 @@ class Upload(unittest.TestCase):
         device="COPY public.dg_users (id, device_limit, created_at) FROM stdin;\nu1\t2\t2024-01-01 00:00:00+00\n\\.\n"
         self.assertEqual(postgres(device)['dg_users'][0]['created_at'],1704067200)
         self.assertRaises(ValueError,postgres,device[:-3])
-        self.assertIn('policy',convert(gzip.compress(panel.encode()),device.encode(),b'')['missing'])
+        self.assertIn('v2_plan',convert(gzip.compress(panel.encode()),device.encode(),b'')['missing'])
 
     def test_stream_limits(self):
         from unittest.mock import patch
@@ -29,6 +29,28 @@ class Upload(unittest.TestCase):
             self.assertIn('missing', convert(panel, gzip.compress(pg), b''))
             self.assertRaises(OverflowError, convert, panel, gzip.compress(pg+b' '), b'')
         self.assertRaises(EOFError, convert, panel, gzip.compress(pg)[:-4], b'')
+
+    def test_review(self):
+        raw = rehearsal()
+        raw['controls'] = raw.pop('handoff')['control']
+        raw['v2_user'][0].update(referral_level_id=4, discount=2, commission_type=2)
+        raw['v2_referral_setting'] = [dict(enabled=1,base_commission_rate=8)]
+        raw['v2_referral_level'] = [dict(id=4,enabled=1,member_discount=5,commission_rate=12)]
+        panel, devices, _ = (s.encode() for s in dumps(raw))
+        counts = convert(panel,devices,b'')['review']
+        review = dict(counts=counts,captured=raw['captured'],reset=1,rate=10,all_orders=True,
+                      frozen=True,settled=True,no_replay=True,checked=True)
+        def submit(**patch):
+            return convert(panel,devices,json.dumps({'review':{**review,**patch}}).encode())
+        for field in ('frozen','settled','no_replay','checked'):
+            self.assertRaises(ValueError,submit,**{field:False})
+        self.assertIn('blocked',submit(counts={**counts,'balance':'0'}))
+        self.assertIn('blocked',convert(panel+b'\n',devices,json.dumps({'review':review}).encode()))
+        snapshot = submit()['snapshot']
+        self.assertEqual(snapshot['sessions'],[])
+        self.assertEqual(snapshot['finance']['wallets'][0]['initial_balance'],1700)
+        term = snapshot['community']['terms'][0]
+        self.assertEqual((term['member_bp'],term['referral_bp'],term['all_orders']),(500,1200,False))
 
     def test_both(self):
         raw=rehearsal()

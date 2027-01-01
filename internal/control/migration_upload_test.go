@@ -25,11 +25,16 @@ print(json.dumps(dumps(x)))`).Output()
 	must(t, e)
 	var files []string
 	must(t, json.Unmarshal(data, &files))
-	upload := func() string {
+	var review map[string]string
+	upload := func(initial bool) string {
 		var b bytes.Buffer
 		w := multipart.NewWriter(&b)
 		hashes := ""
 		for i, key := range []string{"panel", "devices", "extra"} {
+			if initial && i == 2 {
+				hashes += api.Hash(nil)
+				continue
+			}
 			part, e := w.CreateFormFile(key, key+".json")
 			must(t, e)
 			_, e = part.Write([]byte(files[i]))
@@ -50,15 +55,34 @@ print(json.dumps(dumps(x)))`).Output()
 			Blocked string
 			Report  control.FCBoardReport
 			Missing []string
+			Review  map[string]string
 		}
 		must(t, json.NewDecoder(res.Body).Decode(&v))
+		if initial {
+			review = v.Review
+			if review["balance"] != "1500" || review["dg_devices"] != "1" || v.ID != "" {
+				t.Fatal("initial inventory", review, v.Blocked)
+			}
+			return ""
+		}
 		if v.ID == "" || v.Report.Users != 1 {
 			t.Fatalf("preview failed %d %s %v %v", res.StatusCode, v.Blocked, v.Report.Issues, v.Missing)
 		}
 		return v.ID
 	}
 	for i, action := range []string{"rollback", "commit"} {
-		id := upload()
+		if i == 1 {
+			upload(true)
+			var extra struct{ Captured int64 }
+			must(t, json.Unmarshal([]byte(files[2]), &extra))
+			confirmation, err := json.Marshal(map[string]any{"review": map[string]any{
+				"captured": extra.Captured, "reset": 1, "rate": 10, "all_orders": true, "counts": review,
+				"frozen": true, "settled": true, "no_replay": true, "checked": true,
+			}})
+			must(t, err)
+			files[2] = string(confirmation)
+		}
+		id := upload(false)
 		payload := map[string]string{"id": id}
 		countFC(t, f, "SELECT count(*) FROM fcboard_import", 0)
 		if f.admin.Do(ctx, "POST", "/v1/admin/migration/commit", payload, nil) == nil {

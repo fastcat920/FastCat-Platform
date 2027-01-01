@@ -180,12 +180,20 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 		return migrationBlock("解析失败，请核对 MySQL 备份、PostgreSQL COPY 备份和冻结资料的格式及控制数，并检查解压大小和服务器资源"), nil
 	}
 	var converted struct {
-		Snapshot json.RawMessage `json:"snapshot"`
-		Missing  []string        `json:"missing"`
-		Counts   map[string]int  `json:"counts"`
+		Review   map[string]string `json:"review"`
+		Blocked  string            `json:"blocked"`
+		Snapshot json.RawMessage   `json:"snapshot"`
+		Missing  []string          `json:"missing"`
+		Counts   map[string]int    `json:"counts"`
 	}
 	if json.Unmarshal(raw, &converted) != nil {
 		return nil, bad
+	}
+	if converted.Blocked != "" {
+		return migrationBlock(converted.Blocked), nil
+	}
+	if converted.Review != nil {
+		return map[string]any{"review": converted.Review}, nil
 	}
 	if len(converted.Missing) > 0 {
 		return map[string]any{"missing": converted.Missing, "counts": converted.Counts}, nil

@@ -20,6 +20,7 @@ type Status = {
   history?: { source: string; at: string; report: Report }[]
 }
 type Result = Partial<Pending> & {
+  review?: Record<string, string>
   missing?: string[]
   counts?: Record<string, number>
   blocked?: string
@@ -27,7 +28,6 @@ type Result = Partial<Pending> & {
 const fields = [
   ['面板数据库', 'MySQL · mysqldump'],
   ['设备数据库', 'PostgreSQL · pg_dump 纯文本 COPY'],
-  ['冻结资料', 'JSON · 可在初检后补充'],
 ]
 const names: Record<string, string> = {
   source: '来源标识',
@@ -51,11 +51,105 @@ function Summary({ r }: { r: Report }) {
     </div>
   )
 }
+const checks = {
+  frozen: '两库在同一时点停写，旧面板、网关和定时任务已停止写入',
+  settled: '已核实流量队列清空、节点无待报或未知批次、返佣全部结清',
+  no_replay: '旧节点不会重传已计费批次，否则需用高级设置提供批次明细',
+  checked: '已用旧系统独立核对以上数据，并确认人民币结算、上海时区及下方策略',
+}
+function Review({
+  counts,
+  enabled,
+  busy,
+  submit,
+}: {
+  counts: Record<string, string>
+  enabled: boolean
+  busy: boolean
+  submit: (file: File) => void
+}) {
+  const money = (n: string) => n.padStart(3, '0').replace(/(..)$/, '.$1')
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        const form = new FormData(e.currentTarget)
+        const review = {
+          counts,
+          captured: Math.floor(new Date(String(form.get('cut'))).getTime() / 1000),
+          reset: Number(form.get('reset')),
+          rate: Number(form.get('rate')),
+          all_orders: form.get('orders') === 'all',
+          ...Object.fromEntries(Object.keys(checks).map((k) => [k, form.has(k)])),
+        }
+        submit(new File([JSON.stringify({ review })], 'review.json', { type: 'application/json' }))
+      }}
+    >
+      <h3>双库初检 · 尚未写入</h3>
+      <div className="migrationSummary">
+        <span>用户 {counts.v2_user}</span>
+        <span>设备 {counts.dg_devices}</span>
+        <span>套餐 {counts.v2_plan}</span>
+        <span>权限组 {counts.v2_server_group}</span>
+        <span>节点 {counts.nodes}</span>
+        <span>订单 {counts.v2_order}</span>
+        <span>余额 ¥{money(counts.balance)}</span>
+        <span>佣金 ¥{money(counts.commission_balance)}</span>
+        <span>上传 {counts.u} B</span>
+        <span>下载 {counts.d} B</span>
+      </div>
+      <p>以上统计来自上传文件。请与旧系统对账。双库模式不导入未验证的业务会话，部分用户需重新登录。</p>
+      <fieldset disabled={busy || !enabled}>
+        <legend>确认旧系统设置</legend>
+        <div className="migrationFiles">
+          <label>
+            停写时间（本机时区）
+            <input type="datetime-local" name="cut" step="1" required />
+          </label>
+          <label>
+            默认流量重置
+            <select name="reset" required defaultValue="">
+              <option value="">请选择</option>
+              <option value="0">每月 1 日</option>
+              <option value="1">每月到期对应日</option>
+              <option value="2">不重置</option>
+              <option value="4">每年到期对应日</option>
+            </select>
+          </label>
+          <label>
+            默认返佣范围
+            <select name="orders" required defaultValue="">
+              <option value="">请选择</option>
+              <option value="first">仅首次订单</option>
+              <option value="all">所有订单</option>
+            </select>
+          </label>
+          <label>
+            兜底返佣比例（%）
+            <input name="rate" type="number" required min="0" max="100" step="1" />
+          </label>
+        </div>
+        {Object.entries(checks).map(([key, text]) => (
+          <p key={key}>
+            <label>
+              <input type="checkbox" required name={key} /> {text}
+            </label>
+          </p>
+        ))}
+        <button type="submit" className="primary">
+          核对并生成迁移预览
+        </button>
+      </fieldset>
+    </form>
+  )
+}
+
 export function MigrationUpload({ done }: { done: () => void }) {
   const { api } = useApp()
   const { data, message, refresh } = useLoad<Status>('/v1/admin/migration/status', 15000, true)
   const [files, set] = useState<(File | undefined)[]>([])
   const [result, show] = useState<Result>()
+  const [review, setReview] = useState<Record<string, string>>()
   const [note, tell] = useState('')
   const [busy, wait] = useState(false)
   const [confirm, accept] = useState(false)
@@ -63,7 +157,15 @@ export function MigrationUpload({ done }: { done: () => void }) {
   const staged = !!pending?.checks
   const size = files.reduce((n, f) => n + (f?.size ?? 0), 0)
   const large = size > 256 * 1024 * 1024
-  async function run(action: string) {
+  function selectFile(i: number, file?: File) {
+    const next = files.slice()
+    next[i] = file
+    set(next)
+    show(undefined)
+    setReview(undefined)
+    tell('')
+  }
+  async function run(action: string, supplement?: File) {
     if (busy) return
     tell('')
     wait(true)
@@ -71,12 +173,19 @@ export function MigrationUpload({ done }: { done: () => void }) {
     try {
       const reply =
         action === 'preview'
-          ? await api.previewMigration<Result>(files[0]!, files[1]!, files[2])
+          ? await api.previewMigration<Result>(files[0]!, files[1]!, supplement ?? files[2])
           : await api.request<Result>('/v1/admin/migration/' + action, { id: pending?.id })
       show(reply)
+      if (reply.review) {
+        setReview(reply.review)
+        return
+      }
       if (!reply.blocked && !reply.missing) {
         accept(false)
-        if (action === 'preview') set([])
+        if (action === 'preview') {
+          set([])
+          setReview(undefined)
+        }
         if (action === 'commit') {
           tell('迁移已提交。请核对权限组及节点状态。')
           done()
@@ -115,18 +224,25 @@ export function MigrationUpload({ done }: { done: () => void }) {
                   <input
                     type="file"
                     disabled={busy}
-                    accept={i === 2 ? '.json' : '.sql,.gz,.json'}
-                    onChange={(e) => {
-                      const next = files.slice()
-                      next[i] = e.target.files?.[0]
-                      set(next)
-                      show(undefined)
-                      tell('')
-                    }}
+                    accept=".sql,.gz,.json"
+                    onChange={(e) => selectFile(i, e.target.files?.[0])}
                   />
                 </label>
               ))}
             </div>
+            <details>
+              <summary>高级设置 · 冻结资料 JSON{files[2] ? '（已选择）' : ''}</summary>
+              <p>有独立对账文件、已验证会话、加密入口或历史批次时，上传完整冻结资料并按原流程校验。</p>
+              <label>
+                冻结资料{' '}
+                <input
+                  type="file"
+                  disabled={busy}
+                  accept=".json"
+                  onChange={(e) => selectFile(2, e.target.files?.[0])}
+                />
+              </label>
+            </details>
             {data.enabled && (
               <p>
                 {data.legacy
@@ -146,13 +262,22 @@ export function MigrationUpload({ done }: { done: () => void }) {
               </p>
             )}
             {large && <p role="alert">上传合计超过 256 MiB，请压缩 SQL 后重试。</p>}
-            <button
-              className="primary"
-              disabled={busy || !files[0] || !files[1] || large || !data.converter}
-              onClick={() => run('preview')}
-            >
-              检查兼容性并预览
-            </button>
+            {review ? (
+              <Review
+                counts={review}
+                busy={busy}
+                enabled={data.enabled}
+                submit={(f) => run('preview', f)}
+              />
+            ) : (
+              <button
+                className="primary"
+                disabled={busy || !files[0] || !files[1] || large || !data.converter}
+                onClick={() => run('preview')}
+              >
+                {busy ? '正在解析备份…' : '检查兼容性并预览'}
+              </button>
+            )}
           </>
         )}
         {result?.missing && (
