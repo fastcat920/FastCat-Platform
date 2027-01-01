@@ -52,6 +52,22 @@ class Upload(unittest.TestCase):
         term = snapshot['community']['terms'][0]
         self.assertEqual((term['member_bp'],term['referral_bp'],term['all_orders']),(500,1200,False))
 
+    def test_encrypted_entries(self):
+        raw = rehearsal()
+        raw['controls'] = raw.pop('handoff')['control']
+        hosts = {str(r['id']):r.pop('host') for r in raw['v2_node_entry_pool']}
+        panel, devices, _ = (s.encode() for s in dumps(raw))
+        counts = convert(panel,devices,b'')['review']
+        self.assertEqual(counts['missing_hosts'],str(len(hosts)))
+        def submit(values):
+            review = dict(counts=counts,captured=raw['captured'],reset=1,rate=10,all_orders=True,
+                          frozen=True,settled=True,no_replay=True,checked=True,
+                          addresses=dict(entry_hosts=values))
+            return convert(panel,devices,json.dumps(dict(review=review)).encode())
+        self.assertIn('blocked',submit({}))
+        self.assertIn('blocked',submit({**hosts,'999999':'bad.invalid'}))
+        self.assertIn('snapshot',submit(hosts))
+
     def test_both(self):
         raw=rehearsal()
         raw['controls']=raw.pop('handoff')['control']

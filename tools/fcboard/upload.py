@@ -251,8 +251,19 @@ def automatic(old, dg, settings, review, hashes):
     from totals import measure
     counts = review_counts(old,dg)
     counts.update(panel_sha256=hashes[0],devices_sha256=hashes[1])
+    pool = old['v2_node_entry_pool']
+    required = {str(r['id']) for r in pool if not r.get('host')}
+    counts['missing_hosts'] = str(len(required))
     if not review:
         return dict(review=counts)
+    supplemental = review.get('addresses', {})
+    if not isinstance(supplemental,dict) or set(supplemental)-{'entry_hosts'}:
+        return dict(blocked='请选择旧面板导出的入口地址清单，不能上传密钥或完整冻结资料。')
+    hosts = supplemental.get('entry_hosts', {})
+    if (not isinstance(hosts,dict) or not required <= hosts.keys() <= {str(r['id']) for r in pool}
+            or any(not isinstance(v,str) or not v.strip() for v in hosts.values())
+            or any(r.get('host') and hosts.get(str(r['id']),r['host']) != r['host'] for r in pool)):
+        return dict(blocked='入口地址缺失或与备份不一致，请核对同一停写时间的入口清单。')
     cut = integer(review,'captured')
     if not 0 < cut <= int(time.time()):
         return dict(blocked='请填写实际停写时间，不能晚于服务器当前时间。')
@@ -265,7 +276,7 @@ def automatic(old, dg, settings, review, hashes):
     barriers = [dict(node_type=kind,node=n['id'],cut=cut,pending=0,unconfirmed=0,
                      queues_empty=True,applied=[]) for kind in NODE_KINDS
                 for n in old.get('v2_server_'+kind,[])]
-    raw = dict(**old,**dg,source='fcboard-dual-'+str(cut),captured=cut,
+    raw = dict(**old,**dg,entry_hosts=hosts,source='fcboard-dual-'+str(cut),captured=cut,
                policy=dict(timezone='Asia/Shanghai',currency='CNY',reset_traffic_method=review['reset']),
                opening_balances=openings(old),verified_sessions=[],traffic_barriers=barriers,
                referral_terms=terms(old,settings,cut,review))
@@ -279,8 +290,6 @@ def assemble(old, dg, info, hashes):
         missing = sorted((TABLES-set(old))|(GATEWAY-set(dg)))
         if missing:
             return dict(missing=missing, counts={k:len(v) for k,v in {**old,**dg}.items()})
-        if any(not row.get('host') for row in old['v2_node_entry_pool']):
-            return dict(blocked='存在加密入口，请通过高级设置提供含已解密入口的冻结资料。')
         return automatic(old,dg,settings,info.get('review'),hashes)
 
     ensure(set(old)<=TABLES|OPTIONAL_NETWORK and set(dg)<=GATEWAY and set(info)<=EXTRA|{'entry_hosts'})

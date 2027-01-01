@@ -68,10 +68,11 @@ function Review({
   busy: boolean
   submit: (file: File) => void
 }) {
+  const [error, setError] = useState('')
   const money = (n: string) => n.padStart(3, '0').replace(/(..)$/, '.$1')
   return (
     <form
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault()
         const form = new FormData(e.currentTarget)
         const review = {
@@ -82,7 +83,30 @@ function Review({
           all_orders: form.get('orders') === 'all',
           ...Object.fromEntries(Object.keys(checks).map((k) => [k, form.has(k)])),
         }
-        submit(new File([JSON.stringify({ review })], 'review.json', { type: 'application/json' }))
+        const file = form.get('addresses')
+        let addresses
+        setError('')
+        if (Number(counts.missing_hosts) > 0) {
+          try {
+            if (!(file instanceof File) || file.size > 64 * 1024 * 1024) throw Error()
+            addresses = JSON.parse(await file.text())
+            if (
+              Object.keys(addresses).length !== 1 ||
+              !addresses.entry_hosts ||
+              typeof addresses.entry_hosts !== 'object' ||
+              Array.isArray(addresses.entry_hosts)
+            )
+              throw Error()
+          } catch {
+            setError('请选择导出脚本生成的 entry-hosts.json（最大 64 MiB）。')
+            return
+          }
+        }
+        submit(
+          new File([JSON.stringify({ review: { ...review, addresses } })], 'review.json', {
+            type: 'application/json',
+          }),
+        )
       }}
     >
       <h3>双库初检 · 尚未写入</h3>
@@ -99,6 +123,23 @@ function Review({
         <span>下载 {counts.d} B</span>
       </div>
       <p>以上统计来自上传文件。请与旧系统对账。双库模式不导入未验证的业务会话，部分用户需重新登录。</p>
+      {Number(counts.missing_hosts) > 0 && (
+        <div>
+          <p>
+            有 {counts.missing_hosts}{' '}
+            个入口缺少明文地址。初检已完成，正式预览前请补充入口地址清单，无需完整冻结资料。
+          </p>
+          <p>
+            在旧面板根目录使用 tools/fcboard/export-entry-hosts.php 导出同一停写时点的清单。请勿上传 .env
+            或 APP_KEY。
+          </p>
+          <label>
+            入口地址清单（entry-hosts.json）{' '}
+            <input name="addresses" type="file" accept=".json" required disabled={busy} />
+          </label>
+        </div>
+      )}
+      {error && <p role="alert">{error}</p>}
       <fieldset disabled={busy || !enabled}>
         <legend>确认旧系统设置</legend>
         <div className="migrationFiles">
@@ -232,7 +273,7 @@ export function MigrationUpload({ done }: { done: () => void }) {
             </div>
             <details>
               <summary>高级设置 · 冻结资料 JSON{files[2] ? '（已选择）' : ''}</summary>
-              <p>有独立对账文件、已验证会话、加密入口或历史批次时，上传完整冻结资料并按原流程校验。</p>
+              <p>有独立对账文件、已验证会话或历史批次时，上传完整冻结资料并按原流程校验。</p>
               <label>
                 冻结资料{' '}
                 <input

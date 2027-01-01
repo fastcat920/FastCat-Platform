@@ -37,7 +37,7 @@ umask 077
 php /path/to/FastCat-Platform/tools/fcboard/export-entry-hosts.php > /protected/entry-hosts.json
 ```
 
-将导出对象的 `entry_hosts` 字段合并到第三份冻结资料的顶层。键是原入口记录 ID，值是核验后的主机名或 IP。旧 Laravel 应用密钥和服务端私钥都不要上传。缺项、额外入口、冲突地址和无效父级需先修正，不能跳过。
+双库模式先上传两个数据库，初检后在「入口地址清单」单独选择 entry-hosts.json。完整冻结模式则将导出对象的 `entry_hosts` 字段合并到第三份冻结资料的顶层。键是原入口记录 ID，值是核验后的主机名或 IP。旧 Laravel 应用密钥和服务端私钥都不要上传。缺项、额外入口、冲突地址和无效父级需先修正，不能跳过。
 
 每条提供服务的父节点或独立节点都要提供 `traffic_barriers`。使用原 `node` 编号和 `node_type` 表类型。可选类型为 `v2node`、`shadowsocks`、`vmess`、`vless`、`trojan`、`tuic`、`hysteria`、`anytls`。不填类型时按 V2node 解释。子节点经父节点统一上报，无需重复计算。未完成原计量交接的导入节点不能靠重新启用补出交接记录。
 

@@ -11,7 +11,7 @@
 - 也可按[字段约定](source-contract.md)上传两份 JSON 对象，面板包含 v2_ 表，设备包含 dg_ 表。时间为 Unix 秒。
 - 默认双库模式只选择两份备份。初检后核对用户、套餐、权限组、节点、订单、设备、余额、佣金和流量。按本机时区输入停写时间，选择旧系统默认重置方式、返佣范围和兜底比例。仅支持上海时区、人民币。再次提交时校验两份文件摘要和统计。转换器按首笔已完成流水的期初值或无流水账户的当前余额建立期初，读取等级及个人权益，后端复算流水并回读核验。来源为 fcboard-dual- 加停写时间的 Unix 秒。
 - 双库统计源自上传文件，不能证明源库完整。管理员必须独立对账、确认停写、返佣结清、流量全部入账且旧节点绝不会重放。该模式以管理员确认为依据，不导入已计批次明细或未核实的业务会话，部分用户需重新登录。无法确认时禁止使用此模式。旧全局重置方式 3 存在执行歧义，须单独核实。缺表、缺失首笔期初或无法还原的权益须先核查。
-- 高级设置保留原流程。需要保留已验证业务会话、批次凭据或解密入口时，上传同一时点的完整冻结资料 JSON，含 source、captured、controls、policy、verified_sessions、opening_balances、traffic_barriers、referral_terms。controls 由独立对账产生，字段见 tools/fcboard/totals.py。其余字段见[数据合同](source-contract.md)。不允许用猜测值补全。没有事务队列、设备网关和对账材料时禁止切换。
+- 高级设置保留原流程。加密入口可在双库初检后单独补充入口清单。需要保留已验证业务会话或批次凭据时，上传同一时点的完整冻结资料 JSON，含 source、captured、controls、policy、verified_sessions、opening_balances、traffic_barriers、referral_terms。controls 由独立对账产生，字段见 tools/fcboard/totals.py。其余字段见[数据合同](source-contract.md)。不允许用猜测值补全。没有事务队列、设备网关和对账材料时禁止切换。
 
 旧节点另见[旧版节点维护与验收](legacy-nodes.md)。独立协议表可以与 V2node 同时导入，冻结资料可以补充经旧应用解密的入口。只需要在旧平台副本执行导出，旧应用密钥留在原环境。
 

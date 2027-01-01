@@ -49,6 +49,7 @@ try {
           v2_plan: '1',
           v2_server_group: '1',
           nodes: '2',
+          missing_hosts: '1',
           v2_order: '3',
           balance: '1500',
           commission_balance: '20',
@@ -61,6 +62,8 @@ try {
   await preview.click()
   await p.getByText('双库初检 · 尚未写入').waitFor()
   await p.getByText('余额 ¥15.00').waitFor()
+  await p.getByText(/有 1 个入口缺少明文地址/).waitFor()
+  assert.ok(await p.locator('input[name=addresses]').isVisible())
   await inputs.nth(0).setInputFiles([])
   assert.equal(await p.getByText('双库初检 · 尚未写入').count(), 0)
   assert.ok(await preview.isDisabled())
