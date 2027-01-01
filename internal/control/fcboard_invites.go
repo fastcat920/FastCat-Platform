@@ -172,6 +172,9 @@ func (job *fcImport) importInvites() error {
 		}
 		job.report.InviteCodes++
 	}
+	if job.data.DataOnly {
+		return job.archiveReferralHistory()
+	}
 	return job.importReferralHistory(parents)
 }
 
@@ -360,4 +363,59 @@ func (s *Server) fcBenefitHistory(w http.ResponseWriter, r *http.Request, a fcAc
 		return
 	}
 	fcJSON(w, 200, map[string]any{"data": v, "total": total, "current": current, "pageSize": size})
+}
+
+// Preserve original allocations independently of today's referral tree.
+// Materialize only receipts still attributable to both members and the order.
+func linkedReceipts(x *FCBoardSnapshot) map[int64]bool {
+	users := map[int64]bool{}
+	for _, u := range x.Users {
+		users[u.ID] = true
+	}
+	buyers := map[string]int64{}
+	for _, o := range x.Finance.Orders {
+		if (o.Status == 3 || o.Status == 4) && o.RebateStatus == 2 {
+			buyers[o.Number] = o.User
+		}
+	}
+	linked := map[int64]bool{}
+	for _, v := range x.Community.Shares {
+		if users[v.User] && users[v.Buyer] && v.Buyer != v.User && buyers[v.Number] == v.Buyer {
+			linked[v.ID] = true
+		}
+	}
+	return linked
+}
+
+func (job *fcImport) archiveReferralHistory() error {
+	x := job.data
+	archive := func(kind string, n int64, v any) error {
+		_, err := job.tx.Exec(job, "INSERT INTO fcboard_referral_archive(source,kind,legacy_id,original) VALUES($1,$2,$3,$4)", x.Source, kind, n, v)
+		return err
+	}
+	for _, v := range x.Community.Shares {
+		if v.ID <= 0 || v.Amount < 0 || v.Basis < 0 || v.Created <= 0 || v.Created > x.Captured {
+			job.report.issue(v.ID, "invalid_share")
+			continue
+		}
+		if err := archive("share", v.ID, v); err != nil {
+			return err
+		}
+		job.report.Shares++
+	}
+	for _, v := range x.Community.Rewards {
+		if v.State == "pending" {
+			job.report.issue(v.ID, "reward_not_settled")
+			continue
+		}
+		if v.ID <= 0 || v.Value < 0 || v.Created <= 0 || v.Created > x.Captured || v.State != "granted" && v.State != "reversed" && v.State != "rejected" {
+			job.report.issue(v.ID, "invalid_referral_reward")
+			continue
+		}
+		if err := archive("reward", v.ID, v); err != nil {
+			return err
+		}
+		job.report.Rewards++
+	}
+	return nil
 }

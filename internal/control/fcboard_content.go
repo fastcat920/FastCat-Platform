@@ -107,7 +107,7 @@ func (job *fcImport) importContent() error {
 	seen := map[int64]bool{}
 	for _, v := range g.Tickets {
 		if v.ID < 1 || seen[v.ID] || job.accounts[v.User] == "" || !fcText(v.Subject, 512) || strings.TrimSpace(v.Subject) == "" || v.Status < 0 || v.Status > 1 ||
-			v.Level < 0 || v.Level > 2 || v.Reply < 0 || v.Reply > 1 || v.Created <= 0 || v.Created > v.Updated || v.Updated > job.data.Captured || len(v.Messages) == 0 {
+			v.Level < 0 || v.Level > 2 || v.Reply < 0 || v.Reply > 1 || v.Created <= 0 || v.Created > v.Updated || v.Updated > job.data.Captured || len(v.Messages) == 0 && (!job.data.DataOnly || v.Status != 1) {
 			job.report.issue(v.ID, "invalid_legacy_ticket")
 			continue
 		}
@@ -120,7 +120,7 @@ func (job *fcImport) importContent() error {
 			return v.Messages[i].ID < v.Messages[j].ID
 		})
 		for _, m := range v.Messages {
-			if m.ID < 1 || messages[m.ID] || m.User != v.User && !staff[m.User] || m.At < v.Created || m.At > v.Updated ||
+			if m.ID < 1 || messages[m.ID] || m.User != v.User && !staff[m.User] && (!job.data.DataOnly || v.Status != 1 || m.User < 1) || m.At < v.Created || m.At > v.Updated ||
 				m.Updated < m.At || m.Updated > job.data.Captured || strings.TrimSpace(m.Text) == "" || len(m.Text) > 64<<10 {
 				job.report.issue(m.ID, "invalid_ticket_message")
 				continue
@@ -166,6 +166,9 @@ func (job *fcImport) importContent() error {
 				if byStaff {
 					actor = fmt.Sprintf("legacy/staff/%d", m.User)
 					sender = "客服"
+					if !staff[m.User] {
+						sender = "历史回复"
+					}
 					if human == 0 {
 						human = m.At
 					}

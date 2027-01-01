@@ -89,6 +89,7 @@ type FCBoardSession struct {
 	Device  string `json:"device_ref,omitempty"`
 }
 type FCBoardReport struct {
+	verifiedChecks int
 	PendingFCP     int `json:"pending_fcp_groups,omitempty"`
 	NativeBindings int `json:"native_bindings,omitempty"`
 	ChangedGroups  int `json:"confirmed_group_changes,omitempty"`
@@ -113,6 +114,8 @@ type FCBoardReport struct {
 	MeterBarriers   int            `json:"reconciled_nodes,omitempty"`
 	OldReceipts     int            `json:"applied_batches,omitempty"`
 	Nodes           int            `json:"legacy_nodes,omitempty"`
+	Settlements     int            `json:"settlements,omitempty"`
+	SettlementCents int64          `json:"settlement_cents,omitempty"`
 	Orders          int            `json:"orders,omitempty"`
 	Credited        int            `json:"credited_orders,omitempty"`
 	OpenPayments    int            `json:"unsettled_payments,omitempty"`
@@ -233,7 +236,7 @@ func (s *Server) stageFCBoard(ctx context.Context, tx pgx.Tx, data *FCBoardSnaps
 	}
 	job := &fcImport{Context: ctx, tx: tx, bridge: s.FCBoard, data: data, accounts: map[int64]string{}, report: &report,
 		plans: map[int64]FCBoardPlan{}, groups: map[int64]string{}}
-	for _, step := range []func() error{job.importCatalog, job.importIdentities, job.importRights, job.importInvites, job.importFinance, job.importFCNodes, job.importMeters, job.importGateway, job.importBenefits, job.importContent, job.importBindings} {
+	for _, step := range []func() error{job.importCatalog, job.importIdentities, job.importRights, job.importInvites, job.importFinance, job.settleDirect, job.importFCNodes, job.importMeters, job.importGateway, job.importBenefits, job.importContent, job.importBindings} {
 		if err = step(); err != nil {
 			return report, err
 		}
@@ -249,6 +252,7 @@ func (s *Server) stageFCBoard(ctx context.Context, tx pgx.Tx, data *FCBoardSnaps
 		if e != nil {
 			return report, e
 		}
+		report.verifiedChecks = audit.Checks
 		if !audit.Passed {
 			for _, name := range audit.Failures {
 				report.issue(0, "reconcile_"+name)

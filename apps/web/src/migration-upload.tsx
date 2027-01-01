@@ -11,6 +11,9 @@ type Report = {
   retired_staff?: number
   managers?: number
   login_managers?: number
+  settlements?: number
+  settlement_cents?: number
+  commission_cents?: number
   archived_entries?: number
   legacy_nodes?: number
   issues?: { code: string; legacy_id: number }[]
@@ -58,6 +61,12 @@ function Summary({ r }: { r: Report }) {
       {!!r.managers && (
         <span>
           导入管理员 {r.managers} 人（可直接登录 {r.login_managers ?? 0} 人）
+        </span>
+      )}
+      {!!r.settlements && (
+        <span>
+          直接邀请人佣金补发 {r.settlements} 笔 · ¥{((r.settlement_cents ?? 0) / 100).toFixed(2)} ·
+          补发后佣金合计 ¥{((r.commission_cents ?? 0) / 100).toFixed(2)}
         </span>
       )}
       {!!r.archived_entries && <span>已归档流水 {r.archived_entries} 笔</span>}
@@ -203,7 +212,11 @@ function Review({
             <p key={key}>
               <label>
                 <input type="checkbox" required name={key} />{' '}
-                {only && key === 'frozen' ? '已确认备份时间和源库停写状态' : text}
+                {only && key === 'settled'
+                  ? '已核实流量队列清空、节点无待报或未知批次。未结返佣按订单记录全额补至直接邀请人佣金账户，不按多级拆分'
+                  : only && key === 'frozen'
+                    ? '已确认备份时间和源库停写状态'
+                    : text}
               </label>
             </p>
           ))}
@@ -384,9 +397,11 @@ export function MigrationUpload({ done }: { done: () => void }) {
             {result.report?.issues
               ?.slice(0, 5)
               .map((i) =>
-                i.code === 'no_login_manager'
-                  ? '未找到可直接登录的管理员，请核对旧库管理员状态和密码格式'
-                  : i.code + ' #' + i.legacy_id,
+                i.code === 'commission_needs_review'
+                  ? '订单已有返佣证据或收款信息异常，请核对订单 #' + i.legacy_id
+                  : i.code === 'no_login_manager'
+                    ? '未找到可直接登录的管理员，请核对旧库管理员状态和密码格式'
+                    : i.code + ' #' + i.legacy_id,
               )
               .join('、')}
           </p>

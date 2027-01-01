@@ -73,7 +73,7 @@ func (job *fcImport) quoteFC(o FCBoardOrder) (api.Quote, bool) {
 	months, known := fcMonths[o.Period]
 	if !known || o.Type < 1 || o.Type > 3 && o.Type != 4 && o.Type != 9 || (o.Period == "deposit") != (o.Type == 9) || (o.Period == "reset_price") != (o.Type == 4) || o.ID < 1 || !fcTrade.MatchString(o.Number) || o.Created <= 0 || o.Created > o.Updated || o.Updated > job.data.Captured ||
 		o.Payment < 0 || o.Plan < 0 || len(o.Reference) > 255 || strings.ContainsAny(o.Reference, "\x00\r\n") ||
-		o.RebateStatus < 0 || o.RebateStatus > 3 || o.Inviter != 0 && (o.Inviter == o.User || job.accounts[o.Inviter] == "") ||
+		o.RebateStatus < 0 || o.RebateStatus > 3 || o.Inviter != 0 && (o.Inviter == o.User || !job.data.DataOnly && job.accounts[o.Inviter] == "") ||
 		o.Sources == nil || o.Status < 2 || o.Status > 4 {
 		return q, false
 	}
@@ -81,7 +81,7 @@ func (job *fcImport) quoteFC(o FCBoardOrder) (api.Quote, bool) {
 		if o.Paid != 0 || o.Reference != "" {
 			return q, false
 		}
-	} else if o.Paid < o.Created || o.Paid > o.Updated || o.Amount > 0 && o.Payment > 0 && o.Reference == "" {
+	} else if (o.Paid != 0 || !job.data.DataOnly) && o.Paid < o.Created || o.Paid > o.Updated || o.Amount > 0 && o.Payment > 0 && o.Reference == "" {
 		return q, false
 	}
 	for _, a := range []int64{o.Amount, o.Balance, o.Fee, o.Discount, o.Coupon, o.Flash, o.Credit, o.Returned, o.Rebate, o.Actual} {
@@ -133,8 +133,9 @@ func (job *fcImport) importFinance() error {
 	orders := map[int64]FCBoardOrder{}
 	numbers := map[string]int64{}
 	receipts := map[string]bool{}
+	ambiguous := ambiguousReferences(job.data)
 	for _, o := range v.Orders {
-		if o.RebateStatus == 1 || (o.Status == 3 || o.Status == 4) && o.RebateStatus == 0 && (o.Rebate > 0 || o.Actual > 0) {
+		if !job.data.DataOnly && pendingCommission(o) {
 			r.issue(o.ID, "commission_not_settled")
 			continue
 		}
@@ -148,7 +149,11 @@ func (job *fcImport) importFinance() error {
 			r.issue(o.ID, "invalid_or_duplicate_order")
 			continue
 		}
-		if o.Payment > 0 && o.Reference != "" {
+		reference := o.Reference
+		if ambiguous[o.ID] {
+			reference = ""
+		}
+		if o.Payment > 0 && reference != "" {
 			key := fmt.Sprintf("%d/%s", o.Payment, o.Reference)
 			if receipts[key] {
 				r.issue(o.ID, "duplicate_provider_reference")
@@ -178,7 +183,7 @@ func (job *fcImport) importFinance() error {
 			continue
 		}
 		if _, err = job.tx.Exec(job, `INSERT INTO fcboard_orders(source,legacy_id,order_id,original,payment_id,reference,charged,credited)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, job.data.Source, o.ID, oid, o, o.Payment, o.Reference, o.Amount+o.Fee, o.Status == 4); err != nil {
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, job.data.Source, o.ID, oid, o, o.Payment, reference, o.Amount+o.Fee, o.Status == 4); err != nil {
 			return err
 		}
 		orders[o.ID] = o
@@ -195,12 +200,12 @@ func (job *fcImport) importFinance() error {
 		}
 		for _, n := range o.Sources {
 			prev := orders[n]
-			if prev.ID == 0 || prev.User != o.User || n == o.ID || prev.Paid > o.Paid || prev.Status != 4 || applied[n] || prev.ID >= o.ID {
+			if prev.ID == 0 || prev.User != o.User || n == o.ID || prev.Paid > o.Paid && (o.Paid != 0 || !job.data.DataOnly) || prev.Status != 4 || applied[n] || prev.ID >= o.ID {
 				r.issue(o.ID, "invalid_or_reused_credit_source")
 			}
 			applied[n] = true
 		}
-		if o.Credit > 0 && len(o.Sources) == 0 {
+		if !job.data.DataOnly && o.Credit > 0 && len(o.Sources) == 0 {
 			r.issue(o.ID, "credit_source_missing")
 		}
 	}
@@ -370,4 +375,26 @@ func (job *fcImport) importWallets(v *FCBoardFinance, orders map[int64]FCBoardOr
 		r.Commission += comm.total
 	}
 	return nil
+}
+
+// A repeated gateway placeholder cannot identify a receipt. Preserve it only
+// in the original order JSON, never in the unique provider lookup.
+func ambiguousReferences(x *FCBoardSnapshot) map[int64]bool {
+	if !x.DataOnly {
+		return nil
+	}
+	seen := map[string]int64{}
+	dup := map[int64]bool{}
+	for _, o := range x.Finance.Orders {
+		if o.Payment <= 0 || o.Reference == "" {
+			continue
+		}
+		key := fmt.Sprintf("%d/%s", o.Payment, o.Reference)
+		if n, ok := seen[key]; ok {
+			dup[n] = true
+			dup[o.ID] = true
+		}
+		seen[key] = o.ID
+	}
+	return dup
 }

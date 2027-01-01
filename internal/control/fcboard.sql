@@ -194,3 +194,9 @@ CREATE TABLE IF NOT EXISTS fcboard_line_decisions (
  reviewed jsonb NOT NULL,PRIMARY KEY(source,legacy_id),
  FOREIGN KEY(source,legacy_id) REFERENCES fcboard_groups
 );
+
+-- Historical referrals can reference accounts removed before the export.
+CREATE TABLE IF NOT EXISTS fcboard_referral_archive(
+ source text NOT NULL REFERENCES fcboard_import, kind text NOT NULL,
+ legacy_id bigint NOT NULL, original jsonb NOT NULL, PRIMARY KEY(source,kind,legacy_id)
+);

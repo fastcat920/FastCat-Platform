@@ -298,9 +298,20 @@ func (r *fcReadback) accounts(x *FCBoardSnapshot, b *FCBoardBridge) {
 }
 
 func (r *fcReadback) finance(x *FCBoardSnapshot) {
-	var wallets, orders, entries, shares fcList
+	var wallets, orders, entries, shares, payouts fcList
+	bonus := map[int64]int64{}
+	var review FCBoardReport
+	for _, o := range settlementOrders(x, &review) {
+		bonus[o.Inviter] += o.Rebate
+		payouts.add(o.Inviter, o.Number, o.Rebate, x.Captured)
+		shares.add(-o.ID, o.Number, o.User, o.Inviter, o.Amount, o.Rebate, x.Captured)
+	}
+	if x.DataOnly {
+		r.check("settlement_eligible", len(review.Issues) == 0)
+		r.same("direct_commission", payouts, `SELECT jsonb_build_array(u.legacy_id,m.reference,m.delta,m.created) FROM money_ledger m JOIN fcboard_users u USING(account_id) WHERE u.source=$1 AND m.pocket='commission' AND m.event='history_direct_commission'`)
+	}
 	for _, w := range x.Finance.Wallets {
-		wallets.add(w.User, w.Balance, w.Commission)
+		wallets.add(w.User, w.Balance, w.Commission+bonus[w.User])
 	}
 	r.same("wallets", wallets, `SELECT jsonb_build_array(u.legacy_id,a.balance,a.commission)
         FROM fcboard_users u JOIN accounts a ON a.id=u.account_id WHERE u.source=$1`)
@@ -320,11 +331,12 @@ func (r *fcReadback) finance(x *FCBoardSnapshot) {
 	}
 	if x.DataOnly {
 		r.same("archived_postings", entries, `SELECT jsonb_build_array(legacy_user,pocket,legacy_id,source_key,original) FROM fcboard_ledger_archive WHERE source=$1`)
-		r.zero("no_replayed_postings", `SELECT count(*) FROM money_ledger m JOIN fcboard_users u USING(account_id) WHERE u.source=$1 AND m.event <> 'history_opening'`, r.src)
+		r.zero("no_replayed_postings", `SELECT count(*) FROM money_ledger m JOIN fcboard_users u USING(account_id) WHERE u.source=$1 AND m.event <> 'history_opening' AND NOT (m.pocket='commission' AND m.event='history_direct_commission')`, r.src)
 	} else {
 		r.same("postings", entries, `SELECT jsonb_build_array(u.legacy_id,m.pocket,m.legacy_id,m.source_key,m.original)
         FROM fcboard_postings m JOIN fcboard_users u USING(account_id) WHERE u.source=$1 AND m.source=$1`)
 	}
+	ambiguous := ambiguousReferences(x)
 	products := make(map[int64]FCBoardPlan, len(x.Rights.Plans))
 	for _, p := range x.Rights.Plans {
 		products[p.ID] = p
@@ -353,13 +365,32 @@ func (r *fcReadback) finance(x *FCBoardSnapshot) {
 				q.Action, q.Kind = "reset", "reset"
 			}
 		}
-		orders.add(o.ID, o.User, o.Number, o.Payment, o.Reference, state, o.Status == 4, o.Created, o.Paid, o.Amount+o.Fee, q, o.Updated, o)
+		reference := o.Reference
+		if ambiguous[o.ID] {
+			reference = ""
+		}
+		orders.add(o.ID, o.User, o.Number, o.Payment, reference, state, o.Status == 4, o.Created, o.Paid, o.Amount+o.Fee, q, o.Updated, o)
 	}
-	r.same("orders", orders, `SELECT jsonb_build_array(p.legacy_id,u.legacy_id,o.order_no,p.payment_id,p.reference,o.status,p.credited,
+	// Bound PostgreSQL JSONB parameter size and sort memory. Compare every
+	// expected ID once, then check the full count to catch unexpected orders.
+	r.zero("order_count", `SELECT abs(count(*)-$2::bigint) FROM fcboard_users u JOIN orders o USING(account_id) WHERE u.source=$1`, r.src, len(orders))
+	for len(orders) > 0 && r.err == nil {
+		n := min(4096, len(orders))
+		batch := orders[:n]
+		orders = orders[n:]
+		r.same("orders", batch, `SELECT jsonb_build_array(p.legacy_id,u.legacy_id,o.order_no,p.payment_id,p.reference,o.status,p.credited,
         o.created,coalesce(o.paid,0),p.charged,o.quote,o.expires,p.original)
-        FROM fcboard_users u JOIN orders o USING(account_id) LEFT JOIN fcboard_orders p ON p.order_id=o.id AND p.source=u.source
-        WHERE u.source=$1`)
+        FROM expected e JOIN fcboard_orders p ON p.source=$1 AND p.legacy_id=(e.v->>0)::bigint
+        JOIN orders o ON p.order_id=o.id JOIN fcboard_users u ON u.account_id=o.account_id AND u.source=$1`)
+	}
+	var linked map[int64]bool
+	if x.DataOnly {
+		linked = linkedReceipts(x)
+	}
 	for _, v := range x.Community.Shares {
+		if x.DataOnly && !linked[v.ID] {
+			continue
+		}
 		shares.add(v.ID, v.Number, v.Buyer, v.User, v.Basis, v.Amount, v.Created)
 	}
 	r.same("settled_payees", shares, `SELECT jsonb_build_array(h.legacy_id,o.order_no,b.legacy_id,p.legacy_id,h.basis,h.net,h.settled)
@@ -438,11 +469,22 @@ func (r *fcReadback) community(x *FCBoardSnapshot) {
 		records.add("terms", v.User, v.User, v)
 		terms.add(v.User, v.Sponsor, v.Discount, v.Rate, v.All)
 	}
-	for _, v := range c.Shares {
-		records.add("share", v.ID, v.User, v)
-	}
-	for _, v := range c.Rewards {
-		records.add("reward", v.ID, v.User, v)
+	if x.DataOnly {
+		var archived fcList
+		for _, v := range c.Shares {
+			archived.add("share", v.ID, v)
+		}
+		for _, v := range c.Rewards {
+			archived.add("reward", v.ID, v)
+		}
+		r.same("referral_archive", archived, `SELECT jsonb_build_array(kind,legacy_id,original) FROM fcboard_referral_archive WHERE source=$1`)
+	} else {
+		for _, v := range c.Shares {
+			records.add("share", v.ID, v.User, v)
+		}
+		for _, v := range c.Rewards {
+			records.add("reward", v.ID, v.User, v)
+		}
 	}
 	for _, v := range c.Coupons {
 		records.add("coupon", v.ID, v.User, v)

@@ -418,7 +418,7 @@ export class API {
       mode: 'same-origin',
       redirect: 'error',
       cache: 'no-store',
-      signal: AbortSignal.timeout(245000),
+      signal: AbortSignal.timeout(1100000),
     })
     if (!res.ok) throw Error('备份上传失败，请检查文件大小、登录状态或反向代理限制')
     return res.json()
@@ -444,11 +444,11 @@ export class API {
       redirect: 'error',
       credentials: path === '/v1/admin/backups/google' ? 'same-origin' : 'omit',
       signal: AbortSignal.timeout(
-        path === '/v1/admin/migration/stage' ||
-          path.startsWith('/v1/admin/cloud-desk/') ||
-          path.startsWith('/v1/admin/releases/')
-          ? 165000
-          : 20000,
+        path === '/v1/admin/migration/stage'
+          ? 975000
+          : path.startsWith('/v1/admin/cloud-desk/') || path.startsWith('/v1/admin/releases/')
+            ? 165000
+            : 20000,
       ),
     })
     const raw = await response.text()

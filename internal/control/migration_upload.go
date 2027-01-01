@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"github.com/jackc/pgx/v5/pgconn"
 	"io"
 	"net/http"
 	"os/exec"
@@ -122,7 +124,7 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 	}
 	rc := http.NewResponseController(q.w)
 	_ = rc.SetReadDeadline(time.Now().Add(2 * time.Minute))
-	_ = rc.SetWriteDeadline(time.Now().Add(4 * time.Minute))
+	_ = rc.SetWriteDeadline(time.Now().Add(18 * time.Minute))
 	r, e := q.r.MultipartReader()
 	if e != nil {
 		return nil, bad
@@ -173,7 +175,7 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 	if files[0].Size == 0 || (!s.FCBoard.dataOnly() && files[1].Size == 0) || string(q.raw) != hashes[0]+hashes[1]+hashes[2] {
 		return nil, bad
 	}
-	ctx, cancel := context.WithTimeout(q, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(q, 15*time.Minute)
 	defer cancel()
 	convert := fcboard.Convert
 	if s.FCBoard.dataOnly() {
@@ -226,7 +228,7 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 	x := converted.Snapshot
 	report, e := s.ImportFCBoard(ctx, x, false)
 	if e != nil {
-		return map[string]any{"blocked": "预检未通过，请检查时间、关联数据及导入冲突", "report": report}, nil
+		return migrationFailure(ctx, e, report), nil
 	}
 	if report.Replay {
 		return migrationBlock("该快照已迁入，请查看历史记录"), nil
@@ -265,8 +267,8 @@ func (s *Server) migrationAction(q *request) (any, error) {
 		if p.tx != nil {
 			return nil, bad
 		}
-		_ = http.NewResponseController(q.w).SetWriteDeadline(time.Now().Add(3 * time.Minute))
-		ctx, cancel := context.WithTimeout(q, 2*time.Minute)
+		_ = http.NewResponseController(q.w).SetWriteDeadline(time.Now().Add(16 * time.Minute))
+		ctx, cancel := context.WithTimeout(q, 15*time.Minute)
 		defer cancel()
 		tx, e := s.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
 		if e != nil {
@@ -283,18 +285,13 @@ func (s *Server) migrationAction(q *request) (any, error) {
 			return nil, e
 		}
 		report, e := s.stageFCBoard(ctx, tx, p.data)
-		if e != nil || report.Replay {
-			return nil, bad
-		}
-		stamp, e := s.FCBoard.snapshotStamp(p.data)
 		if e != nil {
-			return nil, e
+			return migrationFailure(ctx, e, report), nil
 		}
-		check, e := s.checkFCBoard(ctx, tx, p.data, stamp)
-		if e != nil || !check.Passed {
+		if report.Replay || report.verifiedChecks == 0 {
 			return nil, bad
 		}
-		p.Checks = check.Checks
+		p.Checks = report.verifiedChecks
 		p.Report = report
 		p.data = nil
 		m.schedule(p, 2*time.Minute)
@@ -311,4 +308,18 @@ func (s *Server) migrationAction(q *request) (any, error) {
 		return map[string]bool{"committed": true}, nil
 	}
 	return nil, bad
+}
+
+func migrationFailure(ctx context.Context, err error, r FCBoardReport) map[string]any {
+	msg := "迁移校验未通过，未提交数据。"
+	var pg *pgconn.PgError
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded):
+		msg = "迁移处理超时，未提交数据。请检查数据库性能与可用内存。"
+	case errors.As(err, &pg):
+		msg = "数据库执行失败（SQLSTATE " + pg.Code + "），未提交数据。"
+	case len(r.Issues) == 0:
+		msg = "迁移未提交，请核对快照时间、迁移记录及数据库连接。"
+	}
+	return map[string]any{"blocked": msg, "report": r}
 }

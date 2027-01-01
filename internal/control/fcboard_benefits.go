@@ -62,7 +62,14 @@ func (job *fcImport) importBenefits() error {
 	}
 	// Materialize the immutable, member-visible history after the matching
 	// orders exist. Nothing here can be processed by the live reward worker.
+	var linked map[int64]bool
+	if job.data.DataOnly {
+		linked = linkedReceipts(job.data)
+	}
 	for _, v := range g.Shares {
+		if job.data.DataOnly && !linked[v.ID] {
+			continue
+		}
 		tag, e := job.tx.Exec(job, `INSERT INTO imported_reward_history(source,legacy_id,order_id,buyer,payee,basis,net,settled)
         SELECT $1,$2,o.id,o.account_id,$3,$4,$5,$6 FROM orders o WHERE o.order_no=$7 AND o.account_id=$8`,
 			job.data.Source, v.ID, job.accounts[v.User], v.Basis, v.Amount, v.Created, v.Number, job.accounts[v.Buyer])
@@ -239,7 +246,9 @@ func (job *fcImport) importBenefits() error {
 		job.report.Redeemed++
 	}
 	for k, ok := range redemptions {
-		if !ok {
+		// Expired cards can predate the redemption log. Their user list
+		// stays in fcboard_cards.original and never creates a second grant.
+		if !ok && !(job.data.DataOnly && cards[k.card].Until > 0 && cards[k.card].Until < job.data.Captured) {
 			job.report.issue(k.card, "gift_history_missing")
 		}
 	}
