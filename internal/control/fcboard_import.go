@@ -253,6 +253,9 @@ func (s *Server) stageFCBoard(ctx context.Context, tx pgx.Tx, data *FCBoardSnaps
 			return report, ErrFCBoardConflict
 		}
 	}
+	if err = restoreFCBoardCredit(ctx, tx); err != nil {
+		return report, err
+	}
 	if _, err = tx.Exec(ctx, "UPDATE fcboard_import SET result=$2 WHERE source=$1", data.Source, report); err != nil {
 		return report, err
 	}

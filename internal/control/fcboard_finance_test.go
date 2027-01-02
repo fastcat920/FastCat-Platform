@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 const fcExampleOrder = "2026121512000012345610123"
@@ -122,4 +123,39 @@ func TestFCBoardEPayReplay(t *testing.T) {
 	countFC(t, f, "SELECT count(*) FROM fcboard_payment_checks WHERE outcome='manual_review'", 2)
 	countFC(t, f, "SELECT count(*) FROM money_ledger WHERE event LIKE 'history_%'", 4)
 	countFC(t, f, "SELECT count(*) FROM accounts WHERE used=7111 AND balance=1200 AND commission=100", 1)
+}
+
+func TestFCBoardCreditPeriods(t *testing.T) {
+	f := migrationFixture(t)
+	x := fcMoney(t)
+	x.Source = "fcboard-data-credit"
+	start := time.Unix(x.Finance.Orders[1].Paid, 0).In(time.FixedZone("Shanghai", 28800))
+	expiry := start.AddDate(0, 3, 0).Unix()
+	x.Rights.Members[0].Expires = &expiry
+	ctx := t.Context()
+	_, err := f.svc.ImportFCBoard(ctx, &x, true)
+	must(t, err)
+	check := func() {
+		countFC(t, f, `SELECT count(*) FROM order_periods p JOIN fcboard_orders f USING(order_id) WHERE f.legacy_id=2 AND p.starts>=$1 AND p.ends<=$2`, 3, start.Unix(), expiry)
+		countFC(t, f, "SELECT count(*) FROM order_periods p JOIN fcboard_orders f USING(order_id) WHERE f.legacy_id=1", 0)
+	}
+	check()
+	_, err = f.db.Exec(ctx, "DELETE FROM order_periods; UPDATE fcboard_import SET periods_checked=false")
+	must(t, err)
+	must(t, f.svc.Migrate(ctx))
+	must(t, f.svc.Migrate(ctx))
+	check()
+
+	f.svc.PaymentKey = secureRandom(32)
+	sale := saleFixture{fixture: f, t: t, user: f.device(t)}
+	_, err = sale.user.Login(ctx, x.Users[0].Email, pass, "old-credit")
+	must(t, err)
+	sale.adminPost("plans", api.Plan{ID: "gold", Name: "gold", Devices: 3, Quota: 20000})
+	sale.adminPost("products", api.Product{Plan: "gold", Level: 2, Visible: true, Prices: []api.Price{{Months: 1, Amount: 5000}}})
+	quote, req := sale.prepare("gold", 1, "verified-credit-001")
+	if quote.Change == nil || quote.Change.Method == "unverified" || quote.Credit <= 0 || quote.Credit > 1600 || quote.Change.FutureMonths != 2 {
+		t.Fatal("invalid credit", quote)
+	}
+	order := sale.place(req)
+	countFC(t, f, "SELECT count(*) FROM order_periods WHERE reserved_by=$1", 3, order.ID)
 }

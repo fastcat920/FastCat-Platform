@@ -224,6 +224,9 @@ func (s *Server) migrateOnce(ctx context.Context) error {
 		if err := upgradeFCBoardNumbers(ctx, tx); err != nil {
 			return err
 		}
+		if err := restoreFCBoardCredit(ctx, tx); err != nil {
+			return err
+		}
 		if s.BootstrapManagerOnly && s.Admin != "" {
 			if _, err := tx.Exec(ctx, `INSERT INTO panel_first_login(singleton)
  SELECT true WHERE EXISTS(SELECT FROM staff_sessions t JOIN staff s ON s.id=t.staff_id

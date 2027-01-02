@@ -123,6 +123,7 @@ CREATE TABLE IF NOT EXISTS fcboard_import (
  source text PRIMARY KEY, fingerprint text NOT NULL, captured bigint NOT NULL,
  result jsonb NOT NULL, imported_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE fcboard_import ADD COLUMN IF NOT EXISTS periods_checked boolean NOT NULL DEFAULT false;
 ALTER TABLE fcboard_import ADD COLUMN IF NOT EXISTS numbers_applied boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS fcboard_nodes(
  source text NOT NULL,
