@@ -1528,6 +1528,7 @@ export interface Checkout {
   expected: string
   expires: number
   key: string
+  accept_no_credit?: boolean
 }
 export interface Order {
   service_until?: number

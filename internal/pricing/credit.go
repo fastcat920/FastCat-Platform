@@ -36,7 +36,7 @@ func ratio(amount, part, whole int64) int64 {
 func Value(d *api.ChangeDetail, periods []Period, used int64) error {
 	d.Remaining = d.Quota - min(used, d.Quota)
 	d.Sources = []string{}
-	if d.Method == "none" {
+	if d.Method == "none" || d.Method == "unverified" {
 		return nil
 	}
 	var end int64

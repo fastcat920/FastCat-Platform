@@ -1237,7 +1237,7 @@ private struct PlanTile: View {
           }
         }
       }
-      if !offer["blocked"].string.isEmpty {
+      if !offer["blocked"].string.isEmpty && offer["blocked"].string != "credit_unverified" {
         Text(Failure(offer["blocked"].string).localizedDescription).foregroundStyle(.secondary)
       } else if labelPrice == nil {
         Text(tr("此套餐暂无可用周期")).foregroundStyle(.secondary)

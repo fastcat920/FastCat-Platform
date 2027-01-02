@@ -178,10 +178,11 @@ type Quote struct {
 	ValidUntil        int64         `json:"valid_until"`
 }
 type Checkout struct {
-	Cart     Cart   `json:"cart"`
-	Expected string `json:"expected"`
-	Expires  int64  `json:"expires"`
-	Key      string `json:"key"`
+	Cart           Cart   `json:"cart"`
+	Expected       string `json:"expected"`
+	Expires        int64  `json:"expires"`
+	Key            string `json:"key"`
+	AcceptNoCredit bool   `json:"accept_no_credit,omitempty"`
 }
 type Order struct {
 	ServiceUntil int64  `json:"service_until,omitempty"`

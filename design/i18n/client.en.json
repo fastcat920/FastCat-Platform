@@ -1,4 +1,7 @@
 {
+  "确认无折抵更换套餐？": "Switch plans without credit?",
+  "当前套餐无法计算折抵金额，更换后原套餐剩余权益将失效，是否继续购买？": "We can’t calculate credit for your current plan. Switching will forfeit its remaining benefits. Continue?",
+  "确认更换": "Confirm switch",
   "     折合 ": "     Equivalent to ",
   "    仅限首单": "    First order only",
   "    变动后 ": "    New balance ",

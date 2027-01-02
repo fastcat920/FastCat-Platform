@@ -310,7 +310,11 @@ func (s *Server) checkout(q *request) (any, error) {
 		if !hmac.Equal([]byte(quote.Version), []byte(req.Expected)) {
 			return api.Error{Code: "reconfirm"}
 		}
-		if quote.Change != nil && quote.Change.Method == "unverified" {
+		requiresConsent := quote.Change != nil && quote.Change.Method == "unverified"
+		if req.AcceptNoCredit && (!requiresConsent || quote.Kind != "change" || quote.Credit != 0 || quote.Returned != 0) {
+			return api.Error{Code: "reconfirm"}
+		}
+		if requiresConsent && !req.AcceptNoCredit {
 			return api.Error{Code: "credit_unverified"}
 		}
 		quote.ValidUntil = req.Expires

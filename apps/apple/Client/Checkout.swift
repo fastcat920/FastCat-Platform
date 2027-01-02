@@ -101,17 +101,27 @@ struct Checkout: View {
     revision += 1
   }
 
-  private func submit() {
+  @State private var waiverVersion: String?
+  private func submit(confirmedVersion: String? = nil) {
     let scope = request
     guard !busy, pending == nil, model.sheet == .checkout, let q = quote,
-      q["change"]["method"].string != "unverified", scope.matches(q, months: selected)
+      scope.matches(q, months: selected)
     else { return }
+    let waive = q["change"]["method"].string == "unverified"
+    if let confirmedVersion {
+      guard waive, confirmedVersion == q["version"].string else { return }
+    } else if waive {
+      waiverVersion = q["version"].string
+      return
+    }
     // Freeze before the first suspension. An ambiguous failure reuses this exact key.
     busy = true
-    let payload: Fields = [
+    var fields: Fields = [
       "cart": .object(scope.cart(selected)), "expected": q["version"],
       "expires": q["valid_until"], "key": .string(key),
     ]
+    if waive { fields["accept_no_credit"] = .bool(true) }
+    let payload = fields
     Task {
       defer { busy = false }
       guard model.sheet == .checkout, scope == request else { return }
@@ -254,8 +264,8 @@ struct Checkout: View {
   }
 
   private var submitButton: some View {
-    Button(action: submit) {
-      if let q = quote, q["change"]["method"].string != "unverified" {
+    Button(action: { submit() }) {
+      if let q = quote {
         let expiry = Date(timeIntervalSince1970: TimeInterval(q["valid_until"].int))
         TimelineView(.explicit([Date.distantPast, expiry])) { _ in
           if Date.now >= expiry {
@@ -271,8 +281,16 @@ struct Checkout: View {
     }
     .clientPrimaryAction(loading: busy || rendering,
       loadingTitle: busy ? tr("正在提交…") : tr("正在加载…"), sweep: true)
-    .disabled(busy || quote == nil || quote?["change"]["method"].string == "unverified")
+    .disabled(busy || quote == nil)
     .accessibilityIdentifier("checkout.submit")
+    .alert(tr("确认无折抵更换套餐？"), isPresented: Binding(
+      get: { waiverVersion != nil }, set: { if !$0 { waiverVersion = nil } }
+    ), presenting: waiverVersion) { version in
+      Button(tr("取消"), role: .cancel) {}
+      Button(tr("确认更换"), role: .destructive) { submit(confirmedVersion: version) }
+    } message: { _ in
+      Text(tr("当前套餐无法计算折抵金额，更换后原套餐剩余权益将失效，是否继续购买？"))
+    }
   }
 
   private var priceRows: some View {
@@ -522,7 +540,7 @@ private struct PlanChangeSummary: View {
       }
       switch d["method"].string {
       case "none": Text(tr("本次变更不参与折抵。")).foregroundStyle(.secondary)
-      case "unverified": Text(tr("原套餐记录不完整，请先联系客服核对折抵。")).foregroundStyle(.secondary)
+      case "unverified": EmptyView()
       default:
         if showCreditDetails {
           if d["method"].string == "combined" && d["period_end"].int > 0 {

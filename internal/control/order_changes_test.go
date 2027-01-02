@@ -249,8 +249,15 @@ func TestLegacyUncertainNotForfeited(t *testing.T) {
 	q, req := x.prepare("gold", 1, "blocked")
 	expect(t, q.Change.Method == "unverified" && q.Credit == 0, "trusted broken history")
 	expect(t, errors.Is(x.user.Do(ctx, "POST", "/v1/orders", req, nil), api.Error{Code: "credit_unverified"}), "silently lost value")
-	q, _ = x.prepare("silver", 1, "ok")
-	expect(t, q.Kind == "renew", "blocked renewal")
+	renew, renewal := x.prepare("silver", 1, "ok")
+	expect(t, renew.Kind == "renew", "blocked renewal")
+	renewal.AcceptNoCredit = true
+	expect(t, errors.Is(x.user.Do(ctx, "POST", "/v1/orders", renewal, nil), api.Error{Code: "reconfirm"}), "accepted stale consent")
+	req.AcceptNoCredit = true
+	o := x.place(req)
+	expect(t, x.place(req).ID == o.ID, "duplicate change")
+	paid := x.pay(o)
+	expect(t, paid.State == "paid" && paid.Quote.Credit == 0 && paid.Quote.Returned == 0 && paid.Quote.Payable == q.Payable, "unexpected waiver settlement")
 }
 
 func TestCreditAdvanceAndQuoteTime(t *testing.T) {

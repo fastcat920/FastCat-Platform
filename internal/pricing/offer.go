@@ -15,10 +15,6 @@ func Estimate(s Status, item api.CatalogItem, devices int, now int64) *api.Store
 		out.Blocked = "remove_devices_first"
 		return out
 	}
-	if s.Change != nil && s.Change.Method == "unverified" {
-		out.Blocked = "credit_unverified"
-		return out
-	}
 	s.Coupons = PrepareCoupons(s.Coupons)
 	for _, period := range item.Prices {
 		if period.Months <= 0 {
