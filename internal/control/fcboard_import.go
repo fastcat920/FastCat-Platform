@@ -69,6 +69,8 @@ type FCBoardSnapshot struct {
 }
 type FCBoardUser struct {
 	ID               int64  `json:"id"`
+	AvatarPath       string `json:"avatar_path,omitempty"`
+	avatar           []byte
 	Email            string `json:"email"`
 	UUID             string `json:"uuid"`
 	SubscriptionHash string `json:"subscription_sha256"`
@@ -90,60 +92,66 @@ type FCBoardSession struct {
 }
 type FCBoardReport struct {
 	verifiedChecks int
-	PendingFCP     int `json:"pending_fcp_groups,omitempty"`
-	NativeBindings int `json:"native_bindings,omitempty"`
-	ChangedGroups  int `json:"confirmed_group_changes,omitempty"`
-	Invitations    int `json:"invitations,omitempty"`
-	InviteCodes    int `json:"invite_codes,omitempty"`
-	Shares         int `json:"settled_commission_rows,omitempty"`
-	Rewards        int `json:"historical_rewards,omitempty"`
-	Coupons        int `json:"coupon_history,omitempty"`
-	ActiveCoupons  int `json:"carried_coupons,omitempty"`
-	GiftCards      int `json:"giftcards,omitempty"`
-	ActiveGifts    int `json:"carried_gifts,omitempty"`
-	Redeemed       int `json:"gift_redemptions,omitempty"`
-	Articles       int `json:"articles,omitempty"`
-	ReviewArticles int `json:"restricted_articles,omitempty"`
-	Tickets        int `json:"tickets,omitempty"`
-	Messages       int `json:"support_messages,omitempty"`
+	PendingFCP     int   `json:"pending_fcp_groups,omitempty"`
+	NativeBindings int   `json:"native_bindings,omitempty"`
+	ChangedGroups  int   `json:"confirmed_group_changes,omitempty"`
+	Invitations    int   `json:"invitations,omitempty"`
+	InviteCodes    int   `json:"invite_codes,omitempty"`
+	AvatarFiles    int   `json:"avatar_files,omitempty"`
+	Avatars        int   `json:"avatars,omitempty"`
+	MaxMemberID    int64 `json:"max_member_id,omitempty"`
+	Shares         int   `json:"settled_commission_rows,omitempty"`
+	Rewards        int   `json:"historical_rewards,omitempty"`
+	Coupons        int   `json:"coupon_history,omitempty"`
+	ActiveCoupons  int   `json:"carried_coupons,omitempty"`
+	GiftCards      int   `json:"giftcards,omitempty"`
+	ActiveGifts    int   `json:"carried_gifts,omitempty"`
+	Redeemed       int   `json:"gift_redemptions,omitempty"`
+	Articles       int   `json:"articles,omitempty"`
+	ReviewArticles int   `json:"restricted_articles,omitempty"`
+	Tickets        int   `json:"tickets,omitempty"`
+	Messages       int   `json:"support_messages,omitempty"`
 
-	DeviceRows      int            `json:"legacy_devices,omitempty"`
-	DeviceSlots     int            `json:"occupied_slots,omitempty"`
-	DeviceOverrides int            `json:"gateway_overrides,omitempty"`
-	TrafficDays     int            `json:"traffic_day_rows,omitempty"`
-	MeterBarriers   int            `json:"reconciled_nodes,omitempty"`
-	OldReceipts     int            `json:"applied_batches,omitempty"`
-	Nodes           int            `json:"legacy_nodes,omitempty"`
-	Settlements     int            `json:"settlements,omitempty"`
-	SettlementCents int64          `json:"settlement_cents,omitempty"`
-	Orders          int            `json:"orders,omitempty"`
-	Credited        int            `json:"credited_orders,omitempty"`
-	OpenPayments    int            `json:"unsettled_payments,omitempty"`
-	Ledger          int            `json:"ledger_entries,omitempty"`
-	ArchivedEntries int            `json:"archived_entries,omitempty"`
-	HeldEntries     int            `json:"unsettled_entries,omitempty"`
-	Bank            int64          `json:"balance_cents,omitempty"`
-	Commission      int64          `json:"commission_cents,omitempty"`
-	Paid            int64          `json:"channel_paid_cents,omitempty"`
-	Plans           int            `json:"plans,omitempty"`
-	Groups          int            `json:"groups,omitempty"`
-	Rights          int            `json:"entitlements,omitempty"`
-	Permanent       int            `json:"permanent,omitempty"`
-	Unlimited       int            `json:"unlimited_devices,omitempty"`
-	ReviewPlans     int            `json:"review_plans,omitempty"`
-	Users           int            `json:"users"`
-	Suspended       int            `json:"suspended"`
-	Deleted         int            `json:"deleted"`
-	Replaced        int            `json:"replaced,omitempty"`
-	RetiredStaff    int            `json:"retired_staff,omitempty"`
-	Managers        int            `json:"managers,omitempty"`
-	LoginManagers   int            `json:"login_managers,omitempty"`
-	Operators       int            `json:"operators_for_review"`
-	Recover         int            `json:"requires_recovery"`
-	Accepted        int            `json:"sessions"`
-	Dropped         int            `json:"discarded_sessions"`
-	Replay          bool           `json:"already_applied"`
-	Issues          []FCBoardIssue `json:"issues,omitempty"`
+	DeviceRows       int            `json:"legacy_devices,omitempty"`
+	DeviceSlots      int            `json:"occupied_slots,omitempty"`
+	DeviceOverrides  int            `json:"gateway_overrides,omitempty"`
+	TrafficDays      int            `json:"traffic_day_rows,omitempty"`
+	MeterBarriers    int            `json:"reconciled_nodes,omitempty"`
+	OldReceipts      int            `json:"applied_batches,omitempty"`
+	Nodes            int            `json:"legacy_nodes,omitempty"`
+	Settlements      int            `json:"settlements,omitempty"`
+	SettlementCents  int64          `json:"settlement_cents,omitempty"`
+	Orders           int            `json:"orders,omitempty"`
+	Credited         int            `json:"credited_orders,omitempty"`
+	OpenPayments     int            `json:"unsettled_payments,omitempty"`
+	Ledger           int            `json:"ledger_entries,omitempty"`
+	ArchivedEntries  int            `json:"archived_entries,omitempty"`
+	HeldEntries      int            `json:"unsettled_entries,omitempty"`
+	Bank             int64          `json:"balance_cents,omitempty"`
+	Commission       int64          `json:"commission_cents,omitempty"`
+	Paid             int64          `json:"channel_paid_cents,omitempty"`
+	Plans            int            `json:"plans,omitempty"`
+	ReplacedPlans    int            `json:"replaced_plans,omitempty"`
+	ReplacedGroups   int            `json:"replaced_groups,omitempty"`
+	ReplacedArticles int            `json:"replaced_articles,omitempty"`
+	Groups           int            `json:"groups,omitempty"`
+	Rights           int            `json:"entitlements,omitempty"`
+	Permanent        int            `json:"permanent,omitempty"`
+	Unlimited        int            `json:"unlimited_devices,omitempty"`
+	ReviewPlans      int            `json:"review_plans,omitempty"`
+	Users            int            `json:"users"`
+	Suspended        int            `json:"suspended"`
+	Deleted          int            `json:"deleted"`
+	Replaced         int            `json:"replaced,omitempty"`
+	RetiredStaff     int            `json:"retired_staff,omitempty"`
+	Managers         int            `json:"managers,omitempty"`
+	LoginManagers    int            `json:"login_managers,omitempty"`
+	Operators        int            `json:"operators_for_review"`
+	Recover          int            `json:"requires_recovery"`
+	Accepted         int            `json:"sessions"`
+	Dropped          int            `json:"discarded_sessions"`
+	Replay           bool           `json:"already_applied"`
+	Issues           []FCBoardIssue `json:"issues,omitempty"`
 }
 type FCBoardIssue struct {
 	ID   int64  `json:"legacy_id"`
@@ -183,6 +191,7 @@ type fcImport struct {
 	accounts map[int64]string
 	report   *FCBoardReport
 	plans    map[int64]FCBoardPlan
+	planKeys map[int64]string
 	groups   map[int64]string
 }
 
@@ -204,7 +213,7 @@ func (s *Server) ImportFCBoard(ctx context.Context, data *FCBoardSnapshot, commi
 	if !commit {
 		return report, tx.Rollback(ctx)
 	}
-	return report, tx.Commit(ctx)
+	return report, commitFCBoard(ctx, tx)
 }
 
 func (s *Server) stageFCBoard(ctx context.Context, tx pgx.Tx, data *FCBoardSnapshot) (FCBoardReport, error) {
@@ -231,11 +240,11 @@ func (s *Server) stageFCBoard(ctx context.Context, tx pgx.Tx, data *FCBoardSnaps
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return report, err
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO fcboard_import(source,fingerprint,captured,result) VALUES($1,$2,$3,'{}')`, data.Source, fingerprint, data.Captured); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO fcboard_import(source,fingerprint,captured,result,numbers_applied) VALUES($1,$2,$3,'{}',true)`, data.Source, fingerprint, data.Captured); err != nil {
 		return report, err
 	}
 	job := &fcImport{Context: ctx, tx: tx, bridge: s.FCBoard, data: data, accounts: map[int64]string{}, report: &report,
-		plans: map[int64]FCBoardPlan{}, groups: map[int64]string{}}
+		plans: map[int64]FCBoardPlan{}, planKeys: map[int64]string{}, groups: map[int64]string{}}
 	for _, step := range []func() error{job.importCatalog, job.importIdentities, job.importRights, job.importInvites, job.importFinance, job.settleDirect, job.importFCNodes, job.importMeters, job.importGateway, job.importBenefits, job.importContent, job.importBindings} {
 		if err = step(); err != nil {
 			return report, err
@@ -265,10 +274,8 @@ func (s *Server) stageFCBoard(ctx context.Context, tx pgx.Tx, data *FCBoardSnaps
 
 func (job *fcImport) importIdentities() error {
 	x, tx, r := job.data, job.tx, job.report
-	if x.DataOnly {
-		if err := job.replaceIdentities(); err != nil {
-			return err
-		}
+	if err := job.replaceIdentities(); err != nil {
+		return err
 	}
 	keys := map[string]bool{}
 	blocked := map[int64]bool{}
@@ -279,9 +286,16 @@ func (job *fcImport) importIdentities() error {
 		r.Users++
 		addr := email(u.Email)
 		uid := id()
-		if u.ID < 1 || u.Created < 0 || u.Created > x.Captured || u.Deleted < 0 || u.Deleted > x.Captured || job.accounts[u.ID] != "" {
+		if u.ID < 1 || u.ID >= fcMaxValue || u.Created < 0 || u.Created > x.Captured || u.Deleted < 0 || u.Deleted > x.Captured || job.accounts[u.ID] != "" {
 			r.issue(u.ID, "invalid_or_duplicate_id")
 			continue
+		}
+		r.MaxMemberID = max(r.MaxMemberID, u.ID)
+		if u.Deleted == 0 && u.AvatarPath != "" {
+			r.AvatarFiles++
+			if len(u.avatar) != 0 {
+				r.Avatars++
+			}
 		}
 		if u.Admin || u.Staff {
 			r.Operators++
@@ -316,8 +330,8 @@ func (job *fcImport) importIdentities() error {
 			}
 			hash = []byte("unavailable:" + id())
 		}
-		if _, err := tx.Exec(job, `INSERT INTO accounts(id,email,secret,rekey,plan_id,expires,registered_at,suspended,closed_at,deleted_at)
-      VALUES($1,$2,$3,$4,'未开通',0,$5,$6,$7,$7)`, uid, addr, hash, ok, u.Created, disabled, u.Deleted); err != nil {
+		if _, err := tx.Exec(job, `INSERT INTO accounts(id,email,secret,rekey,plan_id,expires,registered_at,suspended,closed_at,deleted_at,member_no,avatar)
+      VALUES($1,$2,$3,$4,'未开通',0,$5,$6,$7,$7,$8,$9)`, uid, addr, hash, ok, u.Created, disabled, u.Deleted, u.ID, u.avatar); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(job, `INSERT INTO fcboard_users(source,legacy_id,account_id,legacy_uuid,subscription_digest)
@@ -363,6 +377,11 @@ func (b *FCBoardBridge) snapshotStamp(x *FCBoardSnapshot) (string, error) {
 	mac.Write([]byte("fcboard/snapshot/v1\x00"))
 	if e := json.NewEncoder(mac).Encode(x); e != nil {
 		return "", e
+	}
+	for _, u := range x.Users {
+		if len(u.avatar) > 0 {
+			fmt.Fprintf(mac, "avatar/%d/%x\n", u.ID, sha256.Sum256(u.avatar))
+		}
 	}
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }

@@ -20,6 +20,7 @@ import type { Order } from './contracts'
 import './order-records.css'
 
 type RecordItem = Order & {
+  record_no: number
   member_no: number
   commission: number
   email: string
@@ -155,7 +156,9 @@ function OrderTimeline({ order: o }: { order: RecordItem }) {
         <Line label={manual ? '人工确认净额' : '渠道净收'}>{money(q.payable - refunded)}</Line>
       )}
       {can('reconcile') && !!refunded && (
-        <button onClick={() => visit('reconcile', { id: o.id })}>查看本单退款</button>
+        <button onClick={() => visit('reconcile', { id: String(o.record_no), filter: 'record_no' })}>
+          查看本单退款
+        </button>
       )}
     </section>
   )
@@ -184,7 +187,8 @@ export function OrderRecords() {
     paid: ['支付时间', 'date'],
     merchant: ['易支付商户单号', 'text'],
     reference: ['支付流水号', 'text'],
-    id: ['内部订单ID', 'text'],
+    record_no: ['订单ID', 'number'],
+    id: ['订单关联标识', 'text'],
   }
   const [conditions, set] = usePageState<Condition[]>('filters', () => [
     ...(jump.channel ? [{ field: 'channel', op: '=', value: jump.channel }] : []),
@@ -269,6 +273,7 @@ export function OrderRecords() {
               onClick={() =>
                 csv('订单', [
                   [
+                    '订单ID',
                     '订单号',
                     '邮箱',
                     '商品',
@@ -281,6 +286,7 @@ export function OrderRecords() {
                     '创建时间',
                   ],
                   ...(result?.items || []).map((o) => [
+                    o.record_no,
                     o.order_no || o.id,
                     o.email,
                     title(o),
@@ -325,6 +331,7 @@ export function OrderRecords() {
               items={result.items}
               rowKey={(o) => o.id}
               columns={[
+                ['ID', (o) => o.record_no],
                 [
                   '订单号',
                   (o) => (
@@ -476,6 +483,7 @@ export function OrderRecords() {
               <strong>
                 {title(selected)} · {state(selected)}
               </strong>
+              <span className="muted">订单 ID {selected.record_no}</span>
               <CopyValue label="订单号" value={selected.order_no || selected.id} />
             </div>
             <Line label="用户">

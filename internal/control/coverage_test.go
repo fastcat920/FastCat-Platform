@@ -40,7 +40,24 @@ func TestCoverageAndDevice(t *testing.T) {
 	post := func(path string, v any) error { return f.admin.Do(ctx, "POST", base+path, v, nil) }
 	protected := api.Error{Code: "plan_requires_line"}
 	prod := api.Product{Plan: "test", Visible: true, Renewable: true, Prices: []api.Price{{Months: 1, Amount: 1500}}}
-	expect(t, errors.Is(post("products", prod), protected), "listed without a line")
+	must(t, post("products", prod))
+	var public []api.PublicPlan
+	must(t, c.Do(ctx, "GET", "/v1/public/store", nil, &public))
+	expect(t, len(public) == 1 && public[0].Plan == prod.Plan, "missing unbound plan")
+	must(t, post("epay", map[string]any{
+		"pid": "1024", "url": "https://gateway.invalid/pay/submit.php", "key": "only-in-mock",
+		"origin": "https://board.invalid", "type": "wxpay", "enabled": true, "revision": 0,
+	}))
+	cart := api.Cart{Plan: prod.Plan, Months: 1, Action: "purchase"}
+	var quote api.Quote
+	must(t, c.Do(ctx, "POST", "/v1/store/quote", cart, &quote))
+	var order api.Order
+	must(t, c.Do(ctx, "POST", "/v1/orders", api.Checkout{Cart: cart, Key: "unbound-product-0001", Expected: quote.Version, Expires: quote.ValidUntil}, &order))
+	expect(t, order.State == "pending" && order.Quote.Payable == 1500, "missing checkout without nodes")
+	must(t, c.Do(ctx, "POST", "/v1/orders/"+order.ID+"/cancel", nil, nil))
+	if _, err := c.Grant(ctx, "direct"); err == nil {
+		t.Fatal("listing a plan granted an unauthorized node")
+	}
 	prod.Visible = false
 	must(t, post("products", prod))
 	f.publish(t, "localhost:12346")

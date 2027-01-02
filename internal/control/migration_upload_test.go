@@ -1,7 +1,9 @@
 package control_test
 
 import (
+	"archive/zip"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fastcat.local/platform/api"
 	"fastcat.local/platform/internal/control"
@@ -41,12 +43,26 @@ func testUploaded(t *testing.T, mode string) {
  INSERT INTO staff_sessions(digest,staff_id,public_key,expires) VALUES('before','before','x',2000000000)`)
 		must(t, err)
 	}
+	serialState := func() string {
+		var state string
+		must(t, f.db.QueryRow(ctx, `SELECT concat_ws('/',a.last_value,a.is_called,n.last_value,n.is_called,
+			g.last_value,g.is_called,o.last_value,o.is_called)
+			FROM accounts_member_no_seq a,announcement_numbers n,guide_numbers g,order_numbers_number_seq o`).Scan(&state))
+		return state
+	}
+	before := serialState()
+	checkPreview := func() {
+		t.Helper()
+		if after := serialState(); after != before {
+			t.Fatalf("preview changed public sequences %s -> %s", before, after)
+		}
+	}
 	data, e := exec.Command("python3", "-B", "-c", `import sys,json
 sys.path.insert(0,'../../tests/migration')
 from test_handoff import rehearsal
 x=rehearsal()
 if sys.argv[1]=='data': x['v2_user'][0].update(is_staff=1,password=sys.argv[2])
-if sys.argv[1]=='panel': x['v2_user'][0].update(is_admin=1,password=sys.argv[2])
+if sys.argv[1]=='panel': x['v2_user'][0].update(is_admin=1,password=sys.argv[2],avatar_path='a'*32+'.webp')
 x['controls']=x.pop('handoff')['control']
 if sys.argv[1]!='legacy':
     x['v2_balance_ledger'][0].update(balance_before=None,balance_after=None)
@@ -72,6 +88,22 @@ print(json.dumps(dumps(x)))`, mode, string(hash)).Output()
 			must(t, e)
 			hashes += api.Hash([]byte(files[i]))
 		}
+		if mode == "panel" {
+			image, e := base64.StdEncoding.DecodeString("UklGRiQAAABXRUJQVlA4TBgAAAAv/8A/AAdQwELUv/8BAEX6/58i+p/6338=")
+			must(t, e)
+			var avatars bytes.Buffer
+			writer := zip.NewWriter(&avatars)
+			dst, e := writer.Create("avatars/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.webp")
+			must(t, e)
+			_, e = dst.Write(image)
+			must(t, e)
+			must(t, writer.Close())
+			part, e := w.CreateFormFile("avatars", "avatars.zip")
+			must(t, e)
+			_, e = part.Write(avatars.Bytes())
+			must(t, e)
+			hashes += api.Hash(avatars.Bytes())
+		}
 		must(t, w.Close())
 		req, e := http.NewRequestWithContext(ctx, "POST", f.server.URL+"/v1/admin/migration/preview", &b)
 		must(t, e)
@@ -91,6 +123,9 @@ print(json.dumps(dumps(x)))`, mode, string(hash)).Output()
 		must(t, json.NewDecoder(res.Body).Decode(&v))
 		if initial {
 			review = v.Review
+			if mode == "panel" && (review["avatars"] != "1" || review["max_member_id"] != "1") {
+				t.Fatal("missing avatar count or user number", review)
+			}
 			if review["balance"] != "1500" || review["dg_devices"] != map[bool]string{true: "0", false: "1"}[mode == "panel"] || v.ID != "" {
 				t.Fatal("initial inventory", review, v.Blocked)
 			}
@@ -121,6 +156,7 @@ print(json.dumps(dumps(x)))`, mode, string(hash)).Output()
 			files[2] = string(confirmation)
 		}
 		id := upload(false)
+		checkPreview()
 		if mode == "downgrade" {
 			countFC(t, f, "SELECT count(*) FROM staff_sessions WHERE digest='before'", 1)
 			return
@@ -136,8 +172,16 @@ print(json.dumps(dumps(x)))`, mode, string(hash)).Output()
 			t.Fatal("no readback", staged["blocked"])
 		}
 		countFC(t, f, "SELECT count(*) FROM fcboard_import", 0)
+		checkPreview()
 		must(t, f.admin.Do(ctx, "POST", "/v1/admin/migration/"+action, payload, nil))
 		countFC(t, f, "SELECT count(*) FROM fcboard_import", int64(i))
+		if i == 0 {
+			checkPreview()
+		} else {
+			countFC(t, f, "SELECT count(*) FROM accounts a JOIN fcboard_users u ON a.id=u.account_id WHERE a.member_no=u.legacy_id", 1)
+			countFC(t, f, "SELECT count(*) FROM order_numbers n JOIN fcboard_orders o USING(order_id) WHERE n.number<>o.legacy_id", 0)
+			countFC(t, f, "SELECT count(*) FROM accounts_member_no_seq WHERE NOT is_called AND last_value=(SELECT max(member_no)+1 FROM accounts)", 1)
+		}
 		if mode == "data" {
 			countFC(t, f, "SELECT count(*) FROM staff JOIN fcboard_users USING(account_id) WHERE enabled AND employee AND role='support'", int64(i))
 		}
@@ -146,6 +190,7 @@ print(json.dumps(dumps(x)))`, mode, string(hash)).Output()
 			countFC(t, f, "SELECT count(*) FROM staff WHERE enabled AND id='before'", int64(1-i))
 			countFC(t, f, "SELECT count(*) FROM staff JOIN fcboard_users USING(account_id) WHERE enabled AND role='manager' AND email='user@example.invalid'", int64(i))
 			if i == 1 {
+				countFC(t, f, "SELECT count(*) FROM accounts WHERE member_no=1 AND email='user@example.invalid' AND substr(avatar,1,2)=decode('ffd8','hex')", 1)
 				var actual []byte
 				must(t, f.db.QueryRow(ctx, "SELECT secret FROM staff WHERE enabled AND role='manager'").Scan(&actual))
 				must(t, bcrypt.CompareHashAndPassword(actual, []byte("source-password")))

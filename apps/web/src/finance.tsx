@@ -521,12 +521,12 @@ function Reviews() {
     filter,
     pages,
     filtered,
-  } = useHistorySearch<RefundReview>(
+  } = useHistorySearch<RefundReview & { record_no: number }>(
     '/v1/admin/refunds/search',
     {
       reference: ['退款流水', 'text'],
       order_no: ['原订单号', 'text'],
-      id: ['内部订单ID', 'text'],
+      record_no: ['订单ID', 'number'],
       state: ['退款状态', states],
       amount: ['退款金额（元）', 'number'],
       created: ['退款时间', 'date'],
@@ -536,8 +536,11 @@ function Reviews() {
         ? [{ field: 'reference', op: '=', value: target.account }]
         : []),
       ...(target.filter === 'review' ? [{ field: 'state', op: '=', value: 'review' }] : []),
-      ...(target.id ? [{ field: 'id', op: '=', value: target.id }] : []),
+      ...(target.filter === 'record_no' && target.id
+        ? [{ field: 'record_no', op: '=', value: target.id }]
+        : []),
     ],
+    target.id && target.filter !== 'record_no' ? [{ field: 'id', op: '=', value: target.id }] : [],
   )
   return (
     <Card title="退款复核">
@@ -551,7 +554,7 @@ function Reviews() {
                 {r.action === 'deposit' ? '钱包充值' : r.action === 'reset' ? '流量重置' : '套餐'} ·{' '}
                 {money(r.amount)}
                 <small>
-                  退款 {r.reference} · 订单 {r.order_no || r.order}
+                  退款 {r.reference} · 订单 ID {r.record_no} · 订单号 {r.order_no || r.order}
                 </small>
                 <small>
                   {at(r.created)} · 累计退款 {money(r.total)}

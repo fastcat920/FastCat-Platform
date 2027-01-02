@@ -237,8 +237,8 @@ func (s *Server) signup(q *request) (any, error) {
 				return err
 			}
 		}
-		_, e = tx.Exec(q, `INSERT INTO accounts(id,email,secret,plan_id,expires,inviter,invite_code,reset_at,registered_at,referral_override)
- VALUES ($1,$2,$3,$4,$6,$5,DEFAULT,$7,$8,false)`, uid, to, h, plan, sponsor, expiry, reset, now)
+		_, e = tx.Exec(q, `INSERT INTO accounts(id,email,secret,plan_id,expires,inviter,invite_code,reset_at,registered_at,referral_override,member_no)
+ VALUES ($1,$2,$3,$4,$6,$5,DEFAULT,$7,$8,false,next_public_member_no())`, uid, to, h, plan, sponsor, expiry, reset, now)
 		if e == nil {
 			if _, err := tx.Exec(q, "SELECT notify_enqueue('account.welcome',$1,$1,'{}',$2)", uid, now); err != nil {
 				return err

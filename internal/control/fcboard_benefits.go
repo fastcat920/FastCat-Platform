@@ -127,7 +127,7 @@ func (job *fcImport) importBenefits() error {
 				job.report.issue(v.ID, "coupon_plan_not_found")
 				continue
 			}
-			c.Plans = append(c.Plans, fcCatalogKey(job.data.Source, 'p', n))
+			c.Plans = append(c.Plans, job.planKeys[n])
 		}
 		for _, key := range v.Periods {
 			months, ok := fcMonths[key]

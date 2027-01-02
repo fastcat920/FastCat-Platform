@@ -205,6 +205,8 @@ def review_counts(old, dg):
     for field in ('balance','commission_balance','u','d'):
         values[field] = sum(integer(u,field) for u in users)
     values['nodes'] = sum(len(old.get('v2_server_'+kind,[])) for kind in NODE_KINDS)
+    values['avatars'] = sum(1 for u in users if u.get('avatar_path') and not u.get('deleted_at'))
+    values['max_member_id'] = max((integer(u,'id') for u in users),default=0)
     return {key:str(value) for key,value in values.items()}
 
 

@@ -314,10 +314,11 @@ func (s *Server) testNotice(q *request) (any, error) {
 }
 
 var noticeFilter = map[string]filterColumn{
-	"delivery": {"d.id", "number"},
-	"article":  {"CASE WHEN m.ann_round IS NOT NULL THEN m.resource ELSE '' END", "text"},
-	"event":    {"e.id", "number"},
-	"kind":     {"e.kind", "choice"}, "audience": {"m.audience", "choice"}, "channel": {"d.channel", "choice"},
+	"delivery":   {"d.id", "number"},
+	"article_no": {"SELECT art.ann_no FROM articles art WHERE m.ann_round IS NOT NULL AND art.id=m.resource", "number"},
+	"article":    {"CASE WHEN m.ann_round IS NOT NULL THEN m.resource ELSE '' END", "text"},
+	"event":      {"e.id", "number"},
+	"kind":       {"e.kind", "choice"}, "audience": {"m.audience", "choice"}, "channel": {"d.channel", "choice"},
 	"test": {"coalesce(e.fields->>'preview'='yes',false)", "bool"}, "state": {"d.state", "choice"}, "member": {"a.member_no", "number"}, "date": {"d.updated", "date"}, "code": {"d.code", "text"},
 }
 

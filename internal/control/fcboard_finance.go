@@ -109,7 +109,7 @@ func (job *fcImport) quoteFC(o FCBoardOrder) (api.Quote, bool) {
 		if !ok {
 			return q, false
 		}
-		q.Plan = fcCatalogKey(job.data.Source, 'p', p.ID)
+		q.Plan = job.planKeys[p.ID]
 		q.PlanName = p.Name
 		q.PlanNameEN = p.English
 		if o.Period == "reset_price" {
@@ -135,6 +135,10 @@ func (job *fcImport) importFinance() error {
 	receipts := map[string]bool{}
 	ambiguous := ambiguousReferences(job.data)
 	for _, o := range v.Orders {
+		if o.ID >= fcMaxValue {
+			r.issue(o.ID, "invalid_order_id")
+			continue
+		}
 		if !job.data.DataOnly && pendingCommission(o) {
 			r.issue(o.ID, "commission_not_settled")
 			continue
@@ -192,6 +196,19 @@ func (job *fcImport) importFinance() error {
 		if o.Status == 4 {
 			r.Credited++
 		}
+	}
+	// Preserve existing orders and their transaction numbers when a legacy
+	// admin number takes precedence. No preview consumes a sequence value.
+	if _, err := job.tx.Exec(job, `WITH displaced AS (
+ SELECT n.order_id,greatest((SELECT max(number) FROM order_numbers),
+  (SELECT max(legacy_id) FROM fcboard_orders WHERE source=$1))+row_number() OVER(ORDER BY n.number) AS new_number
+ FROM order_numbers n JOIN fcboard_orders f ON f.source=$1 AND f.legacy_id=n.number)
+ UPDATE order_numbers n SET number=d.new_number FROM displaced d WHERE n.order_id=d.order_id`, job.data.Source); err != nil {
+		return err
+	}
+	if _, err := job.tx.Exec(job, `INSERT INTO order_numbers(order_id,number)
+ SELECT order_id,legacy_id FROM fcboard_orders WHERE source=$1`, job.data.Source); err != nil {
+		return err
 	}
 	applied := map[int64]bool{}
 	for _, o := range v.Orders {

@@ -5,7 +5,26 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+
+	"golang.org/x/image/webp"
 )
+
+// FCBoardAvatar only accepts the 256px WebP thumbnails produced by FC-Board.
+// Decode from memory, then use exactly the same format as a native upload.
+func FCBoardAvatar(raw []byte) ([]byte, error) {
+	if len(raw) == 0 || len(raw) > 524288 {
+		return nil, bad
+	}
+	cfg, err := webp.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width != 256 || cfg.Height != 256 {
+		return nil, bad
+	}
+	src, err := webp.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, bad
+	}
+	return avatarJPEG(src)
+}
 
 // Avatar strips metadata, crops a centered square and limits the overview
 // payload. Decode dimensions before allocating a frame for an untrusted file.
@@ -21,6 +40,10 @@ func Avatar(raw []byte) ([]byte, error) {
 	if e != nil {
 		return nil, bad
 	}
+	return avatarJPEG(src)
+}
+
+func avatarJPEG(src image.Image) ([]byte, error) {
 	bounds := src.Bounds()
 	side := min(bounds.Dx(), bounds.Dy())
 	n := min(side, 160)

@@ -13,6 +13,7 @@ import (
 
 type accessGroup struct {
 	ID       string   `json:"id"`
+	Number   int64    `json:"number"`
 	Name     string   `json:"name"`
 	Revision int64    `json:"revision"`
 	Plans    []string `json:"plans"`
@@ -21,10 +22,10 @@ type accessGroup struct {
 }
 
 func (s *Server) accessGroups(q *request) (any, error) {
-	rows, e := s.DB.Query(q, `SELECT g.id,g.name,g.revision,
+	rows, e := s.DB.Query(q, `SELECT g.id,g.number,g.name,g.revision,
  ARRAY(SELECT plan_id FROM access_plans WHERE group_id=g.id ORDER BY plan_id),
  (SELECT count(*) FROM account_access WHERE group_id=g.id),ARRAY(SELECT line_id FROM access_lines WHERE group_id=g.id ORDER BY line_id)
- FROM access_groups g ORDER BY g.name`)
+ FROM access_groups g ORDER BY g.number`)
 	if e != nil {
 		return nil, e
 	}
@@ -77,8 +78,7 @@ func (s *Server) saveAccess(q *request) (any, error) {
 			if v.Remove || v.Revision != 0 {
 				return bad
 			}
-			v.ID = id()
-			if _, e := tx.Exec(q, "INSERT INTO access_groups(id,name) VALUES($1,$2)", v.ID, v.Name); e != nil {
+			if e := tx.QueryRow(q, "INSERT INTO access_groups(name) VALUES($1) RETURNING id", v.Name).Scan(&v.ID); e != nil {
 				return e
 			}
 		} else {
@@ -126,11 +126,13 @@ func (s *Server) saveAccess(q *request) (any, error) {
 		if _, e = tx.Exec(q, "UPDATE lines SET revision=revision+1 WHERE id=ANY($1::text[])", affected); e != nil {
 			return e
 		}
-		if e := checkOverrideCoverage(q, tx, v.ID, ""); e != nil {
-			return e
-		}
+		// An imported group with no nodes cannot lose a working binding
+		// when its name, plans or first set of nodes is saved.
 		if len(oldLines) == 0 {
 			return nil
+		}
+		if e := checkOverrideCoverage(q, tx, v.ID, ""); e != nil {
+			return e
 		}
 		if e = checkUncovered(q, tx, `p.id=ANY($1::text[]) AND `+protectedPlan+` AND NOT EXISTS(SELECT 1`+enabledBinding+`)`, oldPlans); e != nil {
 			return e

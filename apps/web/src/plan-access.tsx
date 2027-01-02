@@ -4,6 +4,7 @@ import { Empty, Modal, useApp, useLoad, useTask } from './ui'
 import { RecordDrawer } from './workspace'
 
 export type Plan = CatalogItem & {
+  number: number
   version: string
   groups: string[]
   users: number
@@ -28,7 +29,7 @@ export function PlanCoverageDrawer({
       <div className="drawerLead">
         <strong>{plan.name}</strong>
         <small>
-          {plan.plan} · {plan.visible ? '在售' : plan.renewable ? '仅续费' : '未上架'}
+          ID {plan.number} · {plan.visible ? '在售' : plan.renewable ? '仅续费' : '未上架'}
           {plan.signup ? ' · 注册赠送' : ''}
         </small>
       </div>

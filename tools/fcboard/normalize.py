@@ -339,6 +339,10 @@ def normalize(raw):
         if not u['deleted_at']:
             u.update(email=row['email'],uuid=row['uuid'].lower(),password=row['password'],
                      password_algo=row['password_algo'] or '',password_salt=row['password_salt'] or '')
+            if row.get('avatar_path'):
+                if not re.fullmatch(r'[a-f0-9]{32}\.webp', row['avatar_path']):
+                    raise Invalid('invalid avatar filename')
+                u['avatar_path']=row['avatar_path']
             if row['token']:
                 u['subscription_sha256']=hashlib.sha256(row['token'].encode()).hexdigest()
         snapshot['users'].append(u)

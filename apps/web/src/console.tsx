@@ -99,7 +99,11 @@ function Content({ page }: { page: PageKey }) {
         </Suspense>
       )
     case 'migration':
-      return <Suspense fallback={<Empty>正在加载迁移状态…</Empty>}><Migration /></Suspense>
+      return (
+        <Suspense fallback={<Empty>正在加载迁移状态…</Empty>}>
+          <Migration />
+        </Suspense>
+      )
     case 'servers':
     case 'lines':
     case 'egress':
@@ -174,7 +178,7 @@ function PlanReader() {
           items={data}
           rowKey={(p) => p.plan}
           columns={[
-            ['ID', (p) => p.plan],
+            ['ID', (p) => p.number],
             ['套餐名称', (p) => p.name],
             ['流量', (p) => bytes(p.quota)],
             ['单设备带宽', (p) => bandwidth(p.bandwidth_mbps)],
@@ -285,14 +289,7 @@ function PlanCopy({ editing }: { editing: Plan | null }) {
       <div className="two">
         <label>
           套餐编号
-          <input
-            name="id"
-            required
-            readOnly={!!editing}
-            defaultValue={editing?.plan}
-            maxLength={64}
-            pattern="[a-zA-Z0-9_\-]+"
-          />
+          <input readOnly value={editing?.number ?? '保存后自动分配'} />
         </label>
 
         <label>
@@ -332,7 +329,7 @@ function Inventory() {
   const [linkedPlan, clearLink] = usePageState('record', target.id || '')
   const fields: Fields = {
     name: ['套餐名称', 'text'],
-    id: ['套餐编号', 'text'],
+    id: ['套餐编号', 'number'],
     visible: ['销售状态', { true: '已上架', false: '未上架' }],
     renewable: ['允许续费', yesNo],
     users: ['有效人数', 'number'],
@@ -350,7 +347,6 @@ function Inventory() {
     signup: { field: 'signup', op: '=', value: 'true' },
   }
   const [criteria, setCriteria] = usePageState<Condition[]>('filters', () => {
-    if (target.id) return [{ field: 'id', op: '=', value: target.id }]
     if (target.filter === 'unbound') return [defaults.visible, defaults.unbound]
     const x = defaults[target.filter || '']
     return x ? [x] : []
@@ -358,7 +354,7 @@ function Inventory() {
   const data = all?.filter((p) =>
     matches(criteria, {
       name: p.name,
-      id: p.plan,
+      id: p.number,
       visible: !!p.visible,
       renewable: !!p.renewable,
       users: p.active_users,
@@ -374,7 +370,9 @@ function Inventory() {
   // throughout an edit, even if the list is refreshed behind the drawer.
   useEffect(() => {
     if (!linkedPlan || !all) return
-    edit(all.find((p) => p.plan === linkedPlan))
+    const linked = all.find((p) => p.plan === linkedPlan)
+    if (linked) setCriteria([{ field: 'id', op: '=', value: String(linked.number) }])
+    edit(linked)
     clearLink('')
   }, [all, linkedPlan, clearLink])
   const access = useLoad<AccessData>(editing === undefined ? null : '/v1/admin/access-groups')
@@ -462,7 +460,7 @@ function Inventory() {
               操作: 152,
             }}
             columns={[
-              ['ID', (p) => p.plan],
+              ['ID', (p) => p.number],
               [
                 '套餐名称',
                 (p) => (
@@ -557,7 +555,7 @@ function Inventory() {
             className="stack"
             onSubmit={submit(async (f) => {
               if (!access.data) return
-              const id = editing?.plan ?? field(f, 'id')
+              const id = editing?.plan ?? ''
               const prices: Price[] = []
               for (const months of periods) {
                 const raw = field(f, 'period' + months)
@@ -631,7 +629,9 @@ function Inventory() {
               {access.data && !access.data.groups.length && (
                 <small>暂无权限组，请先在「权限组管理」中创建。</small>
               )}
-              <small>可选择多个组，重复节点只下发一次。套餐上架前需有启用的节点。</small>
+              <small>
+                可选择多个组，重复节点只下发一次。无节点也可上架，用户需等节点启用后才能连接。
+              </small>
             </fieldset>
             <strong>周期定价</strong>
             <div className="two">

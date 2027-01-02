@@ -3,10 +3,12 @@ package control
 import (
 	"crypto/sha256"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"fastcat.local/platform/api"
 	"fastcat.local/platform/internal/pricing"
+	"github.com/jackc/pgx/v5"
 )
 
 // Zero device slots is meaningful only for an imported, existing subscriber.
@@ -60,6 +62,18 @@ func fcCatalogKey(source string, kind byte, n int64) string {
 	h := sha256.Sum256([]byte(source))
 	return fmt.Sprintf("fc%c-%x-%d", kind, h[:8], n)
 }
+
+// An older installation may have a named key referenced by existing invoices.
+// Resolve by public number and replace in place so those references survive.
+func (job *fcImport) catalogKey(table string, n int64) (string, bool, error) {
+	var key string
+	err := job.tx.QueryRow(job, "SELECT id FROM "+table+" WHERE number=$1 FOR UPDATE", n).Scan(&key)
+	if err == pgx.ErrNoRows {
+		return strconv.FormatInt(n, 10), false, nil
+	}
+	return key, true, err
+}
+
 func (job *fcImport) importCatalog() error {
 	r := job.data.Rights
 	if r == nil {
@@ -70,14 +84,40 @@ func (job *fcImport) importCatalog() error {
 		return nil
 	}
 	src := job.data.Source
+	if job.data.DataOnly {
+		// Release incoming names together to permit swaps between two numbers.
+		numbers := make([]int64, 0, len(r.Groups))
+		for _, g := range r.Groups {
+			numbers = append(numbers, g.ID)
+		}
+		if _, err := job.tx.Exec(job, `UPDATE access_groups SET name=gen_random_uuid()::text WHERE number=ANY($1)`, numbers); err != nil {
+			return err
+		}
+	}
 	for _, g := range r.Groups {
 		name := strings.TrimSpace(g.Name)
-		if g.ID <= 0 || name == "" || len(name) > 160 || job.groups[g.ID] != "" {
+		if g.ID <= 0 || g.ID >= fcMaxValue || name == "" || len(name) > 160 || job.groups[g.ID] != "" {
 			job.report.issue(g.ID, "invalid_access_group")
 			continue
 		}
-		key := fcCatalogKey(src, 'g', g.ID)
-		tag, err := job.tx.Exec(job, "INSERT INTO access_groups(id,name) VALUES($1,$2) ON CONFLICT DO NOTHING", key, name)
+		key, exists, err := job.catalogKey("access_groups", g.ID)
+		if err != nil {
+			return err
+		}
+		if exists && !job.data.DataOnly {
+			job.report.issue(g.ID, "access_group_collision")
+			continue
+		}
+		if exists {
+			job.report.ReplacedGroups++
+			for _, table := range []string{"access_plans", "access_lines", "fcboard_node_groups"} {
+				if _, err = job.tx.Exec(job, "DELETE FROM "+table+" WHERE group_id=$1", key); err != nil {
+					return err
+				}
+			}
+		}
+		tag, err := job.tx.Exec(job, `INSERT INTO access_groups(id,name,number) VALUES($1,$2,$3)
+          ON CONFLICT(number) DO UPDATE SET name=excluded.name,revision=access_groups.revision+1 WHERE access_groups.id=excluded.id AND $4`, key, name, g.ID, job.data.DataOnly)
 		if err != nil {
 			return err
 		}
@@ -93,7 +133,7 @@ func (job *fcImport) importCatalog() error {
 	}
 	for _, p := range r.Plans {
 		name := strings.TrimSpace(p.Name)
-		if p.ID <= 0 || job.plans[p.ID].ID != 0 || name == "" || len(name) > 160 || job.groups[p.Group] == "" ||
+		if p.ID <= 0 || p.ID >= fcMaxValue || job.plans[p.ID].ID != 0 || name == "" || len(name) > 160 || job.groups[p.Group] == "" ||
 			p.GiB <= 0 || p.GiB > 8388607 || p.Devices < 0 || p.Devices > 200 || p.Speed < 0 || p.Speed > 100000 ||
 			p.Rank < 0 || p.Rank > 2147483647 || p.Prices == nil || p.Reset != nil && (*p.Reset < 0 || *p.Reset > 4) {
 			job.report.issue(p.ID, "invalid_plan_or_missing_group")
@@ -105,8 +145,18 @@ func (job *fcImport) importCatalog() error {
 			job.report.issue(p.ID, "ambiguous_global_annual_reset")
 			continue
 		}
-		key := fcCatalogKey(src, 'p', p.ID)
+		key, exists, err := job.catalogKey("plans", p.ID)
+		if err != nil {
+			return err
+		}
+		if exists && !job.data.DataOnly {
+			job.report.issue(p.ID, "plan_collision")
+			continue
+		}
 		product := api.Product{Plan: key, Prices: p.Prices, NameEN: p.English, Description: p.Description, DescriptionEN: p.DescriptionEN}
+		if job.data.DataOnly && len(p.Prices) > 0 {
+			product.Visible, product.Renewable = p.Visible, p.Renewable
+		}
 		if !pricing.ProductTextValid(product) || len(p.Prices) > 0 && !pricing.ProductValid(product) {
 			job.report.issue(p.ID, "unsupported_plan_price_or_text")
 			continue
@@ -119,8 +169,18 @@ func (job *fcImport) importCatalog() error {
 		if p.OneTime != nil || p.Capacity != nil || p.Devices == 0 || len(p.Prices) == 0 {
 			job.report.ReviewPlans++
 		}
-		tag, err := job.tx.Exec(job, `INSERT INTO plans(id,name,quota,device_limit,bandwidth_mbps,display_rank)
-            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, key, name, p.GiB<<30, max(p.Devices, 1), p.Speed, p.Rank)
+		if exists {
+			job.report.ReplacedPlans++
+			for _, table := range []string{"access_plans", "plan_lines"} {
+				if _, err = job.tx.Exec(job, "DELETE FROM "+table+" WHERE plan_id=$1", key); err != nil {
+					return err
+				}
+			}
+		}
+		tag, err := job.tx.Exec(job, `INSERT INTO plans(id,name,quota,device_limit,bandwidth_mbps,display_rank,number)
+            VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(number) DO UPDATE SET name=excluded.name, quota=excluded.quota,
+             device_limit=excluded.device_limit,bandwidth_mbps=excluded.bandwidth_mbps,display_rank=excluded.display_rank
+             WHERE plans.id=excluded.id AND $8`, key, name, p.GiB<<30, max(p.Devices, 1), p.Speed, p.Rank, p.ID, job.data.DataOnly)
 		if err != nil {
 			return err
 		}
@@ -134,12 +194,18 @@ func (job *fcImport) importCatalog() error {
 		if _, err = job.tx.Exec(job, "INSERT INTO access_plans(group_id,plan_id) VALUES($1,$2)", job.groups[p.Group], key); err != nil {
 			return err
 		}
-		// No sales before coverage, payment, renewal and policy validation.
-		if _, err = job.tx.Exec(job, "INSERT INTO products(plan_id,config) VALUES($1,$2)", key, product); err != nil {
+		if _, err = job.tx.Exec(job, "INSERT INTO products(plan_id,config) VALUES($1,$2) ON CONFLICT(plan_id) DO UPDATE SET config=excluded.config,updated_at=now()", key, product); err != nil {
 			return err
 		}
 		job.plans[p.ID] = p
+		job.planKeys[p.ID] = key
 		job.report.Plans++
+	}
+	if job.report.ReplacedPlans+job.report.ReplacedGroups > 0 {
+		_, err := job.tx.Exec(job, `UPDATE grants g SET expires=extract(epoch FROM now())::bigint
+ FROM sessions s JOIN devices d ON d.id=s.device_id WHERE s.digest=g.session_digest
+ AND g.expires>extract(epoch FROM now()) AND NOT EXISTS(SELECT FROM authorized_account_lines a WHERE a.account_id=d.account_id AND a.line_id=g.line_id)`)
+		return err
 	}
 	return nil
 }
@@ -192,7 +258,7 @@ func (job *fcImport) importRights() error {
 			if v.Devices == 0 {
 				job.report.Unlimited++
 			}
-			key := fcCatalogKey(job.data.Source, 'p', p.ID)
+			key := job.planKeys[p.ID]
 			// Change plan while expiry is still zero. This avoids sending a
 			// purchase notice and lets the normal plan-change trigger run.
 			if _, err := job.tx.Exec(job, "UPDATE accounts SET plan_id=$1 WHERE id=$2", key, uid); err != nil {

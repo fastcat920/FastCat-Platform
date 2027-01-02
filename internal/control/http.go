@@ -43,6 +43,9 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed catalog_numbers.sql
+var catalogNumbers string
+
 //go:embed seats.sql
 var seatSchema string
 
@@ -214,6 +217,12 @@ func (s *Server) migrateOnce(ctx context.Context) error {
 			if _, err := tx.Exec(ctx, fcboardSchema); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.Exec(ctx, catalogNumbers); err != nil {
+			return err
+		}
+		if err := upgradeFCBoardNumbers(ctx, tx); err != nil {
+			return err
 		}
 		if s.BootstrapManagerOnly && s.Admin != "" {
 			if _, err := tx.Exec(ctx, `INSERT INTO panel_first_login(singleton)
@@ -404,7 +413,7 @@ func (s *Server) wrap(fn reply, scope string) http.HandlerFunc {
 		var e error
 		if r.Pattern == "POST /v1/admin/migration/preview" {
 			body = []byte(r.Header.Get("X-FCP-Files"))
-			if len(body) != 192 {
+			if len(body) != 192 && len(body) != 256 {
 				sendError(w, bad)
 				return
 			}

@@ -23,10 +23,10 @@ func email(v string) string {
 }
 func (s *Server) plan(q *request) (any, error) {
 	var p api.Plan
-	if q.decode(&p) != nil || !shortName.MatchString(p.ID) || strings.TrimSpace(p.Name) == "" || len(p.Name) > 160 || p.Quota <= 0 || p.Devices < 1 || p.Devices > 200 || p.Bandwidth < 0 || p.Bandwidth > 100000 {
+	if q.decode(&p) != nil || p.ID != "" && !shortName.MatchString(p.ID) || strings.TrimSpace(p.Name) == "" || len(p.Name) > 160 || p.Quota <= 0 || p.Devices < 1 || p.Devices > 200 || p.Bandwidth < 0 || p.Bandwidth > 100000 {
 		return nil, bad
 	}
-	_, e := s.DB.Exec(q, "INSERT INTO plans(id,name,device_limit,quota,bandwidth_mbps) VALUES($1,$2,$3,$4,$5)", p.ID, p.Name, p.Devices, p.Quota, p.Bandwidth)
+	e := s.DB.QueryRow(q, "INSERT INTO plans(id,name,device_limit,quota,bandwidth_mbps) VALUES($1,$2,$3,$4,$5) RETURNING id", p.ID, p.Name, p.Devices, p.Quota, p.Bandwidth).Scan(&p.ID)
 	return p, e
 }
 func (s *Server) account(q *request) (any, error) {
@@ -39,7 +39,7 @@ func (s *Server) account(q *request) (any, error) {
 		return nil, e
 	}
 	uid := id()
-	_, e = s.DB.Exec(q, "INSERT INTO accounts(id,email,secret,plan_id,expires,registered_at) VALUES($1,$2,$3,$4,$5,extract(epoch FROM now())::bigint)", uid, email(a.Email), hash, a.Plan, a.Expires)
+	_, e = s.DB.Exec(q, "INSERT INTO accounts(id,email,secret,plan_id,expires,registered_at,member_no) VALUES($1,$2,$3,$4,$5,extract(epoch FROM now())::bigint,next_public_member_no())", uid, email(a.Email), hash, a.Plan, a.Expires)
 	return map[string]string{"id": uid}, e
 }
 func (s *Server) agent(q *request) (any, error) {

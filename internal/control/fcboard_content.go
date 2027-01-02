@@ -2,6 +2,7 @@ package control
 
 import (
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"sort"
 	"strings"
 )
@@ -55,6 +56,10 @@ func (job *fcImport) importContent() error {
 	if g == nil {
 		return nil
 	}
+	if _, err := job.tx.Exec(job, "SET LOCAL fastcat.announcement_editor='active'"); err != nil {
+		return err
+	}
+	seenArticles := make(map[string]bool)
 	for _, v := range g.Articles {
 		if v.ID <= 0 || v.Kind != "guide" && v.Kind != "notice" || !fcText(v.Title, 180) || strings.TrimSpace(v.Title) == "" || !fcText(v.TitleEN, 180) || !fcText(v.Category, 96) || !fcText(v.CategoryEN, 96) ||
 			strings.TrimSpace(v.Body) == "" || len(v.Body) > 1<<20 || len(v.BodyEN) > 1<<20 || v.Created <= 0 || v.Updated < v.Created || v.Updated > job.data.Captured {
@@ -75,18 +80,36 @@ func (job *fcImport) importContent() error {
 			}
 		}
 		aid := fcCatalogKey(job.data.Source, kind, v.ID)
+		if v.ID >= fcMaxValue || seenArticles[aid] {
+			job.report.issue(v.ID, "duplicate_article")
+			continue
+		}
+		seenArticles[aid] = true
+		number := "guide_no"
+		if v.Kind == "notice" {
+			number = "ann_no"
+		}
 		// The original pages required login. Never silently publish an imported
 		// article on the anonymous website, generate a new run or send reminders.
-		tag, e := job.tx.Exec(job, `INSERT INTO articles(id,kind,title,body,published,revision,updated,locale,audience,starts,
-        ann_title_en,ann_body_en,category,guide_no,guide_position)
-        VALUES($1,$2,$3,$4,false,1,$5,$6,'app',$7,$8,$9,$10,CASE WHEN $2='guide' THEN nextval('guide_numbers') END,$11)
-        ON CONFLICT DO NOTHING`, aid, v.Kind, v.Title, v.Body, v.Updated, locale, v.Created, v.TitleEN, v.BodyEN, v.Category, v.Rank)
+		var revision int64
+		e := job.tx.QueryRow(job, `INSERT INTO articles(id,kind,title,body,published,revision,updated,locale,audience,starts,
+        ann_title_en,ann_body_en,category,guide_position,`+number+`)
+        VALUES($1,$2,$3,$4,false,1,$5,$6,'app',$7,$8,$9,$10,$11,$12)
+        ON CONFLICT (`+number+`) WHERE `+number+` IS NOT NULL DO UPDATE SET
+        title=excluded.title,body=excluded.body,published=false,revision=articles.revision+1,
+        updated=excluded.updated,locale=excluded.locale,audience='app',starts=excluded.starts,
+        ann_title_en=excluded.ann_title_en,ann_body_en=excluded.ann_body_en,category=excluded.category,
+        guide_position=excluded.guide_position,ann_live=NULL,ann_deleted=false,ann_pinned=false,ann_ends=0,ann_policy=NULL
+        WHERE $13 AND articles.kind=excluded.kind RETURNING id,revision`, aid, v.Kind, v.Title, v.Body, v.Updated, locale, v.Created, v.TitleEN, v.BodyEN, v.Category, v.Rank, v.ID, job.data.DataOnly).Scan(&aid, &revision)
+		if e == pgx.ErrNoRows {
+			job.report.issue(v.ID, "duplicate_article")
+			continue
+		}
 		if e != nil {
 			return e
 		}
-		if tag.RowsAffected() != 1 {
-			job.report.issue(v.ID, "duplicate_article")
-			continue
+		if revision > 1 {
+			job.report.ReplacedArticles++
 		}
 		if _, e := job.tx.Exec(job, "INSERT INTO fcboard_articles VALUES($1,$2,$3,$4,$5)", job.data.Source, v.ID, v.Kind, aid, v); e != nil {
 			return e

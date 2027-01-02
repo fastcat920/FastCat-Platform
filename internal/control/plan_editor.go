@@ -27,7 +27,7 @@ func (s *Server) savePlan(q *request) (any, error) {
 	}
 	p, c := v.Plan, v.Product
 	p.Name = strings.TrimSpace(p.Name)
-	if !shortName.MatchString(p.ID) || p.ID == "未开通" || p.Name == "" || len(p.Name) > 160 || p.Quota <= 0 || p.Devices < 1 || p.Devices > 200 || p.Bandwidth < 0 || p.Bandwidth > 100000 || c.Plan != p.ID || c.Prices == nil {
+	if (p.ID != "" || v.Version != "") && !shortName.MatchString(p.ID) || p.ID == "未开通" || p.Name == "" || len(p.Name) > 160 || p.Quota <= 0 || p.Devices < 1 || p.Devices > 200 || p.Bandwidth < 0 || p.Bandwidth > 100000 || c.Plan != p.ID || c.Prices == nil {
 		return nil, bad
 	}
 	c.NameEN = strings.TrimSpace(c.NameEN)
@@ -37,21 +37,21 @@ func (s *Server) savePlan(q *request) (any, error) {
 		if c.Visible || c.Renewable || c.Level < 0 || c.Level > 9999 || !pricing.ProductTextValid(c) {
 			return nil, bad
 		}
-	} else if !pricing.ProductValid(c) {
-		return nil, bad
 	}
 	err := pgx.BeginFunc(q, s.DB, func(tx pgx.Tx) error {
 		if e := lockPlan(q, tx); e != nil {
 			return e
 		}
+		wasCovered := false
 		if v.Version == "" {
-			tag, e := tx.Exec(q, "INSERT INTO plans(id,name,device_limit,quota,bandwidth_mbps) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", p.ID, p.Name, p.Devices, p.Quota, p.Bandwidth)
+			e := tx.QueryRow(q, "INSERT INTO plans(id,name,device_limit,quota,bandwidth_mbps) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id", p.ID, p.Name, p.Devices, p.Quota, p.Bandwidth).Scan(&p.ID)
+			if e == pgx.ErrNoRows {
+				return conflict
+			}
 			if e != nil {
 				return e
 			}
-			if tag.RowsAffected() != 1 {
-				return conflict
-			}
+			c.Plan = p.ID
 		} else {
 			var version string
 			e := tx.QueryRow(q, `SELECT `+planVersion+` FROM plans l LEFT JOIN products p ON p.plan_id=l.id WHERE l.id=$1 FOR UPDATE OF l`, p.ID).Scan(&version)
@@ -63,6 +63,9 @@ func (s *Server) savePlan(q *request) (any, error) {
 			}
 			if version != v.Version {
 				return conflict
+			}
+			if e = tx.QueryRow(q, `SELECT EXISTS(SELECT 1`+enabledBinding+`) FROM plans p WHERE p.id=$1`, p.ID).Scan(&wasCovered); e != nil {
+				return e
 			}
 			// Capture the previous subscription before replacing either table. A
 			// later opt-out edit must never overwrite an older held value.
@@ -89,14 +92,21 @@ UPDATE accounts a SET
 				return e
 			}
 		}
+		if len(c.Prices) > 0 && !pricing.ProductValid(c) {
+			return bad
+		}
 		if e := replaceMembership(q, tx, false, p.ID, v.Groups); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(q, `INSERT INTO products(plan_id,config) VALUES($1,$2) ON CONFLICT(plan_id) DO UPDATE SET config=$2,updated_at=now()`, p.ID, c); e != nil {
 			return e
 		}
-		if e := checkUncovered(q, tx, `p.id=$1 AND `+protectedPlan+` AND NOT EXISTS(SELECT 1`+enabledBinding+`)`, p.ID); e != nil {
-			return e
+		// Listing an empty plan is valid. Still protect the last live binding
+		// when editing an existing plan that already serves customers.
+		if wasCovered {
+			if e := checkUncovered(q, tx, `p.id=$1 AND `+protectedPlan+` AND NOT EXISTS(SELECT 1`+enabledBinding+`)`, p.ID); e != nil {
+				return e
+			}
 		}
 		_, e := tx.Exec(q, `UPDATE grants g SET expires=$2 FROM sessions s JOIN devices d ON d.id=s.device_id JOIN accounts a ON a.id=d.account_id
    WHERE g.session_digest=s.digest AND a.plan_id=$1 AND g.expires>$2 AND NOT EXISTS(SELECT FROM authorized_account_lines b WHERE b.account_id=a.id AND b.line_id=g.line_id)`, p.ID, time.Now().Unix())
@@ -178,11 +188,6 @@ func (s *Server) planSwitch(q *request) (any, error) {
 		if *v.Enabled {
 			if !pricing.ProductValid(product) {
 				return bad
-			}
-			if v.Field == "visible" {
-				if e := requireCoverage(q, tx, v.Plan); e != nil {
-					return e
-				}
 			}
 		}
 		_, e = tx.Exec(q, "UPDATE products SET config=jsonb_set(config,ARRAY[$2::text],to_jsonb($3::boolean)), updated_at=now() WHERE plan_id=$1", v.Plan, v.Field, *v.Enabled)

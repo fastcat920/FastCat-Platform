@@ -259,7 +259,7 @@ func (s *Server) addStaff(q *request) (any, error) {
 			if _, e = tx.Exec(q, "INSERT INTO plans(id,name,device_limit,quota) VALUES('未开通','未开通',3,1) ON CONFLICT DO NOTHING"); e != nil {
 				return e
 			}
-			if _, e = tx.Exec(q, "INSERT INTO accounts(id,email,secret,plan_id,expires,registered_at) VALUES($1,$2,$3,'未开通',0,extract(epoch FROM now())::bigint)", r.ID, r.Email, key); e != nil {
+			if _, e = tx.Exec(q, "INSERT INTO accounts(id,email,secret,plan_id,expires,registered_at,member_no) VALUES($1,$2,$3,'未开通',0,extract(epoch FROM now())::bigint,next_public_member_no())", r.ID, r.Email, key); e != nil {
 				return e
 			}
 			if _, e = tx.Exec(q, "UPDATE staff SET account_id=$1,employee=(role='support') WHERE id=$1", r.ID); e != nil {

@@ -73,6 +73,24 @@ func (job *fcImport) archiveBenefit(kind string, n, user int64, v any) error {
 
 var oldInvite = regexp.MustCompile(`^[a-zA-Z0-9]{8}$`)
 
+// Match the old panel's usable-code list. A disabled code is never eligible,
+// even if its row has the newest timestamp.
+func (x *FCBoardSnapshot) latestInvites() map[int64]FCBoardInvite {
+	latest := make(map[int64]FCBoardInvite)
+	for _, v := range x.Community.Codes {
+		old := latest[v.User]
+		if v.Status == 0 && (v.Created > old.Created || v.Created == old.Created && v.ID > old.ID) {
+			latest[v.User] = v
+		}
+	}
+	for _, u := range x.Users {
+		if u.Deleted > 0 {
+			delete(latest, u.ID)
+		}
+	}
+	return latest
+}
+
 func (job *fcImport) importInvites() error {
 	g := job.data.Community
 	if g == nil {
@@ -83,10 +101,6 @@ func (job *fcImport) importInvites() error {
 		return nil
 	}
 	parents := map[int64]int64{}
-	retired := map[int64]bool{}
-	for _, u := range job.data.Users {
-		retired[u.ID] = u.Deleted > 0
-	}
 	for _, v := range g.Terms {
 		_, dup := parents[v.User]
 		if dup || job.accounts[v.User] == "" || v.User == v.Sponsor || v.Sponsor != 0 && job.accounts[v.Sponsor] == "" || v.Rate < 0 || v.Rate > 10000 || v.Discount < 0 || v.Discount > 10000 {
@@ -132,14 +146,19 @@ func (job *fcImport) importInvites() error {
 			return e
 		}
 	}
-	latest := map[int64]FCBoardInvite{}
+	latest := job.data.latestInvites()
 	known := map[string]bool{}
+	ids := map[int64]bool{}
 	for _, v := range g.Codes {
-		if v.ID < 1 || job.accounts[v.User] == "" || known[v.Code] || !oldInvite.MatchString(v.Code) || v.Status < 0 || v.Status > 1 || v.Visits < 0 || v.Created <= 0 || v.Created > job.data.Captured {
+		if v.ID < 1 || ids[v.ID] || job.accounts[v.User] == "" || known[v.Code] || !oldInvite.MatchString(v.Code) || v.Status < 0 || v.Status > 1 || v.Visits < 0 || v.Created <= 0 || v.Created > job.data.Captured {
 			job.report.issue(v.ID, "invalid_invitation")
 			continue
 		}
 		known[v.Code] = true
+		ids[v.ID] = true
+		if latest[v.User].ID != v.ID {
+			continue
+		}
 		var conflict bool
 		if e := job.tx.QueryRow(job, "SELECT EXISTS(SELECT FROM accounts WHERE invite_code=$1 UNION ALL SELECT FROM fcboard_invites WHERE code=$1)", v.Code).Scan(&conflict); e != nil {
 			return e
@@ -147,10 +166,6 @@ func (job *fcImport) importInvites() error {
 		if conflict {
 			job.report.issue(v.ID, "invite_conflict")
 			continue
-		}
-		old := latest[v.User]
-		if v.Status == 0 && !retired[v.User] && (old.Created < v.Created || old.Created == v.Created && old.ID < v.ID) {
-			latest[v.User] = v
 		}
 	}
 	if len(job.report.Issues) > 0 {
@@ -161,8 +176,8 @@ func (job *fcImport) importInvites() error {
 			return e
 		}
 	}
-	for _, v := range g.Codes {
-		tag, e := job.tx.Exec(job, "INSERT INTO fcboard_invites VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING", job.data.Source, v.ID, job.accounts[v.User], v.Code, latest[v.User].Code, v.Status == 0 && !retired[v.User], v)
+	for _, v := range latest {
+		tag, e := job.tx.Exec(job, "INSERT INTO fcboard_invites VALUES($1,$2,$3,$4,$4,true,$5) ON CONFLICT DO NOTHING", job.data.Source, v.ID, job.accounts[v.User], v.Code, v)
 		if e != nil {
 			return e
 		}

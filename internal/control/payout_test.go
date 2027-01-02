@@ -1,6 +1,7 @@
 package control_test
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
@@ -16,6 +17,7 @@ func TestPayoutTracking(t *testing.T) {
 	}
 	var page []struct {
 		ID, Payment, Destination string
+		Number                   int
 		Revision                 int
 		Payments                 []struct{ Receipt string }
 	}
@@ -25,6 +27,9 @@ func TestPayoutTracking(t *testing.T) {
 	}
 	read("verify")
 	expect(t, len(page) == 2 && page[0].Revision == 0 && page[0].Destination == "", "unexpected historical payment %+v", page)
+	id, number := page[0].ID, page[0].Number
+	must(t, f.admin.Do(ctx, "POST", path+"search", map[string]string{"search": strconv.Itoa(number)}, &page))
+	expect(t, number > 0 && len(page) == 1 && page[0].ID == id, "wrong numeric withdrawal lookup")
 	expect(t, mark("history", "processing", "", 0) != nil && mark("current", "processing", "", 0) != nil, "unverified payment starts")
 	must(t, mark("history", "paid", "proof-12", 0))
 	expect(t, mark("duplicate", "paid", "PROOF-12", 0) != nil, "reused receipt")

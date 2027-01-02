@@ -75,6 +75,11 @@ func (s *Server) searchCampaigns(q *request) (any, error) {
 	})
 }
 func (s *Server) searchRefunds(q *request) (any, error) {
-	return s.searchHistory(q, refundRows, "CASE WHEN state='review' THEN created END ASC NULLS LAST,created DESC,reference",
-		map[string]filterColumn{"reference": {"reference", "text"}, "order_no": {"order_no", "text"}, "id": {`"order"`, "text"}, "state": {"state", "choice"}, "created": {"created", "date"}, "amount": {"amount", "money"}})
+	const numbered = `SELECT r.*, n.number AS record_no FROM (` + refundRows + `) r JOIN order_numbers n ON n.order_id=r."order"`
+	return s.searchHistory(q, numbered, "CASE WHEN state='review' THEN created END ASC NULLS LAST,created DESC,reference",
+		map[string]filterColumn{
+			"reference": {"reference", "text"}, "order_no": {"order_no", "text"},
+			"record_no": {"record_no", "number"}, "id": {`"order"`, "text"},
+			"state": {"state", "choice"}, "created": {"created", "date"}, "amount": {"amount", "money"},
+		})
 }

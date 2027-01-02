@@ -391,14 +391,15 @@ export class API {
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 60000)
   }
-  async previewMigration<T>(panel: File, devices?: File, extra?: File): Promise<T> {
+  async previewMigration<T>(panel: File, devices?: File, extra?: File, avatars?: File): Promise<T> {
     const path = '/v1/admin/migration/preview'
     const form = new FormData()
     form.set('panel', panel)
     if (devices) form.set('devices', devices)
     if (extra) form.set('extra', extra)
+    if (avatars) form.set('avatars', avatars)
     const hashes = []
-    for (const file of [panel, devices, extra]) {
+    for (const file of avatars ? [panel, devices, extra, avatars] : [panel, devices, extra]) {
       hashes.push(
         hex(
           new Uint8Array(

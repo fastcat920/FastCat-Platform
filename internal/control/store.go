@@ -74,11 +74,6 @@ func (s *Server) setProduct(q *request) (any, error) {
 		if e := lockPlan(q, tx); e != nil {
 			return e
 		}
-		if p.Visible {
-			if e := requireCoverage(q, tx, p.Plan); e != nil {
-				return e
-			}
-		}
 		_, e := tx.Exec(q, `INSERT INTO products(plan_id,config) VALUES ($1,$2) ON CONFLICT(plan_id) DO UPDATE SET config=$2,updated_at=now()`, p.Plan, p)
 		return e
 	})

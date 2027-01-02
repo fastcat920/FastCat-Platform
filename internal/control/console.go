@@ -125,7 +125,7 @@ func (s *Server) inventory(q *request) (any, error) {
  coalesce(u.total,0),coalesce(u.active,0),
  (SELECT count(*) FROM effective_plan_lines b WHERE b.plan_id=l.id),
  (SELECT count(*) FROM effective_plan_lines b JOIN lines t ON t.id=b.line_id WHERE b.plan_id=l.id AND t.enabled AND t.retired_at IS NULL),
- EXISTS(SELECT FROM registration_settings r WHERE r.plan=l.id AND r.enabled AND r.days>0),`+planMembership+`,`+planVersion+`
+ EXISTS(SELECT FROM registration_settings r WHERE r.plan=l.id AND r.enabled AND r.days>0),`+planMembership+`,`+planVersion+`,l.number
  FROM plans l LEFT JOIN products p ON p.plan_id=l.id
  LEFT JOIN (SELECT plan_id,count(*) total,count(*) FILTER (WHERE NOT suspended AND expires>$1) active
  FROM accounts WHERE closed_at=0 GROUP BY plan_id) u ON u.plan_id=l.id
@@ -134,6 +134,7 @@ func (s *Server) inventory(q *request) (any, error) {
 		return nil, e
 	}
 	type inventoryItem struct {
+		Number  int64    `json:"number"`
 		Groups  []string `json:"groups"`
 		Version string   `json:"version"`
 		api.CatalogItem
@@ -145,7 +146,7 @@ func (s *Server) inventory(q *request) (any, error) {
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (inventoryItem, error) {
 		var p inventoryItem
-		err := r.Scan(&p.Product, &p.Name, &p.Devices, &p.Quota, &p.Bandwidth, &p.Users, &p.ActiveUsers, &p.LineCount, &p.EnabledLines, &p.Signup, &p.Groups, &p.Version)
+		err := r.Scan(&p.Product, &p.Name, &p.Devices, &p.Quota, &p.Bandwidth, &p.Users, &p.ActiveUsers, &p.LineCount, &p.EnabledLines, &p.Signup, &p.Groups, &p.Version, &p.Number)
 		subscriptionPrices(&p.Product)
 		return p, err
 	})

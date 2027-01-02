@@ -30,6 +30,7 @@ export function csv(name: string, rows: (string | number)[][]) {
 type Group = {
   users?: number
   id: string
+  number?: number
   name: string
   revision: number
   plans: string[]
@@ -49,6 +50,7 @@ export function Permissions() {
   const { visit, can } = useSpace()
   const [criteria, filter] = usePageState<Condition[]>('filters', [])
   const fields: Fields = {
+    id: ['权限组编号', 'number'],
     name: ['权限组', 'text'],
     plans: ['关联套餐', 'text'],
     lines: ['节点', 'text'],
@@ -75,6 +77,7 @@ export function Permissions() {
   const legacy = (g: Group) => oldByGroup.get(g.id) ?? []
   const shown = data.groups.filter((g) =>
     matches(criteria, {
+      id: g.number ?? 0,
       name: g.name,
       plans: names(g, 'plans'),
       lines: [names(g, 'lines'), ...legacy(g).map((n) => n.name)].filter(Boolean).join('、'),
@@ -138,6 +141,7 @@ export function Permissions() {
             items={shown}
             rowKey={(g) => g.id}
             columns={[
+              ['ID', (g) => g.number],
               ['权限组', (g) => <strong>{g.name}</strong>],
               ['关联套餐', (g) => links(g, 'plans')],
               [
@@ -177,7 +181,7 @@ export function Permissions() {
                   g.users && can('members') ? (
                     <button
                       className="itemName"
-                      onClick={() => visit('members', { id: g.id, filter: 'access' })}
+                      onClick={() => visit('members', { id: String(g.number), filter: 'access_no' })}
                     >
                       {g.users} 人
                     </button>
@@ -227,10 +231,16 @@ export function Permissions() {
               <p>确认删除「{edit.name}」？</p>
             ) : (
               <>
-                <label>
-                  权限组名称
-                  <input name="name" required defaultValue={edit.name} />
-                </label>
+                <div className="two">
+                  <label>
+                    权限组编号
+                    <input readOnly value={edit.number ?? '保存后自动分配'} />
+                  </label>
+                  <label>
+                    权限组名称
+                    <input name="name" required defaultValue={edit.name} />
+                  </label>
+                </div>
               </>
             )}
             <EditorBar busy={busy}>

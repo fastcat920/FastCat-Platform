@@ -49,9 +49,11 @@ func (s *Server) ReconcileFCBoard(ctx context.Context, x *FCBoardSnapshot) (FCBo
 type fcReadback struct {
 	FCBoardReconciliation
 	context.Context
-	src string
-	tx  pgx.Tx
-	err error
+	src    string
+	tx     pgx.Tx
+	err    error
+	plans  map[int64]string
+	groups map[int64]string
 }
 
 func (r *fcReadback) check(name string, ok bool) {
@@ -167,10 +169,38 @@ func (r *fcReadback) loginState(people map[int64]FCBoardUser, b *FCBoardBridge) 
 }
 
 func (r *fcReadback) accounts(x *FCBoardSnapshot, b *FCBoardBridge) {
+	// Derive private references independently from the public numbers. The
+	// source links, account rights and historical quotes must agree with them.
+	r.plans, r.groups = map[int64]string{}, map[int64]string{}
+	for table, keys := range map[string]map[int64]string{"plans": r.plans, "access_groups": r.groups} {
+		rows, e := r.tx.Query(r, "SELECT number,id FROM "+table)
+		if e != nil {
+			r.err = e
+			return
+		}
+		for rows.Next() {
+			var n int64
+			var key string
+			if e = rows.Scan(&n, &key); e != nil {
+				rows.Close()
+				r.err = e
+				return
+			}
+			keys[n] = key
+		}
+		if e = rows.Err(); e != nil {
+			r.err = e
+			return
+		}
+	}
 	people := map[int64]FCBoardUser{}
 	var operators, users, plans, groups, terms, bindings, sessions, devices fcList
+	var avatars fcList
 	for _, u := range x.Users {
 		people[u.ID] = u
+		if len(u.avatar) > 0 {
+			avatars.add(u.ID, api.Hash(u.avatar))
+		}
 		if x.DataOnly && !u.Banned && u.Deleted == 0 && (u.Admin || u.Staff) {
 			role := "support"
 			if u.Admin {
@@ -187,7 +217,9 @@ func (r *fcReadback) accounts(x *FCBoardSnapshot, b *FCBoardBridge) {
 	r.same("identities", users, `SELECT jsonb_build_array(u.legacy_id,
         CASE WHEN a.closed_at>0 AND a.email='deleted-'||a.id||'@migration.invalid' THEN '' ELSE a.email END,
         coalesce(u.legacy_uuid,''),coalesce(u.subscription_digest,''),a.registered_at,a.closed_at,a.suspended)
-        FROM fcboard_users u JOIN accounts a ON a.id=u.account_id WHERE u.source=$1 AND a.closed_at=a.deleted_at`)
+        FROM fcboard_users u JOIN accounts a ON a.id=u.account_id WHERE u.source=$1 AND a.closed_at=a.deleted_at AND a.member_no=u.legacy_id`)
+	r.same("account_avatars", avatars, `SELECT jsonb_build_array(u.legacy_id,encode(sha256(a.avatar),'hex'))
+        FROM fcboard_users u JOIN accounts a ON a.id=u.account_id WHERE u.source=$1 AND a.avatar IS NOT NULL`)
 	r.loginState(people, b)
 	if x.DataOnly {
 		r.same("operator_roles", operators, `SELECT jsonb_build_array(u.legacy_id,s.role,s.employee) FROM fcboard_users u JOIN accounts a ON a.id=u.account_id JOIN staff s ON s.account_id=a.id WHERE u.source=$1 AND s.enabled AND s.email=a.email AND s.secret=a.secret AND NOT s.pending_review AND cardinality(s.extra_roles)=0`)
@@ -197,17 +229,18 @@ func (r *fcReadback) accounts(x *FCBoardSnapshot, b *FCBoardBridge) {
         WHERE u.source=$1 AND EXISTS(SELECT FROM staff s WHERE s.account_id=a.id OR s.email=a.email)`, r.src)
 	}
 	for _, g := range x.Rights.Groups {
-		groups.add(g.ID, fcCatalogKey(x.Source, 'g', g.ID), strings.TrimSpace(g.Name))
+		groups.add(g.ID, r.groups[g.ID], strings.TrimSpace(g.Name))
 	}
 	r.same("permission_groups", groups, `SELECT jsonb_build_array(g.legacy_id,g.group_id,a.name) FROM fcboard_groups g
         JOIN access_groups a ON a.id=g.group_id WHERE g.source=$1`)
 	plan := map[int64]FCBoardPlan{}
 	for _, p := range x.Rights.Plans {
 		plan[p.ID] = p
-		key := fcCatalogKey(x.Source, 'p', p.ID)
-		// Opening stock is held off sale and renewal even if the former
-		// listing was public. Independently check every live product field.
+		key := r.plans[p.ID]
 		listing := api.Product{Plan: key, NameEN: p.English, Description: p.Description, DescriptionEN: p.DescriptionEN, Prices: p.Prices}
+		if x.DataOnly && len(p.Prices) > 0 {
+			listing.Visible, listing.Renewable = p.Visible, p.Renewable
+		}
 		plans.add(p.ID, key, p, p.GiB<<30, max(p.Devices, 1), p.Speed, p.Group, strings.TrimSpace(p.Name), p.Rank, listing)
 	}
 	r.same("catalog", plans, `SELECT jsonb_build_array(p.legacy_id,p.plan_id,p.original,l.quota,l.device_limit,l.bandwidth_mbps,g.legacy_id,l.name,l.display_rank,d.config)
@@ -245,9 +278,9 @@ func (r *fcReadback) accounts(x *FCBoardSnapshot, b *FCBoardBridge) {
 		reset := fcNext(x.Captured, expires, method, v.Hold)
 		var group string
 		if v.Group != 0 {
-			group = fcCatalogKey(x.Source, 'g', v.Group)
+			group = r.groups[v.Group]
 		}
-		bindings.add(v.User, fcCatalogKey(x.Source, 'p', v.Plan), expires, reset, v.Quota, devices, v.Speed, method, v.Hold, group, v.Independent, v.Expires == nil)
+		bindings.add(v.User, r.plans[v.Plan], expires, reset, v.Quota, devices, v.Speed, method, v.Hold, group, v.Independent, v.Expires == nil)
 	}
 	r.same("opening_usage", terms, `SELECT jsonb_build_array(u.legacy_id,t.original,t.opening_upload,t.opening_download,a.used)
       FROM fcboard_users u JOIN fcboard_entitlements t USING(account_id) JOIN accounts a ON a.id=u.account_id WHERE u.source=$1`)
@@ -359,7 +392,7 @@ func (r *fcReadback) finance(x *FCBoardSnapshot) {
 			q.Action, q.Kind = "deposit", "deposit"
 		} else {
 			product := products[o.Plan]
-			q.Plan = fcCatalogKey(x.Source, 'p', o.Plan)
+			q.Plan = r.plans[o.Plan]
 			q.PlanName, q.PlanNameEN = product.Name, product.English
 			if o.Period == "reset_price" {
 				q.Action, q.Kind = "reset", "reset"
@@ -397,6 +430,8 @@ func (r *fcReadback) finance(x *FCBoardSnapshot) {
         FROM imported_reward_history h JOIN orders o ON h.order_id=o.id
         JOIN fcboard_users b ON b.account_id=h.buyer AND b.source=h.source
         JOIN fcboard_users p ON p.account_id=h.payee AND p.source=h.source WHERE h.source=$1`)
+	r.zero("order_numbers", `SELECT count(*) FROM fcboard_orders o LEFT JOIN order_numbers n USING(order_id)
+ WHERE o.source=$1 AND o.legacy_id IS DISTINCT FROM n.number`, r.src)
 	r.zero("no_new_rewards", `SELECT count(*) FROM referral_rewards b JOIN fcboard_orders o USING(order_id) WHERE o.source=$1`, r.src)
 }
 
@@ -501,12 +536,13 @@ func (r *fcReadback) community(x *FCBoardSnapshot) {
 	r.same("referral_terms", terms, `SELECT jsonb_build_array(u.legacy_id,coalesce(p.legacy_id,0),a.member_bp,a.referral_bp,a.all_orders)
         FROM fcboard_users u JOIN accounts a ON a.id=u.account_id
         LEFT JOIN fcboard_users p ON p.account_id=a.inviter AND p.source=u.source WHERE u.source=$1 AND a.referral_override`)
-	for _, v := range c.Codes {
+	for _, v := range x.latestInvites() {
 		invites.add(v.ID, v.User, v.Code, v)
 	}
 	r.same("invite_codes", invites, `SELECT jsonb_build_array(i.legacy_id,u.legacy_id,i.code,i.original)
         FROM fcboard_invites i JOIN fcboard_users u USING(source,account_id)
-        JOIN accounts a ON a.id=u.account_id WHERE i.source=$1 AND (NOT i.active OR i.canonical=a.invite_code)`)
+        JOIN accounts a ON a.id=u.account_id WHERE i.source=$1 AND i.active AND i.canonical=a.invite_code AND i.code=a.invite_code`)
+	r.zero("no_stale_invites", `SELECT count(*) FROM fcboard_invites WHERE source=$1 AND (NOT active OR canonical<>code)`, r.src)
 	for _, v := range c.Cards {
 		carried := (v.Until == 0 || v.Until >= x.Captured) && (v.Remaining == nil || *v.Remaining > 0)
 		cards.add(v.ID, v.Digest, carried, v)
@@ -529,7 +565,8 @@ func (r *fcReadback) community(x *FCBoardSnapshot) {
 		articles.add(v.Kind, v.ID, v, v.Title, v.Body, v.TitleEN, v.BodyEN)
 	}
 	r.same("unpublished_content", articles, `SELECT jsonb_build_array(b.kind,b.legacy_id,b.original,a.title,a.body,a.ann_title_en,a.ann_body_en)
-        FROM fcboard_articles b JOIN articles a ON a.id=b.article_id WHERE b.source=$1 AND NOT a.published AND a.kind=b.kind`)
+        FROM fcboard_articles b JOIN articles a ON a.id=b.article_id WHERE b.source=$1 AND NOT a.published AND a.kind=b.kind
+          AND CASE WHEN a.kind='notice' THEN a.ann_no ELSE a.guide_no END=b.legacy_id`)
 	for _, v := range c.Tickets {
 		for _, m := range v.Messages {
 			messages.add(v.ID, v.User, m.ID, m.Text, m.At, m.User != v.User, digest(m))

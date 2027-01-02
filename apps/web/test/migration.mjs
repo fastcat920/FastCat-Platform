@@ -47,7 +47,8 @@ try {
   await p.getByText(/暂无迁入的权限组/).waitFor()
   const inputs = p.locator('.migrationFiles input')
   await inputs.first().waitFor()
-  assert.equal(await inputs.count(), 2)
+  assert.equal(await inputs.count(), 3)
+  assert.equal(await inputs.last().getAttribute('accept'), '.zip')
   const preview = btn('检查兼容性并预览')
   assert.ok(await preview.isDisabled())
   for (const [i, doc] of [{ v2_user: [{}] }, { dg_devices: [{}] }].entries())
@@ -63,6 +64,8 @@ try {
       json: {
         review: {
           v2_user: '1',
+          max_member_id: '46',
+          avatars: '1',
           dg_devices: '1',
           v2_plan: '1',
           v2_server_group: '1',
@@ -80,6 +83,9 @@ try {
   await preview.click()
   await p.getByText('双库初检 · 尚未写入').waitFor()
   await p.getByText('余额 ¥15.00').waitFor()
+  await p.getByText('最大用户 ID 46').waitFor()
+  await p.getByText('自定义头像 1 张').waitFor()
+  await p.getByText(/未选头像包/).waitFor()
   await p.getByText(/有 1 个入口缺少明文地址/).waitFor()
   assert.ok(await p.locator('input[name=addresses]').isVisible())
   await inputs.nth(0).setInputFiles([])

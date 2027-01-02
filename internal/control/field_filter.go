@@ -34,6 +34,7 @@ var memberFilterFields = map[string]filterColumn{
 	"account":    {"a.id", "text"},
 	"state":      {memberStateSQL, "choice"},
 	"plan":       {"a.plan_id", "choice"},
+	"access_no":  {"SELECT g.number FROM account_access u JOIN access_groups g ON g.id=u.group_id WHERE u.account_id=a.id", "number"},
 	"access":     {"coalesce((SELECT group_id FROM account_access WHERE account_id=a.id),'')", "text"},
 	"group":      {"coalesce((SELECT g.name FROM access_groups g JOIN account_access u ON u.group_id=g.id WHERE u.account_id=a.id),'跟随套餐')", "text"},
 	"admin":      {"EXISTS(SELECT FROM staff s WHERE s.account_id=a.id AND s.enabled AND s.role='manager')", "bool"},
@@ -45,6 +46,7 @@ var memberFilterFields = map[string]filterColumn{
 	"registered": {"a.registered_at", "date"}, "expires": {"a.expires", "date"},
 }
 var orderFilterFields = map[string]filterColumn{
+	"record_no": {"n.number", "number"},
 	"channel":   {"(SELECT channel FROM epay_settings WHERE revision=ep.revision)", "text"},
 	"promotion": {"(o.quote->>'promotion_id')::bigint", "number"},
 	"number":    {"coalesce(o.order_no,o.id)", "text"}, "id": {"o.id", "text"}, "email": {"a.email", "text"}, "member": {"a.member_no", "number"},

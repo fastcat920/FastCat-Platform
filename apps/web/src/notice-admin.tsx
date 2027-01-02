@@ -940,7 +940,7 @@ function History({ config }: { config: Config }) {
   const [savedFilter, apply] = usePageState<Condition[]>(
     'deliveries',
     target.id
-      ? [{ field: target.filter === 'article' ? 'article' : 'delivery', op: '=', value: target.id }]
+      ? [{ field: target.filter === 'article' ? 'article_no' : 'delivery', op: '=', value: target.id }]
       : target.channel
         ? [
             { field: 'channel', op: '=', value: target.channel },
@@ -964,7 +964,7 @@ function History({ config }: { config: Config }) {
   )
   const [pages, set] = usePageState('deliveryPages', [0])
   const fields: Fields = {
-    article: ['公告编号', 'text'],
+    article_no: ['公告编号', 'number'],
     event: ['事件编号', 'number'],
     delivery: ['发送编号', 'number'],
     kind: ['通知事件', Object.fromEntries(Object.entries(config.specs).map(([k, v]) => [k, v.name]))],

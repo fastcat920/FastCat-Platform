@@ -717,7 +717,7 @@ export function Announcements() {
                 </button>
                 <button onClick={() => show('stats', a)}>效果分析</button>
                 {can('noticeHistory') && a.round > 0 && (
-                  <button onClick={() => visit('noticeHistory', { filter: 'article', id: a.id })}>
+                  <button onClick={() => visit('noticeHistory', { filter: 'article', id: String(a.number) })}>
                     发送记录
                   </button>
                 )}

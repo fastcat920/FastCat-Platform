@@ -42,6 +42,12 @@ func TestAdminQueryScope(t *testing.T) {
 	expect(t, page.Total == 1, "older audit missed")
 	query("refunds/search", criteria("reference", "r-1"), &page)
 	expect(t, page.Total == 1, "older refund missed")
+	var record int
+	must(t, f.db.QueryRow(ctx, "SELECT number FROM order_numbers WHERE order_id='o-similar'").Scan(&record))
+	query("refunds/search", criteria("record_no", strconv.Itoa(record)), &page)
+	expect(t, page.Total == 205, "refunds missing for public order ID")
+	query("refunds/search", criteria("record_no", strconv.Itoa(record+1)), &page)
+	expect(t, page.Total == 0, "refunds returned for another order")
 	query("refunds/search", map[string]int{"offset": 200}, &page)
 	expect(t, page.Total == 205 && len(page.Items) == 5, "wrong last page %d %d", page.Total, len(page.Items))
 	run(`INSERT INTO operation_alerts(id,kind,object,level,opened) SELECT 'test-'||i,'line','line-'||i,'warning',i FROM generate_series(1,51)i`)

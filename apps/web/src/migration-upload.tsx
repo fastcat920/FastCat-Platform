@@ -8,6 +8,13 @@ type Report = {
   orders?: number
   legacy_devices?: number
   replaced?: number
+  replaced_plans?: number
+  replaced_groups?: number
+  replaced_articles?: number
+  max_member_id?: number
+  invite_codes?: number
+  avatar_files?: number
+  avatars?: number
   retired_staff?: number
   managers?: number
   login_managers?: number
@@ -52,11 +59,21 @@ function Summary({ r }: { r: Report }) {
   return (
     <div className="migrationSummary">
       <span>用户 {r.users}</span>
+      {!!r.max_member_id && <span>旧库最大用户 ID {r.max_member_id}</span>}
       <span>套餐 {r.plans ?? 0}</span>
       <span>权限组 {r.groups ?? 0}</span>
       <span>设备 {r.legacy_devices ?? 0}</span>
       <span>订单 {r.orders ?? 0}</span>
-      {!!r.replaced && <span>覆盖同邮箱账号 {r.replaced} 个</span>}
+      {!!r.invite_codes && <span>保留最新可用邀请码 {r.invite_codes} 个</span>}
+      {!!r.avatar_files && (
+        <span>
+          自定义头像 {r.avatars ?? 0} / {r.avatar_files} 张
+        </span>
+      )}
+      {!!r.replaced && <span>覆盖同编号或同邮箱账号 {r.replaced} 个</span>}
+      {!!r.replaced_plans && <span>覆盖同编号套餐 {r.replaced_plans} 个</span>}
+      {!!r.replaced_groups && <span>覆盖同编号权限组 {r.replaced_groups} 个</span>}
+      {!!r.replaced_articles && <span>覆盖同编号公告或文档 {r.replaced_articles} 篇</span>}
       {!!r.retired_staff && <span>撤销原后台身份 {r.retired_staff} 个</span>}
       {!!r.managers && (
         <span>
@@ -136,6 +153,8 @@ function Review({
       <h3>{only ? '数据初检' : '双库初检'} · 尚未写入</h3>
       <div className="migrationSummary">
         <span>用户 {counts.v2_user}</span>
+        {counts.max_member_id && <span>最大用户 ID {counts.max_member_id}</span>}
+        {Number(counts.avatars) > 0 && <span>自定义头像 {counts.avatars} 张</span>}
         <span>设备 {counts.dg_devices}</span>
         <span>套餐 {counts.v2_plan}</span>
         <span>权限组 {counts.v2_server_group}</span>
@@ -257,7 +276,7 @@ export function MigrationUpload({ done }: { done: () => void }) {
     try {
       const reply =
         action === 'preview'
-          ? await api.previewMigration<Result>(files[0]!, files[1], supplement ?? files[2])
+          ? await api.previewMigration<Result>(files[0]!, files[1], supplement ?? files[2], files[3])
           : await api.request<Result>('/v1/admin/migration/' + action, { id: pending?.id })
       show(reply)
       if (reply.review) {
@@ -321,7 +340,22 @@ export function MigrationUpload({ done }: { done: () => void }) {
                   />
                 </label>
               ))}
+              <label>
+                头像文件（可选）
+                <small>旧站 storage/app/avatars 的 ZIP，上限 64 MiB</small>
+                <input
+                  type="file"
+                  accept=".zip"
+                  disabled={busy}
+                  onChange={(e) => selectFile(3, e.target.files?.[0])}
+                />
+              </label>
             </div>
+            {Number(review?.avatars) > 0 && !files[3] && (
+              <p role="alert">
+                数据库只包含头像文件名。未选头像包，{review?.avatars} 个自定义头像将保留为默认头像。
+              </p>
+            )}
             {!data.data_only && (
               <details>
                 <summary>高级设置 · 冻结资料 JSON{files[2] ? '（已选择）' : ''}</summary>
@@ -412,7 +446,7 @@ export function MigrationUpload({ done }: { done: () => void }) {
             <Summary r={pending.report} />
             {data?.data_only && (
               <p>
-                提交后，同邮箱账号以备份中的密码、余额、套餐和身份为准，原会话失效。原管理员权限全部撤销，按备份重新分配。请确认能使用导入的管理员账号登录。
+                提交后，用户、套餐、权限组、订单、公告和文档沿用旧编号。同编号记录以备份为准，同邮箱账号也会被覆盖，原会话失效。每人只保留最新可用邀请码。原管理员权限全部撤销，按备份重新分配。请确认能使用导入的管理员账号登录。
               </p>
             )}
             <p>

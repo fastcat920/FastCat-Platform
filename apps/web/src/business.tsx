@@ -173,6 +173,7 @@ function Pager({
   )
 }
 type Entry = {
+  withdrawal_no?: number
   order_id?: string
   refund_id?: string
   seq: number
@@ -267,7 +268,8 @@ export function Ledger() {
                   '关联单号',
                   (e) => (
                     <button className="itemName" onClick={() => show(e)}>
-                      …{e.reference.slice(-8)}
+                      {e.withdrawal_no ??
+                        (e.reference.length > 8 ? '…' + e.reference.slice(-8) : e.reference)}
                     </button>
                   ),
                 ],
@@ -291,7 +293,11 @@ export function Ledger() {
             ]}
           />
           <Line label="关联编号">
-            {entry.reference ? <CopyValue label="关联编号" value={entry.reference} /> : '—'}
+            {entry.reference ? (
+              <CopyValue label="关联编号" value={String(entry.withdrawal_no ?? entry.reference)} />
+            ) : (
+              '—'
+            )}
           </Line>
           {entry.refund_id && <Line label="退款凭证">{entry.refund_id}</Line>}
           {entry.refund_id && can('reconcile') && (
@@ -300,7 +306,13 @@ export function Ledger() {
             </button>
           )}
           {can('withdrawals') && ['withdraw', 'withdrawal_return'].includes(entry.event) && (
-            <button onClick={() => visit('withdrawals', { id: entry.reference })}>查看提现进度</button>
+            <button
+              onClick={() =>
+                visit('withdrawals', { id: String(entry.withdrawal_no ?? entry.reference) })
+              }
+            >
+              查看提现进度
+            </button>
           )}
           <Line label="时间">{at(entry.created)}</Line>
           {entry.peer && (
@@ -753,6 +765,7 @@ export function CampaignForm({
 
 type Payout = {
   id: string
+  number: number
   email: string
   amount: number
   method: string
@@ -924,6 +937,7 @@ export function Approvals() {
               items={data}
               rowKey={(v) => v.id}
               columns={[
+                ['ID', (v) => v.number],
                 ['会员', (v) => v.email],
                 ['申请金额', (v) => money(v.amount)],
                 [
@@ -974,7 +988,7 @@ export function Approvals() {
           <div className="stack">
             <div className="drawerLead">
               <strong>{item.email}</strong>
-              <CopyValue label="提现编号" value={item.id} />
+              <CopyValue label="提现编号" value={String(item.number)} />
             </div>
             <Line label="申请金额">{money(item.amount)}</Line>
             <Line label="申请时间">{stamp(item.created)}</Line>
@@ -994,7 +1008,11 @@ export function Approvals() {
                 经办人查看收款账号
               </button>
             )}
-            <button onClick={() => visit('ledger', { id: item.id, filter: 'withdrawal' })}>
+            <button
+              onClick={() =>
+                visit('ledger', { id: item.id, orderNo: String(item.number), filter: 'withdrawal' })
+              }
+            >
               查看佣金流水
             </button>
             {item.state === 'requested' ? (

@@ -8,6 +8,7 @@ import (
 )
 
 type orderRow struct {
+	RecordNo   int64 `json:"record_no"`
 	MemberNo   int64 `json:"member_no"`
 	Commission int64 `json:"commission"`
 	api.Order
@@ -41,9 +42,9 @@ func (s *Server) adminOrders(q *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	rows, e := s.DB.Query(q, `WITH matching AS (SELECT a.member_no,o.id,coalesce(o.order_no,o.id) display_id,o.service_until,o.status,o.quote,o.created,o.expires,coalesce(o.paid,0) paid,
+	rows, e := s.DB.Query(q, `WITH matching AS (SELECT n.number AS record_no,a.member_no,o.id,coalesce(o.order_no,o.id) display_id,o.service_until,o.status,o.quote,o.created,o.expires,coalesce(o.paid,0) paid,
  coalesce((SELECT sum(amount) FROM refunds WHERE order_id=o.id),0) refunded, a.email,coalesce(nullif(o.quote->>'plan_name',''),p.name,'') plan_name,coalesce(o.payment_ref,'') reference,coalesce(ep.merchant_number,'') merchant
- FROM orders o JOIN accounts a ON a.id=o.account_id
+ FROM orders o JOIN accounts a ON a.id=o.account_id JOIN order_numbers n ON n.order_id=o.id
  LEFT JOIN plans p ON p.id=(o.quote->>'plan')
  LEFT JOIN epay_orders ep ON ep.order_id=o.id
  WHERE ($1='' OR o.id=$1 OR strpos(coalesce(o.order_no,o.id),$1)>0 OR o.payment_ref=$1 OR ep.merchant_number=$1 OR strpos(lower(a.email),lower($1))>0)
@@ -61,7 +62,7 @@ func (s *Server) adminOrders(q *request) (any, error) {
 	var total, paid int64
 	for rows.Next() {
 		var o orderRow
-		if e = rows.Scan(&o.MemberNo, &o.ID, &o.Number, &o.ServiceUntil, &o.State, &o.Quote, &o.Created, &o.Expires, &o.Paid, &o.Refunded, &o.Email, &o.PlanName, &o.Reference, &o.Merchant, &total, &paid, &o.Commission); e != nil {
+		if e = rows.Scan(&o.RecordNo, &o.MemberNo, &o.ID, &o.Number, &o.ServiceUntil, &o.State, &o.Quote, &o.Created, &o.Expires, &o.Paid, &o.Refunded, &o.Email, &o.PlanName, &o.Reference, &o.Merchant, &total, &paid, &o.Commission); e != nil {
 			return nil, e
 		}
 		list = append(list, o)

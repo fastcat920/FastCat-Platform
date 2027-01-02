@@ -83,7 +83,7 @@ func TestFCBoardCommunity(t *testing.T) {
 	if e != nil {
 		t.Fatal(r.Issues, e)
 	}
-	if r.Bank != 1250 || r.Commission != 200 || r.Invitations != 2 || r.InviteCodes != 3 || r.Shares != 2 || r.Rewards != 1 || r.ActiveCoupons != 1 || r.Coupons != 2 ||
+	if r.Bank != 1250 || r.Commission != 200 || r.Invitations != 2 || r.InviteCodes != 1 || r.Shares != 2 || r.Rewards != 1 || r.ActiveCoupons != 1 || r.Coupons != 2 ||
 		r.ActiveGifts != 1 || r.GiftCards != 2 || r.Redeemed != 1 || r.Articles != 3 || r.ReviewArticles != 1 || r.Tickets != 2 || r.Messages != 3 {
 		t.Fatal(r)
 	}
@@ -132,7 +132,7 @@ func TestFCBoardCommunity(t *testing.T) {
 	countFC(t, f, "SELECT count(*) FROM accounts WHERE balance=1500", 1)
 	countFC(t, f, "SELECT count(*) FROM money_ledger WHERE event='gift'", 1)
 }
-func TestFCBoardInviteAlias(t *testing.T) {
+func TestFCBoardLatestInviteOnly(t *testing.T) {
 	f := migrationFixture(t)
 	ctx := t.Context()
 	x, _ := communitySnapshot(t)
@@ -142,15 +142,18 @@ func TestFCBoardInviteAlias(t *testing.T) {
 	register := func(name, invite string) error {
 		return f.device(t).Do(ctx, "POST", "/v1/auth/register", api.Signup{Email: name + "@example.invalid", Password: pass, Invite: invite}, nil)
 	}
-	must(t, register("one", "AbcdEf11"))
+	countFC(t, f, "SELECT count(*) FROM fcboard_invites", 1)
+	if e = register("one", "AbcdEf11"); !errors.Is(e, api.Error{Code: "invalid_invite"}) {
+		t.Fatal("superseded code", e)
+	}
 	must(t, register("two", "AbcdEf22"))
 	if e = register("three", "AbcdEf33"); !errors.Is(e, api.Error{Code: "invalid_invite"}) {
 		t.Fatal("disabled code", e)
 	}
-	countFC(t, f, "SELECT count(*) FROM accounts a JOIN accounts b ON b.id=a.inviter WHERE b.invite_code='AbcdEf22'", 2)
+	countFC(t, f, "SELECT count(*) FROM accounts a JOIN accounts b ON b.id=a.inviter WHERE b.invite_code='AbcdEf22'", 1)
 	_, e = f.db.Exec(ctx, "UPDATE accounts SET invite_code=DEFAULT WHERE invite_code='AbcdEf22'")
 	must(t, e)
-	if e = register("four", "AbcdEf11"); !errors.Is(e, api.Error{Code: "invalid_invite"}) {
+	if e = register("four", "AbcdEf22"); !errors.Is(e, api.Error{Code: "invalid_invite"}) {
 		t.Fatal("stale link", e)
 	}
 }

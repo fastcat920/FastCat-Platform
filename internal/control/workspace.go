@@ -212,7 +212,7 @@ func (s *Server) staffLedger(q *request) (any, error) {
 	// Aggregate filtered rows before pagination, and link the other half of
 	// a transfer by account as well as reference (keys are user supplied).
 	const statement = `WITH hits AS (
- SELECT t.seq,t.pocket,t.delta,t.after_value,t.event,t.created,a.email,o.id order_id,rf.reference refund_id,
+ SELECT t.seq,t.pocket,t.delta,t.after_value,t.event,t.created,a.email,o.id order_id,rf.reference refund_id,w.number withdrawal_no,
  CASE WHEN t.event='gift' THEN '••••'||coalesce(g.suffix,'') ELSE coalesce(o.order_no,t.reference) END reference,
  CASE WHEN t.event='transfer' THEN (SELECT jsonb_build_object('pocket',p.pocket,'delta',p.delta,'balance',p.after_value)
    FROM money_ledger p WHERE p.event=t.event AND p.account_id=t.account_id AND p.reference=t.reference AND p.pocket<>t.pocket) END peer
@@ -220,7 +220,8 @@ func (s *Server) staffLedger(q *request) (any, error) {
  LEFT JOIN refunds rf ON rf.reference=t.reference AND t.event IN ('refund','referral_refund')
  LEFT JOIN orders o ON o.id=coalesce(rf.order_id,t.reference) AND t.event IN ('order','referral','change_return','purchase','refund','referral_refund','deposit','release')
  LEFT JOIN gifts g ON t.event='gift' AND g.hash=t.reference
- WHERE ($1='' OR strpos(lower(a.email),lower($1))>0 OR strpos(coalesce(o.order_no,''),$1)>0 OR (t.event NOT IN ('gift') AND t.reference=$1))
+ LEFT JOIN withdrawals w ON t.event IN ('withdraw','withdrawal_return') AND w.id=t.reference AND w.account_id=t.account_id
+ WHERE ($1='' OR strpos(lower(a.email),lower($1))>0 OR strpos(coalesce(o.order_no,''),$1)>0 OR w.number::text=$1 OR (t.event NOT IN ('gift') AND t.reference=$1))
  AND ($7::bigint=0 OR a.member_no=$7) AND ($8::text='' OR CASE $9::text WHEN 'order' THEN o.id=$8 WHEN 'withdrawal' THEN t.event IN ('withdraw','withdrawal_return') AND t.reference=$8 ELSE t.event<>'gift' AND (t.reference=$8 OR o.id=$8) END) AND ($2='' OR t.pocket=$2) AND ($3='' OR t.event=$3) AND t.created>=$4 AND ($5::bigint=0 OR t.created<$5)
  ) SELECT jsonb_build_object('total',count(*),
  'summary',coalesce((SELECT jsonb_agg(d) FROM (SELECT pocket,sum(greatest(0,delta)) income,-sum(least(0,delta)) expense,sum(delta) net FROM hits GROUP BY pocket)d),'[]'),
@@ -318,14 +319,15 @@ func (s *Server) staffWithdrawals(q *request) (any, error) {
 	if q.decode(&f) != nil || !f.valid() {
 		return nil, bad
 	}
-	return projection(q, s.DB, `SELECT w.id,a.email,w.created,w.amount,w.method,w.status state,
+	return projection(q, s.DB, `SELECT w.id,w.number,a.email,w.created,w.amount,w.method,w.status state,
   CASE WHEN char_length(w.destination)>4 THEN right(w.destination,4) ELSE '' END suffix,
   w.decision_at,w.reason,coalesce(r.name,w.reviewer) reviewer,count(*) OVER() total,
   CASE WHEN w.status='approved' THEN coalesce(p.stage,'verify') ELSE '' END payment,
   coalesce(p.revision,0) revision, coalesce((SELECT jsonb_agg(jsonb_build_object('stage',e.stage,'recorded',e.recorded,'note',e.note,'receipt',e.receipt,'operator',coalesce(u.name,'历史记录')) ORDER BY e.revision DESC) FROM payout_events e LEFT JOIN staff u ON u.id=e.actor WHERE e.withdrawal=w.id),'[]'::jsonb) payments
   FROM withdrawals w JOIN accounts a ON a.id=w.account_id LEFT JOIN staff r ON r.id=w.reviewer
   LEFT JOIN LATERAL (SELECT stage,revision FROM payout_events WHERE withdrawal=w.id ORDER BY revision DESC LIMIT 1) p ON true
-  WHERE ($7::text='' OR a.email=$7) AND ($1='' OR strpos(lower(a.email),lower($1))>0 OR w.id=$1) AND ($2='' OR w.status=$2 OR (w.status='approved' AND coalesce(p.stage,'verify')=$2)) AND ($3='' OR w.method=$3)
+  WHERE ($7::text='' OR a.email=$7) AND ($1='' OR CASE WHEN $1 ~ '^[0-9]+$' THEN w.number::text=$1 ELSE strpos(lower(a.email),lower($1))>0 OR w.id=$1 END)
+    AND ($2='' OR w.status=$2 OR (w.status='approved' AND coalesce(p.stage,'verify')=$2)) AND ($3='' OR w.method=$3)
     AND w.created>=$4 AND ($5::bigint=0 OR w.created<$5)
   ORDER BY (w.status='requested') DESC,CASE WHEN w.status='requested' THEN w.created ELSE -w.created END,w.id
   LIMIT 50 OFFSET $6`, strings.TrimSpace(f.Search), f.State, f.Kind, f.From, f.Until, f.Offset, f.Owner)

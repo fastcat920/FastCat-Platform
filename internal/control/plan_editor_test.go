@@ -126,6 +126,6 @@ func TestUnifiedPlanSave(t *testing.T) {
 	c.Visible = false
 	c.Renewable = true
 	must(t, save(off.Version))
-	expect(t, errors.Is(toggle(read().Version, "visible", true), api.Error{Code: "plan_requires_line"}), "listed without nodes")
-	expect(t, !read().Visible && read().Renewable, "failed toggle changed flags")
+	must(t, toggle(read().Version, "visible", true))
+	expect(t, read().Visible && read().Renewable, "unbound plan not visible")
 }

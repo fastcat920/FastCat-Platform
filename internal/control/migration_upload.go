@@ -129,10 +129,10 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 	if e != nil {
 		return nil, bad
 	}
-	files := make([]fcboard.Input, 3)
+	files := make([]fcboard.Input, 4)
 	remaining := fcboard.UploadLimit
 	empty := sha256.Sum256(nil)
-	hashes := [3]string{"", hex.EncodeToString(empty[:]), hex.EncodeToString(empty[:])}
+	hashes := [4]string{"", hex.EncodeToString(empty[:]), hex.EncodeToString(empty[:]), ""}
 	for {
 		part, e := r.NextPart()
 		if e == io.EOF {
@@ -141,7 +141,7 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 		if e != nil {
 			return nil, bad
 		}
-		i, ok := map[string]int{"panel": 0, "devices": 1, "extra": 2}[part.FormName()]
+		i, ok := map[string]int{"panel": 0, "devices": 1, "extra": 2, "avatars": 3}[part.FormName()]
 		if !ok || files[i].Size != 0 {
 			return nil, bad
 		}
@@ -172,8 +172,11 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 		hashes[i] = hex.EncodeToString(h.Sum(nil))
 		files[i].Reader = io.MultiReader(chunks...)
 	}
-	if files[0].Size == 0 || (!s.FCBoard.dataOnly() && files[1].Size == 0) || string(q.raw) != hashes[0]+hashes[1]+hashes[2] {
+	if files[0].Size == 0 || (!s.FCBoard.dataOnly() && files[1].Size == 0) || string(q.raw) != hashes[0]+hashes[1]+hashes[2]+hashes[3] {
 		return nil, bad
+	}
+	if files[3].Size > 64<<20 {
+		return migrationBlock("头像 ZIP 不能超过 64 MiB"), nil
 	}
 	ctx, cancel := context.WithTimeout(q, 15*time.Minute)
 	defer cancel()
@@ -181,7 +184,7 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 	if s.FCBoard.dataOnly() {
 		convert = fcboard.ConvertData
 	}
-	raw, e := convert(ctx, files)
+	raw, e := convert(ctx, files[:3])
 	if e != nil {
 		switch e {
 		case fcboard.ErrOutputLimit:
@@ -226,6 +229,12 @@ func (s *Server) migrationPreview(q *request) (any, error) {
 		return migrationBlock("请先在服务端配置独立迁移密钥、旧网关密钥和兼容期限"), nil
 	}
 	x := converted.Snapshot
+	if files[3].Size != 0 {
+		archive, e := io.ReadAll(files[3].Reader)
+		if e != nil || x.attachAvatars(archive) != nil {
+			return migrationBlock("头像包缺少匹配的图片或格式不正确，请上传旧站 storage/app/avatars 目录的完整 ZIP。"), nil
+		}
+	}
 	report, e := s.ImportFCBoard(ctx, x, false)
 	if e != nil {
 		return migrationFailure(ctx, e, report), nil
@@ -302,7 +311,7 @@ func (s *Server) migrationAction(q *request) (any, error) {
 			return nil, bad
 		}
 		defer m.clear()
-		if e := p.tx.Commit(q); e != nil {
+		if e := commitFCBoard(q, p.tx); e != nil {
 			return nil, e
 		}
 		return map[string]bool{"committed": true}, nil

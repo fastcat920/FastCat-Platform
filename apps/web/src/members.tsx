@@ -92,7 +92,7 @@ export function Members() {
     state: ['账户状态', filters],
     plan: ['所属套餐', Object.fromEntries((plans.data || []).map((p) => [p.plan, p.name]))],
     group: ['权限组', 'text'],
-    access: ['指定权限组ID', 'text'],
+    access_no: ['指定权限组ID', 'number'],
     admin: ['管理员', yesNo],
     staff: ['员工', yesNo],
     user: ['普通用户', yesNo],
@@ -134,7 +134,7 @@ export function Members() {
   }
   const [matchAny, setAny] = usePageState('matchAny', false)
   const [conditions, saveFilters] = usePageState<Condition[]>('filters', () => [
-    ...(target.id && (target.filter === 'access' || target.filter === 'plan')
+    ...(target.id && (target.filter === 'access_no' || target.filter === 'plan')
       ? [{ field: target.filter, op: '=', value: target.id }]
       : []),
     ...(target.member
