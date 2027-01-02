@@ -8,6 +8,19 @@ case $(uname -m) in
   x86_64|amd64) arch=amd64;;
   *) exit 2;;
 esac
+python3 - <<'CHECK'
+import runpy
+capacity = runpy.run_path("tools/stack-backup.py")["capacity"]
+assert capacity(50, 4096) == 1024
+assert capacity(1213, 6758) == 3072
+assert capacity(1213, None) == 3072
+try:
+    capacity(1213, 1500)
+except SystemExit as failure:
+    assert "FCP_VERIFY_TMPFS_MB" in str(failure)
+else:
+    raise AssertionError("unsafe tmpfs limit")
+CHECK
 lab=$(mktemp -d)
 name=trial$(openssl rand -hex 6)
 export FCP_PANEL_HOME=$lab/sites FCP_PANEL_PUBLIC_KEY=$lab/release.pem
@@ -86,8 +99,12 @@ if grep -q '^FCP_ADMIN=' "$settings/api.env";then exit 1;fi
 "$root/fastcat" verify-backup "$(cat "$settings/first-backup")" >/dev/null
 echo FIRST-LOGIN-VERIFIED
 before=$(cat "$root/.local/stacks/$name/current")
+candidate="$root/releases/$(cat upgrade/app/PANEL_VERSION)"
+if FCP_VERIFY_TMPFS_MB=invalid FCP_PANEL_SOURCE="$lab/upgrade" bash install-panel.sh upgrade "$name";then exit 1;fi
+[[ -d "$candidate" && ! "$candidate" -ef "$root/current" && $(cat "$settings/current") == "$before" ]]
 FCP_PANEL_SOURCE="$lab/upgrade" bash install-panel.sh upgrade "$name"
 [[ $(cat "$root/.local/stacks/$name/current") != "$before" ]]
+test -f "$candidate".failed.*/app/PANEL_VERSION
 "$root/fastcat" rollback
 [[ $(cat "$root/.local/stacks/$name/current") == "$before" ]]
 curl --noproxy "*" -fsS "http://127.0.0.1:$FCP_STACK_PORT/v1/ready"

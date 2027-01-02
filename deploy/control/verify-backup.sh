@@ -8,7 +8,19 @@ pg_ctl -D /tmp/data -o "-c listen_addresses= -k /tmp" -l /tmp/run.log -w start >
 trap 'pg_ctl -D /tmp/data -m fast -w stop >/dev/null' EXIT
 psql -Xq -v ON_ERROR_STOP=1 -c 'CREATE ROLE fcp_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE; GRANT CREATE,USAGE ON SCHEMA public TO fcp_app;'
 if ! pg_restore --exit-on-error --single-transaction --no-owner --no-privileges --role=fcp_app -d postgres >/tmp/restore.log 2>&1;then
- echo 'Private restore failed. Verify PostgreSQL major version and tmpfs capacity.' >&2
+ # Do not print SQL, COPY rows, or credential-bearing error details.
+ if grep -Eqi 'No space left on device|disk full' /tmp/restore.log /tmp/run.log ||
+    [ "$(df -k /tmp | awk 'END {print $4}')" = 0 ];then
+   echo '隔离恢复临时空间不足，请检查可用内存后提高 FCP_VERIFY_TMPFS_MB。' >&2
+ elif grep -Eqi 'unsupported version|incompatible version' /tmp/restore.log;then
+   echo '备份格式与恢复工具版本不兼容，请核对 PostgreSQL 版本。' >&2
+ elif grep -Eqi 'permission denied|must be owner' /tmp/restore.log;then
+   echo '隔离恢复权限不足，请检查数据库角色和对象权限。' >&2
+ elif grep -Eqi 'out of memory|cannot allocate memory' /tmp/restore.log /tmp/run.log;then
+   echo '隔离恢复可用内存不足，请释放内存后重试。' >&2
+ else
+   echo '隔离恢复失败，未完成数据核验。请检查备份完整性、表约束和数据库兼容性。' >&2
+ fi
  exit 1
 fi
 psql -XqtA -v ON_ERROR_STOP=1 <<'SQL'

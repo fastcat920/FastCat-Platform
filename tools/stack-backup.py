@@ -70,7 +70,24 @@ def snapshot(path, command):
                 db.terminate()
 
 
+def capacity(size, available):
+    # Round up to 256 MiB. A tmpfs limit is not a reservation.
+    check(size > 0, "无法估算备份恢复空间")
+    target = max(1024, ((size * 2 + 512 + 255) // 256) * 256)
+    budget = min(99999, available * 3 // 4) if available is not None else 99999
+    check(target <= budget,
+          f"数据库 {size} MiB，预计验证需 {target} MiB，安全上限 {budget} MiB。"
+          "请释放内存或评估后手动设置 FCP_VERIFY_TMPFS_MB。")
+    return target
+
+
 def main(operation, name, *command):
+    if operation == "capacity":
+        check(name.isdecimal(), "无法读取数据库大小")
+        info = Path("/proc/meminfo")
+        match = re.search(r"^MemAvailable:\s+(\d+) kB", info.read_text(), re.M) if info.exists() else None
+        print(capacity(int(name), int(match[1]) // 1024 if match else None))
+        return
     os.umask(0o077)
     directory = Path(os.environ["FCP_STACK_DIR"])
     private(directory, True)
@@ -120,7 +137,9 @@ def main(operation, name, *command):
               all(meta.get(k) == v for k, v in fingerprint.items()),
               "Backup integrity check failed")
         if operation == "compare":
-            report = json.loads(sys.stdin.readline())
+            line = sys.stdin.readline()
+            check(line.strip(), "未收到恢复核验结果，请检查上方错误。")
+            report = json.loads(line)
             restored = inventory(sys.stdin)
             if "tables" in meta:
                 expected = meta["tables"]
@@ -136,7 +155,14 @@ def main(operation, name, *command):
             return
         check(stat.S_ISFIFO(os.fstat(1).st_mode), "Expected isolated verifier")
         f.seek(0)
-        shutil.copyfileobj(f, sys.stdout.buffer, length=1024 * 1024)
+        try:
+            shutil.copyfileobj(f, sys.stdout.buffer, length=1024 * 1024)
+            sys.stdout.buffer.flush()
+        except BrokenPipeError:
+            # The restore process already reported its failure on stderr.
+            with open(os.devnull, "wb") as sink:
+                os.dup2(sink.fileno(), sys.stdout.fileno())
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

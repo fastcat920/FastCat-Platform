@@ -310,8 +310,17 @@ SQL
  verify-backup)
    id=${3:?backup id from backup operation}
    [[ "$id" =~ ^backup-[a-zA-Z0-9]{12}$ ]] || exit 2
-   limit=${FCP_VERIFY_TMPFS_MB:-1024}
-   [[ "$limit" =~ ^[1-9][0-9]{2,4}$ ]] || exit 2
+   limit=${FCP_VERIFY_TMPFS_MB:-}
+   if [[ -z "$limit" ]];then
+     # Size the isolated cluster for data, indexes, WAL and sort files.
+     size=$(compose_stack exec -T db psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d fastcat \
+       -c "SELECT ceil(pg_database_size(current_database()) / 1048576.0)::bigint") || {
+       echo '无法读取数据库大小。请检查数据库状态或设置 FCP_VERIFY_TMPFS_MB。' >&2;exit 1
+     }
+     limit=$(python3 tools/stack-backup.py capacity "$size")
+   fi
+   [[ "$limit" =~ ^[1-9][0-9]{2,4}$ ]] || { echo 'FCP_VERIFY_TMPFS_MB 应为 100 至 99999 的整数。' >&2;exit 2; }
+   echo "正在隔离验证备份 $id，临时空间上限 ${limit} MiB" >&2
    python3 tools/stack-backup.py read "$id" |
     docker run --rm --network none --pull never --read-only --cap-drop ALL --user postgres \
      --security-opt=no-new-privileges --pids-limit=128 --tmpfs "/tmp:noexec,nosuid,nodev,mode=1777,size=${limit}m" \

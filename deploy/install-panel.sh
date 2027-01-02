@@ -222,7 +222,17 @@ for image in "${FCP_POSTGRES_IMAGE:-postgres:17-alpine}" "${FCP_PHP_IMAGE:-php:8
 done
 release="$root/releases/$version"
 mkdir -p "$root/releases" "$root/.local"
-[[ ! -e "$release" ]] || die "Release directory already exists"
+if [[ -e "$release" || -L "$release" ]];then
+  # Only quarantine an inactive candidate for this site under the installer lock.
+  [[ $op == upgrade && -d "$release" && ! -L "$release" && ! "$release" -ef "$root/current" &&
+     -f "$release/PANEL_VERSION" && ! -L "$release/PANEL_VERSION" &&
+     -L "$release/.local" && "$release/.local" -ef "$root/.local" &&
+     "$(cat "$release/PANEL_VERSION")" == "$version" ]] ||
+    die "版本目录正在使用或无法确认归属，已保留：$release"
+  archive=$(mktemp -d "$release.failed.XXXXXXXX")
+  mv -T "$release" "$archive/app"
+  echo "已保留上次未启用的版本目录：$archive/app"
+fi
 ln -s "$root/.local" "$tmp/app/.local"
 mv "$tmp/app" "$release"
 if [[ $op == install ]];then
